@@ -399,6 +399,31 @@ pub fn recompute_nested(
             halt: &never,
             nested: true,
         },
+        &AtomicUsize::new(0),
+    )
+}
+
+/// [`recompute_nested`] を、やめる印 `cancel` を見ながら、計算を終えた機能の数を `done` に数えて行う
+/// (操作の時間のかかる仕事が、組み込む文書を計算しながら進み具合を出し、中止で止まるため)。
+/// `cancel` が立てば、次の機能の前でやめて誤りを返す。
+pub fn recompute_nested_watched(
+    data: &DocumentData,
+    registry: &Registry,
+    kernel: &dyn Kernel,
+    cancel: &AtomicBool,
+    done: &AtomicUsize,
+) -> Result<RecomputeReport, crate::EvalError> {
+    let never = AtomicBool::new(false);
+    nested_in(
+        data,
+        registry,
+        kernel,
+        Stops {
+            cancel,
+            halt: &never,
+            nested: true,
+        },
+        done,
     )
 }
 
@@ -409,6 +434,7 @@ pub(crate) fn nested_in(
     registry: &Registry,
     kernel: &dyn Kernel,
     stops: Stops<'_>,
+    done: &AtomicUsize,
 ) -> Result<RecomputeReport, crate::EvalError> {
     let depth = DEPTH.with(|d| {
         d.set(d.get() + 1);
@@ -425,14 +451,7 @@ pub(crate) fn nested_in(
         nested: true,
         ..stops
     };
-    let Some(report) = run(
-        data,
-        registry,
-        kernel,
-        &mut Cache::default(),
-        stops,
-        &AtomicUsize::new(0),
-    ) else {
+    let Some(report) = run(data, registry, kernel, &mut Cache::default(), stops, done) else {
         log::info!("組み込んだ文書の計算をやめた(入れ子 {depth} 段目)");
         return Err(crate::EvalError::Other(
             "再計算を止めたので、組み込んだ部品の計算をやめました".into(),

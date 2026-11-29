@@ -1291,6 +1291,10 @@ impl Kernel for TruckKernel {
         Ok(ShapeHandle(id))
     }
 
+    fn fresh(&self) -> Option<Box<dyn Kernel>> {
+        Some(Box::new(TruckKernel::new()))
+    }
+
     fn retain(&self, live: &HashSet<ShapeHandle>) {
         let live = &self
             .instances

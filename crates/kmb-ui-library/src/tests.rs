@@ -840,3 +840,109 @@ fn filters_are_saved_and_folders_get_new_designs_and_are_renamed() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+const SLOW: &str = "test.slow_panel_source@1";
+/// 立っていれば、次に計算する遅い機能が中止の印を待つ(1 回だけ)。
+static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 遅い機能が中止の印を待ち始めた。
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 中止の印を見るまで計算を続ける機能(待つのは [`ARMED`] の時だけ)。挿入する文書に入れる。
+struct Slow;
+impl kmb_core::Feature for Slow {
+    fn inputs(&self) -> Result<Vec<kmb_core::InputRef>, kmb_core::EvalError> {
+        Ok(vec![])
+    }
+    fn evaluate(
+        &self,
+        ctx: &mut kmb_core::EvalCtx<'_>,
+    ) -> Result<kmb_core::Outputs, kmb_core::EvalError> {
+        use std::sync::atomic::Ordering;
+        if !ARMED.swap(false, Ordering::SeqCst) {
+            return Ok(kmb_core::Outputs::new());
+        }
+        STARTED.store(true, Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        while !ctx.stopping() {
+            assert!(began.elapsed() < SETTLE_LIMIT, "中止の印が届かない");
+            std::thread::yield_now();
+        }
+        Err(kmb_core::EvalError::Other("止めた".into()))
+    }
+}
+
+/// 人の手順: データパネルで大きなデザインを選んで「現在のデザインに挿入」→ 下の帯に進み具合
+/// (組み込む文書の中の機能の数)と「中止」→ 押すと何も挿入しない(文書も取り消しの履歴も変わらない)
+/// → もう一度押して待つと挿入する。
+#[test]
+fn inserting_from_the_data_panel_shows_progress_and_stopping_inserts_nothing() {
+    use std::sync::atomic::Ordering;
+    let d = temp_dir("panel-stop");
+    let (proj, data) = project_fixture(&d);
+    let mut big = kmb_samples::reference_document();
+    big.apply_edits(
+        "遅い機能",
+        vec![kmb_core::Edit::Insert {
+            type_id: SLOW.into(),
+            name: "遅い計算".into(),
+            data: Default::default(),
+        }],
+    )
+    .unwrap();
+    std::fs::write(proj.join("大きな部品.json"), big.to_json()).unwrap();
+    let mut modules = kmb_bundle::modules();
+    std::sync::Arc::get_mut(&mut modules.registry)
+        .expect("作った直後の表")
+        .register(SLOW, |_| Ok(Box::new(Slow)));
+    let ws = Workspace::open(kmb_core::Document::new(), None, true, modules)
+        .with_home(Library::new())
+        .with_data_dir(data);
+    let mut h = home(ws, [1400.0, 820.0]);
+    h.get_by_label("データパネル").click();
+    h.run_ok();
+    in_panel(&h, "棚").click();
+    h.run_ok();
+    wait_in_panel(&mut h, "大きな部品");
+    in_panel(&h, "大きな部品").click();
+    h.run_ok();
+    wait_in_panel(&mut h, "現在のデザインに挿入");
+    let before = h.state().document().data().clone();
+    let depth = h.state().document().undo_depth();
+    ARMED.store(true, Ordering::SeqCst);
+    in_panel(&h, "現在のデザインに挿入").click();
+    settle(
+        &mut h,
+        "挿入する文書の中の機能の進み具合",
+        |h| {
+            STARTED.load(Ordering::SeqCst)
+                && h.state()
+                    .task_progress()
+                    .is_some_and(|p| p.note.contains("中の機能"))
+        },
+    );
+    assert_eq!(
+        h.state().document().data(),
+        &before,
+        "終わるまで文書は変えない"
+    );
+    h.get_by_label("中止").click();
+    settle(&mut h, "中止した挿入の終わり", |h| {
+        !h.state().is_running()
+    });
+    assert_eq!(
+        h.state().document().data(),
+        &before,
+        "中止したら何も挿入しない"
+    );
+    assert_eq!(h.state().document().undo_depth(), depth);
+    assert!(h.query_by_label("中止").is_none());
+    in_panel(&h, "現在のデザインに挿入").click();
+    settle(&mut h, "挿入の終わり", |h| {
+        h.state().document().undo_depth() == depth + 1
+            && !h.state().is_running()
+            && !h.state().is_busy()
+    });
+    assert_eq!(h.state().document().undo_depth(), depth + 1);
+    assert!(!h.state().body_roots().is_empty(), "挿入したボディが見える");
+    let _ = std::fs::remove_dir_all(&d);
+}

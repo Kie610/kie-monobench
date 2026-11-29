@@ -90,8 +90,16 @@ impl Bench {
         let Some(r) = LinkCommands::default().run(id, &cx) else {
             panic!("{id} は kmb-asm の操作");
         };
-        let Outcome::Change { label, edits } = r? else {
-            panic!("{id} は文書を変える");
+        let (label, edits) = match r? {
+            Outcome::Change { label, edits } => (label, edits),
+            // リンクで挿入は時間のかかる仕事で、終わりに変更を返す(CLI・MCP と同じく最後まで行う)
+            Outcome::Job(job) => {
+                let c = job(&kmb_core::JobControl::new())
+                    .change
+                    .unwrap_or_else(|| panic!("{id} は文書を変える"))?;
+                (c.label, c.edits)
+            }
+            _ => panic!("{id} は文書を変える"),
         };
         let added = self.doc.apply_edits(&label, edits).unwrap();
         self.recompute();
