@@ -395,6 +395,25 @@ fn main() -> Result<(), String> {
         args.remove(i);
         safe_mode = true;
     }
+    // JC を開いている時に文書を開いた(エクスプローラーなど): 動いている画面へ開く頼みを渡して終える。
+    // 窓が開く前に止まった起動に数えないよう、起動の記録より前で渡す
+    if let Some(i) = args.iter().position(|a| a == startup::NEW_WINDOW_ARG) {
+        args.remove(i);
+    } else if !safe_mode
+        && let Some(dir) = kmb_session::default_data_dir()
+        && let Some(file) = startup::file_to_pass(&args)
+    {
+        // 渡した先の画面が窓を前に出せるよう許す(Windows は前にいる起動だけが許せる)
+        #[cfg(windows)]
+        win_start::allow_other_to_come_forward();
+        match kmb_session::live::pass_open(&dir, &file) {
+            Ok(_) => {
+                log::info!("動いている画面へ開く頼みを渡した: {}", file.display());
+                return Ok(());
+            }
+            Err(e) => log::info!("動いている画面へ渡さず自分で開く: {e}"),
+        }
+    }
     // 読めない設定は退け、窓が開く前に止まった起動を数える
     let data_dir = kmb_session::default_data_dir();
     let mut notes: Vec<String> = Vec::new();

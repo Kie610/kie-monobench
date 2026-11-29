@@ -92,7 +92,7 @@ pub struct SampleArg {
 pub struct SaveArg {
     /// 保存先。省くと開いたファイルへ上書き
     pub path: Option<String>,
-    /// 別のファイルが既にあっても上書きする
+    /// 別のファイルが既にあっても、開いた後にほかで書き換えられていても上書きする
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -676,7 +676,7 @@ tools! {
     fn open(s, a: PathArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.open(&a.path);
     "基準部品の文書で始める(cam=true で加工も入れる)"
     fn sample(s, a: SampleArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.sample(a.cam, a.three_d);
-    "文書を JSON のファイルに保存し、保存先を saved で返す。path を省くと開いたファイル(または前に保存した場所)へ上書きし、どちらも無ければ失敗する。path に別の既存ファイルを指すと、overwrite が真の時だけ上書きする。直前の版は .bak に残る"
+    "文書を JSON のファイルに保存し、保存先を saved で返す。path を省くと開いたファイル(または前に保存した場所)へ上書きし、どちらも無ければ失敗する。path に別の既存ファイルを指すと、overwrite が真の時だけ上書きする。開いた後にファイルがほかで(画面・CLI など)書き換えられていたら保存せずに断り(status の changed_elsewhere)、overwrite が真の時だけその変更を消して上書きする。直前の版は .bak に残る"
     fn save(s, a: SaveArg) outside "保存は batch の外で(途中の形を保存しないため)" => s.save(a.path.as_deref(), a.overwrite);
     "パラメータの式を変える(なければ足す)。comment と unit を渡すと表のコメントと単位も入れる。スケッチの寸法の名前(d1 など。status の dimensions)なら、その寸法の式を変える。形状と加工の経路は作り直される"
     fn set_param(s, a: ParamArg) value => s.set_param_info(&a.name, &a.expr, a.comment.as_deref(), a.unit.as_deref());
@@ -784,7 +784,9 @@ impl ServerHandler for Server {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "kieMonoBench の文書を操作する。まず status で状態を見る。status の値は単位つきで、長さは\
+                "kieMonoBench の文書を操作する。まず status で状態を見る。app 以外の道具は、この中の画面の無い\
+                 kieMonoBench の文書に効き、動いている画面で開いている文書とは別(どちらに効くかと、画面が待ち受けて\
+                 いるかは status の target)。動いている画面へは app の道具で頼む。status の値は単位つきで、長さは\
                  文書の単位(status の units。既定は mm)。式に数だけを書くと、その単位を補う。\
                  道具の数の引数(径・距離・座標・measure・mass など)はいつも mm。\
                  変更するとすぐ再計算され、止まった機能は status の reason に理由が出る。",

@@ -333,6 +333,7 @@ impl Workspace {
                 doc_tab: 0,
                 tab_seq: 0,
                 kernel_factory: None,
+                was_focused: true,
             },
             docking: dock_ui::Docking {
                 tree: None,
@@ -780,6 +781,7 @@ impl Workspace {
         self.view_keys(ui.ctx());
         self.log_message();
         self.autosave_tick(std::time::SystemTime::now());
+        self.elsewhere_tick(ui.ctx());
         let pref = self.win.layout.brightness.preference();
         if ui.ctx().options(|o| o.theme_preference) != pref {
             ui.ctx().set_theme(pref);

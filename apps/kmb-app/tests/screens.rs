@@ -670,6 +670,42 @@ fn write_lasso_screens() {
     }
 }
 
+/// 確かめること: 開いている文書のファイルがほかで書き換えられた後に保存すると、3D のビューの上に
+/// 知らせの札(読み直す・このまま保存・あとで)が出る。前は札の出ない同じ画面。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT にほかで書き換えられた時の札の前後の写真を書く"]
+fn write_elsewhere_screens() {
+    let Ok(dir) = std::env::var("JC_SCREENS_OUT") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = std::env::temp_dir().join(format!("kmb-elsewhere-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let file = tmp.join(format!("板.{}", kmb_core::DOCUMENT_EXTENSION));
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        kmb_session::save(&file, &kmb_samples::reference_document()).unwrap();
+        let mut ws = Workspace::new(
+            kmb_session::load(&file).unwrap(),
+            Some(file.clone()),
+            kmb_bundle::modules(),
+        );
+        ws.layout_mut().brightness = brightness;
+        let mut screen = Screen::sized(ws, Some([1280.0, 800.0]));
+        screen.write(&dir, &format!("elsewhere-{theme}-before"));
+        // ほか(CLI・AI)が同じファイルを書き換える
+        let mut cli = kmb_session::Headless::open(kmb_bundle::modules(), &file).unwrap();
+        cli.add_param("cli", "3 mm").unwrap();
+        cli.save(None).unwrap();
+        screen.h.state_mut().save();
+        screen.settle();
+        screen.write(&dir, &format!("elsewhere-{theme}-after"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// 確かめること: 設定の部品から入れた操作表示を、暗明とビューの幅・字の倍率で比べる。
 #[test]
 #[ignore = "道具: JC_SCREENS_OUT に操作の表示の前後の写真を書く"]

@@ -46,6 +46,10 @@ pub(crate) struct LiveLink {
     pub(crate) mark: Option<AiMark>,
     /// 待ち受けを立てられなかった理由(設定に出す)
     pub failed: Option<String>,
+    /// 文書を開く頼みの口(AI の設定に関わらず立てる。2 つ目の起動が開く文書を渡してくる)
+    open_port: Option<(Listener, mpsc::Receiver<Request>)>,
+    /// 開く頼みの口を立てられなかった(立て直さない。ログに残す)
+    open_failed: bool,
 }
 
 /// 「接続中」と見なす長さ(要求ごとにつなぐので、最後の要求からの時間で見る)。
@@ -117,8 +121,56 @@ impl Workspace {
         self.win.message = Some("Claude との接続を切りました".into());
     }
 
+    /// 文書を開く頼みの口: データフォルダがあれば立て、届いた頼みの文書をタブで開いて窓を前に出す。
+    /// 頼みのパスは 2 つ目の起動が人の操作(エクスプローラーで開く)で受けた物で、AI の頼みではない
+    /// ので、AI に許したフォルダでは限らない。
+    fn open_port_tick(&mut self) {
+        if self.live.open_port.is_none()
+            && !self.live.open_failed
+            && let Some(dir) = self.win.data_dir.clone()
+        {
+            let (tx, rx) = mpsc::channel();
+            let ctx = self.win.repaint.clone();
+            match Listener::start_open(&dir, tx, move || {
+                if let Some(c) = &ctx {
+                    c.request_repaint();
+                }
+            }) {
+                Ok(l) => self.live.open_port = Some((l, rx)),
+                Err(e) => {
+                    log::warn!("開く頼みの口を立てられません: {e}");
+                    self.live.open_failed = true;
+                }
+            }
+        }
+        let reqs: Vec<Request> = match &self.live.open_port {
+            Some((_, rx)) => rx.try_iter().collect(),
+            None => return,
+        };
+        for r in reqs {
+            let path = std::path::PathBuf::from(r.args["path"].as_str().unwrap_or_default());
+            log::info!("開く頼み: {}", path.display());
+            let answer = if r.tool != live::OPEN_TOOL {
+                Err(format!("{} は受けません", r.tool))
+            } else if !path.is_file() {
+                Err(format!("{} が見つかりません", path.display()))
+            } else if self.open_in_tab(&path) {
+                Ok(json!({ "opened": path.display().to_string() }))
+            } else {
+                Err(format!("{} を開けません", path.display()))
+            };
+            // 開く頼みは人がほかの所で文書を開いた時に来るので、窓を前に出す
+            if let Some(c) = &self.win.repaint {
+                c.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                c.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            let _ = r.reply.send(answer);
+        }
+    }
+
     /// 毎フレーム: 設定に合わせて待ち受けを立てる・止める。届いた要求を処理する。
     pub(crate) fn live_tick(&mut self) {
+        self.open_port_tick();
         let want = self.win.layout.ai_live && self.win.data_dir.is_some();
         if !want && self.live.listener.is_some() {
             self.live.listener = None;
@@ -632,6 +684,8 @@ impl Workspace {
             "can_undo": self.cur.work.doc().can_undo(),
             "can_redo": self.cur.work.doc().can_redo(),
             "running": kmb_session::live::running_json(&self.live_running()),
+            "target": kmb_session::live::screen_target(),
+            "changed_elsewhere": self.cur.work.changed_elsewhere(),
         })
     }
 

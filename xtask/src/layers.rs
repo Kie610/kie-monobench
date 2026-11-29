@@ -632,7 +632,7 @@ const JSON_NAME_KNOWN: &[(&str, &str, usize)] = &[
     ("kmb-session", "src/gallery.rs", 2),    // 絵の索引
     ("kmb-session", "src/history.rs", 2),    // 版の履歴の索引
     ("kmb-session", "src/lib.rs", 5),        // 最近の一覧・自動保存の写し・設定
-    ("kmb-session", "src/live.rs", 1),       // AI の操作の控え
+    ("kmb-session", "src/live.rs", 2),       // AI の口と開く頼みの口の番号と合い言葉
     ("kmb-session", "src/organize.rs", 1),   // 部品を移した記録 moved.json
     ("kmb-session", "src/param_io.rs", 1),   // パラメータの表
     ("kmb-session", "src/projects.rs", 1),   // プロジェクトの一覧

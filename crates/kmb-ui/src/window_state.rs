@@ -177,6 +177,9 @@ pub(crate) struct WinState {
     pub(crate) tab_seq: u64,
     /// タブごとに形のカーネルを作る関数(無ければ分け合う)
     pub(crate) kernel_factory: Option<tabs_ui::KernelFactory>,
+    /// 前のフレームで窓が使用中(前に出ていた)だったか。窓へ戻った時に、文書のファイルがほかで
+    /// 書き換えられていないかを確かめる(files::elsewhere_ui)
+    pub(crate) was_focused: bool,
 }
 
 impl WinState {
