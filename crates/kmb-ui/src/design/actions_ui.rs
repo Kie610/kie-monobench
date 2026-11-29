@@ -675,7 +675,7 @@ impl Workspace {
                 None
             }
             Outcome::Job(job) => {
-                self.start_task(job);
+                self.start_task(job, file);
                 None
             }
         }
@@ -968,11 +968,13 @@ impl Workspace {
     }
 
     /// 時間のかかる仕事を、画面では別のスレッドで行う。終わると結果を知らせに出す。
-    fn start_task(&mut self, job: kmb_core::Job) {
+    /// `file` は操作で選んだファイル(文書を変える仕事の終わりに、読み込んだ物として知らせる)。
+    fn start_task(&mut self, job: kmb_core::Job, file: Option<PathBuf>) {
         if self.cur.task.is_some() {
             self.win.message = Some("前の計算の途中です".into());
             return;
         }
+        self.cur.task_file = file;
         let ctl = std::sync::Arc::new(kmb_core::JobControl::new());
         self.cur.task_doc = self
             .cur
@@ -1134,7 +1136,13 @@ impl Workspace {
             match change.and_then(|c| self.cur.work.apply_job_change(c)) {
                 Ok(added) => {
                     self.after_change(Ok(()));
-                    self.took_change(added, before, None);
+                    let file = self.cur.task_file.take();
+                    let known = file.is_some();
+                    self.took_change(added, before, file);
+                    // 読み込んだファイルは、外形の大きさつきの知らせを出したので、仕事の文で上書きしない
+                    if known {
+                        return;
+                    }
                 }
                 Err(e) => {
                     self.win.fail(e.to_string());

@@ -52,6 +52,8 @@ pub(crate) struct DocState {
     /// 挿入を待っているデザイン(いくつものデザインをまとめてビューへ離した時。挿入は 1 つずつ
     /// 時間のかかる仕事で行い、前の挿入を終えたら次を始める。中止したら残りも挿入しない)
     pub(crate) insert_queue: std::collections::VecDeque<PathBuf>,
+    /// 走っている仕事を始めた操作で選んだファイル(文書を変える仕事の終わりに知らせる)
+    pub(crate) task_file: Option<PathBuf>,
     pub(crate) scene: view3d::Scene,
     pub(crate) camera: view3d::Camera,
     pub(crate) picked: Option<view3d::Pick>,
@@ -248,6 +250,7 @@ impl DocState {
             task: None,
             task_ctl: None,
             insert_queue: Default::default(),
+            task_file: None,
             task_since: None,
             task_doc: None,
             scene: view3d::Scene::default(),
