@@ -451,8 +451,13 @@ impl Workspace {
                 );
             }
             self.cur.insert_queue.clear();
-        } else if let Some(p) = self.cur.insert_queue.pop_front() {
-            self.insert_design(&p);
+        } else {
+            // 始まらなかった挿入(開いている文書そのものなど、すぐ断られる物)は飛ばして次を始める
+            while !self.is_running()
+                && let Some(p) = self.cur.insert_queue.pop_front()
+            {
+                self.insert_design(&p);
+            }
         }
     }
 

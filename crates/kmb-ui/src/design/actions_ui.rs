@@ -1057,6 +1057,8 @@ impl Workspace {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.win.fail("計算が途中で止まりました");
                 self.cur.task = None;
+                // 仕事が途中で落ちたので、待っていた挿入も行わない
+                self.next_insert(true);
             }
         }
     }

@@ -2049,6 +2049,12 @@ impl Kernel for SmlibKernel {
         Ok(self.adopt_imported(h))
     }
 
+    fn fresh(&self) -> Option<Box<dyn Kernel>> {
+        let mut k = SmlibKernel::new();
+        k.step_import = self.step_import.as_ref().and_then(|s| s.fresh());
+        Some(Box::new(k))
+    }
+
     fn retain(&self, live: &HashSet<ShapeHandle>) {
         let live = &self
             .instances

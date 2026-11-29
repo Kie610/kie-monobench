@@ -861,6 +861,13 @@ pub trait Kernel: Send + Sync {
     fn retain(&self, live: &HashSet<ShapeHandle>) {
         let _ = live;
     }
+
+    /// 同じ種類の、形を持たない新しいカーネル(作れなければ `None`)。操作の時間のかかる仕事が、
+    /// 別の文書(リンクで挿入する部品など)を文書の計算と並べて計算するのに使う。同じカーネルで
+    /// 計算すると、その間に終わった文書の再計算([`Kernel::retain`])が仕事の作った形を捨てるため。
+    fn fresh(&self) -> Option<Box<dyn Kernel>> {
+        None
+    }
 }
 
 /// 形状を扱わない機能だけで動かすためのカーネル。

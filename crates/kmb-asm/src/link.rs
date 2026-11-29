@@ -339,7 +339,7 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let path = cx.file.ok_or("ファイルを選んでいません")?.to_path_buf();
     let (open, abs) = source_path(&path, cx)?;
     let doc_path = cx.doc_path.map(Path::to_path_buf);
-    // 仕事は別のスレッドで走るので、計算に使う対応表とカーネルを持って行く
+    // 仕事は別のスレッドで走るので、計算に使う対応表とカーネル(新しいカーネルを作る元)を持って行く
     let registry = cx.registry.clone();
     let kernel = cx.kernel.clone();
     let next_id = cx.data.next_id;
@@ -355,7 +355,10 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             if ctl.cancelled() {
                 return Ok(None);
             }
-            let Some(bodies) = watched_bodies(&doc, &registry, kernel.as_ref(), ctl)? else {
+            // 組み込む文書は新しいカーネルで計算する(文書の再計算が、数えている途中の形を捨てないように)
+            let own = kernel.fresh();
+            let k = own.as_deref().unwrap_or(kernel.as_ref());
+            let Some(bodies) = watched_bodies(&doc, &registry, k, ctl)? else {
                 return Ok(None);
             };
             if bodies.is_empty() {
@@ -374,6 +377,9 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
                 bodies.len()
             );
             let edits = link_edits(&name, &link, &bodies, placement, placed, next_id)?;
+            if ctl.cancelled() {
+                return Ok(None);
+            }
             Ok(Some(kmb_core::JobChange {
                 label: format!("「{name}」をリンクで挿入"),
                 edits,
