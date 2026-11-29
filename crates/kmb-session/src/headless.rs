@@ -109,6 +109,8 @@ mod actions;
 mod active;
 mod background;
 #[cfg(test)]
+mod disk_tests;
+#[cfg(test)]
 mod named_parameter_tests;
 mod open;
 mod pack;
@@ -152,6 +154,8 @@ pub struct Headless {
     /// 利用者が再計算を止める印([`Headless::stop_recompute`]・[`Headless::stopper`])。計算を
     /// 終えるたびに下ろす
     halt: Arc<AtomicBool>,
+    /// 開いた時・保存した時の保存先のファイルの控え(ほかで書き換えられたかを見る。[`crate::disk`])
+    disk: Option<crate::disk::DiskStamp>,
 }
 
 /// 作り直しを後へ回す様子。
@@ -201,6 +205,27 @@ impl Headless {
             just_hidden: BTreeSet::new(),
             old_names: true,
             halt: Default::default(),
+            disk: None,
+        }
+        .stamped()
+    }
+
+    fn stamped(mut self) -> Self {
+        self.stamp_disk();
+        self
+    }
+
+    /// 保存先のファイルの今の控えを取る(開いた・保存した・保存先を変えた時)。
+    fn stamp_disk(&mut self) {
+        self.disk = self.path.as_deref().and_then(crate::disk::DiskStamp::read);
+    }
+
+    /// 開いた時か最後に保存した時の後で、保存先のファイルがほかで(別の画面・CLI・AI が)書き換え
+    /// られたか。保存先が無いか、開いた時にファイルが無かった時は `false`。
+    pub fn changed_elsewhere(&self) -> bool {
+        match (&self.path, &self.disk) {
+            (Some(p), Some(d)) => d.changed(p),
+            _ => false,
         }
     }
 
@@ -256,6 +281,7 @@ impl Headless {
         let old = std::mem::replace(&mut self.doc, doc);
         self.doc.release_pins(&self.modules.registry);
         self.path = path;
+        self.stamp_disk();
         self.active = Default::default();
         self.restore_view();
         self.old_names = true;
@@ -358,7 +384,35 @@ impl Headless {
     }
 
     /// 保存する(壊れない書き込み、直前の版を `.bak` に残す)。`path` を省くと開いた場所へ。
+    /// 開いた場所へ保存する時、そのファイルが開いた後にほかで書き換えられていたら、黙って上書き
+    /// せずに断る(ほかの変更が消えるため)。それでも上書きするなら [`Self::save_to`] の `over`。
     pub fn save(&mut self, path: Option<&Path>) -> Result<PathBuf, String> {
+        self.save_to(path, None, "", false)
+    }
+
+    /// 保存する。版の履歴に縮小図 `snap`(省くと今の形から作る)と説明 `note` を付けて残す。
+    /// `over` が偽なら、開いた後にほかで書き換えられたファイルへは書かずに断る([`Self::save`])。
+    /// 真ならその変更を消して上書きする。
+    pub fn save_to(
+        &mut self,
+        path: Option<&Path>,
+        snap: Option<&crate::history::Snapshot>,
+        note: &str,
+        over: bool,
+    ) -> Result<PathBuf, String> {
+        let same = path.is_none_or(|p| Some(p) == self.path.as_deref());
+        if !over && same && self.changed_elsewhere() {
+            let p = self
+                .path
+                .as_deref()
+                .expect("変わったと分かるのは保存先がある時だけ");
+            log::warn!("保存しない: {} はほかで書き換えられた", p.display());
+            return Err(format!(
+                "{} は開いた後にほかで書き換えられています。保存するとその変更が消えるので、\
+                 保存しませんでした(読み直すか、上書きしてよければ上書きを選んでください)",
+                p.display()
+            ));
+        }
         let p = match path {
             Some(p) => p.to_path_buf(),
             None => self
@@ -367,15 +421,22 @@ impl Headless {
                 .ok_or("保存先がありません(path を指定してください)")?,
         };
         // 版の履歴に縮小図も残す(形が無ければ絵なし)
-        let snap = self
-            .meshes()
-            .ok()
-            .map(|m| {
-                let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
-                crate::history::snapshot_of(&b)
-            })
-            .unwrap_or_default();
-        crate::save_with(&p, &self.doc, &snap, "")?;
+        let made;
+        let snap = match snap {
+            Some(s) => s,
+            None => {
+                made = self
+                    .meshes()
+                    .ok()
+                    .map(|m| {
+                        let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
+                        crate::history::snapshot_of(&b)
+                    })
+                    .unwrap_or_default();
+                &made
+            }
+        };
+        crate::save_with(&p, &self.doc, snap, note)?;
         self.set_path(Some(p.clone()));
         Ok(p)
     }
@@ -417,6 +478,7 @@ impl Headless {
             &snap,
             &format!("版 {} に戻した", v.number),
         )?;
+        self.stamp_disk();
         Ok(v)
     }
 
@@ -943,6 +1005,7 @@ impl Headless {
     /// 保存先を変える(名前を付けて保存した時など)。
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         self.path = path;
+        self.stamp_disk();
         if let Err(why) = self.save_doc_view(self.view.clone()) {
             log::warn!("文書の見え方を書けません: {why}");
         }
@@ -956,6 +1019,7 @@ impl Headless {
         }
         self.doc = doc;
         self.path = path;
+        self.stamp_disk();
         self.restore_view();
         self.report = report;
         self.recompute();

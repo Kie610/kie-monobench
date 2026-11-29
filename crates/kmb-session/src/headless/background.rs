@@ -125,7 +125,9 @@ impl Headless {
             just_hidden: Default::default(),
             old_names: true,
             halt: Default::default(),
+            disk: None,
         }
+        .stamped()
     }
 
     /// 裏で再計算するか。

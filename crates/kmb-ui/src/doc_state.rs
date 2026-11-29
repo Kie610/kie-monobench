@@ -194,6 +194,9 @@ pub(crate) struct DocState {
     pub(crate) props_tags: String,
     /// 版の履歴の窓(候補 35)
     pub(crate) versions: versions_ui::VersionsPage,
+    /// 文書のファイルがほかで書き換えられたと分かり、3D のビューの上に知らせの札を出している
+    /// (files::elsewhere_ui)
+    pub(crate) elsewhere: bool,
     /// レンダリング ギャラリー
     pub(crate) gallery: gallery_ui::GalleryPage,
     /// モーション スタディの窓(#18)
@@ -320,6 +323,7 @@ impl DocState {
             doc_label: None,
             props_tags: String::new(),
             versions: Default::default(),
+            elsewhere: false,
             gallery: Default::default(),
             motion: Default::default(),
             looks: Default::default(),

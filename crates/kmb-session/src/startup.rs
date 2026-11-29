@@ -7,6 +7,8 @@
 //!   描いたら 0 に戻す。[`FAILED_STARTS_FOR_SAFE_MODE`] 回続けて止まったら、次は安全モードで始める。
 //! - 安全モードは `--safe-mode` か `JC_SAFE_MODE=1` でも選べる。利用者の設定ファイルは読まず、
 //!   書きもしない(次の普通の起動で元の設定に戻る)。
+//! - 文書を 1 つ渡された起動は、動いている画面があればその画面へ開く頼みを渡して終える
+//!   ([`file_to_pass`]・[`crate::live::pass_open`])。`--new-window` を付けると渡さずに新しい窓で開く。
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,6 +17,19 @@ use std::time::SystemTime;
 pub const SAFE_MODE_ENV: &str = "JC_SAFE_MODE";
 /// 描画の方法を選ぶ環境変数(`cpu` でソフトウェア描画)。
 pub const RENDERER_ENV: &str = "JC_RENDERER";
+/// 動いている画面へ渡さず、新しい窓で開く引数。
+pub const NEW_WINDOW_ARG: &str = "--new-window";
+
+/// 起動の引数のうち、動いている画面へ開く頼みとして渡すファイル。引数が在るファイル 1 つだけの時
+/// (エクスプローラーで文書を開いた時の形)に限り、`--` で始まる引数(見本・安全モード・新しい窓など)
+/// があれば渡さない。
+pub fn file_to_pass(args: &[String]) -> Option<PathBuf> {
+    match args {
+        [one] if !one.starts_with("--") && Path::new(one).is_file() => Some(PathBuf::from(one)),
+        _ => None,
+    }
+}
+
 /// 窓が開く前に続けて止まったら、次を安全モードにする回数。
 pub const FAILED_STARTS_FOR_SAFE_MODE: u32 = 2;
 /// 起動の記録のファイル(データフォルダの中)。
@@ -156,6 +171,32 @@ fn civil(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    /// 確かめること: 開く頼みとして渡すのは、在るファイル 1 つだけの起動。
+    #[test]
+    fn only_a_single_existing_file_is_passed_to_the_running_screen() {
+        let d = std::env::temp_dir().join(format!("kmb-pass-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("部品.kmb");
+        std::fs::write(&f, "{}").unwrap();
+        let file = f.display().to_string();
+        assert_eq!(
+            super::file_to_pass(std::slice::from_ref(&file)),
+            Some(f.clone())
+        );
+        assert_eq!(super::file_to_pass(&[]), None);
+        assert_eq!(
+            super::file_to_pass(&[d.join("無い.kmb").display().to_string()]),
+            None
+        );
+        assert_eq!(super::file_to_pass(&[d.display().to_string()]), None);
+        assert_eq!(
+            super::file_to_pass(&[super::NEW_WINDOW_ARG.to_string(), file.clone()]),
+            None
+        );
+        assert_eq!(super::file_to_pass(&["--sample".into()]), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
