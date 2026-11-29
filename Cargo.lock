@@ -2348,6 +2348,7 @@ dependencies = [
  "kmb-core",
  "kmb-interchange",
  "kmb-look",
+ "kmb-sketch-solver",
  "kmb-workspace-hack",
  "log",
  "serde",
