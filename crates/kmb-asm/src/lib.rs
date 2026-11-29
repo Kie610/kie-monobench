@@ -17,6 +17,7 @@
 //! - モーション スタディ([`motion`])と接触セット([`contact`])。中身は文書の区画に持つ(形は変えない)。
 
 pub mod anim;
+pub mod closing;
 pub mod constraint;
 pub mod contact;
 pub mod fastener;
