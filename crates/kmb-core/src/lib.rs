@@ -44,7 +44,7 @@ pub use extension::{
     Series, Settings, SettingsRole, ShapeInk, Stage, StageBand, StepMark, Table, TableColumn,
     TableMark, TableOption, sibling_path,
 };
-pub use extension::{JobControl, JobProgress};
+pub use extension::{JobChange, JobControl, JobProgress};
 pub use face_names::{FaceAliases, SPLIT_BY, rejoined_face, rejoined_note};
 pub use feature::{
     CONCURRENT, EvalCtx, EvalError, Factory, Feature, InputRef, ModelParam, Names, Outputs,
@@ -69,8 +69,8 @@ pub use recompute::{
     Cache, FeatureResult, FeatureStatus, MOVED, ModelParamResult, NESTED_DEPTH, ParamResult,
     ParamStatus, RecomputeReport, body_heir, body_labels, body_root, eval_exprs, model_params,
     moved_output_slot, moved_slot, reads_now, recompute_cancellable, recompute_detached,
-    recompute_nested, recompute_stoppable, recompute_watched, recompute_watched_stoppable,
-    visible_bodies, visible_bodies_before,
+    recompute_nested, recompute_nested_watched, recompute_stoppable, recompute_watched,
+    recompute_watched_stoppable, visible_bodies, visible_bodies_before,
 };
 pub use refs::{
     Ref, RefKind, VertexInfo, VertexPick, face_feature, one_or_many, vertices, vertices_of_edges,

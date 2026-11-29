@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub const LINK: &str = "asm.link@1";
 pub const LINK_BODY: &str = "asm.link_body@1";
@@ -215,18 +216,33 @@ pub fn bodies_of(data: &kmb_core::DocumentData, link: FeatureId) -> Vec<(Feature
 /// 計算する(作った形は、文書の次の再計算が捨てる)。
 fn copy_bodies(doc: &serde_json::Value, cx: &Context<'_>) -> Result<Vec<(u64, String)>, String> {
     let d = Document::from_json(&doc.to_string()).map_err(|e| e.to_string())?;
-    let data = d.data();
-    let report = kmb_core::recompute_nested(data, cx.registry, cx.kernel.as_ref())
-        .map_err(|e| e.to_string())?;
-    let ids: Vec<FeatureId> = visible_bodies(data, cx.registry, &report)
+    copy_bodies_in(d.data(), cx.registry, cx.kernel.as_ref(), None)
+}
+
+/// 写しの文書 `data` を計算して、見えているボディを数える([`copy_bodies`])。`watch` があれば、
+/// やめる印を見ながら計算を終えた機能の数を数える(挿入の仕事の進み具合と中止)。
+fn copy_bodies_in(
+    data: &kmb_core::DocumentData,
+    registry: &Registry,
+    kernel: &dyn kmb_core::Kernel,
+    watch: Option<(&AtomicBool, &AtomicUsize)>,
+) -> Result<Vec<(u64, String)>, String> {
+    let report = match watch {
+        Some((cancel, done)) => {
+            kmb_core::recompute_nested_watched(data, registry, kernel, cancel, done)
+        }
+        None => kmb_core::recompute_nested(data, registry, kernel),
+    }
+    .map_err(|e| e.to_string())?;
+    let ids: Vec<FeatureId> = visible_bodies(data, registry, &report)
         .iter()
         .map(|b| b.0)
         .collect();
-    let names = body_labels(data, cx.registry, &ids);
+    let names = body_labels(data, registry, &ids);
     let mut out: Vec<(u64, String)> = ids
         .iter()
         .zip(names)
-        .map(|(id, n)| (body_root(data, cx.registry, *id).0, n))
+        .map(|(id, n)| (body_root(data, registry, *id).0, n))
         .collect();
     out.sort_by_key(|(r, _)| data.index_of(FeatureId(*r)).unwrap_or(usize::MAX));
     Ok(out)
@@ -258,21 +274,38 @@ fn read_source(
     path: &Path,
     cx: &Context<'_>,
 ) -> Result<(serde_json::Value, PathBuf), kmb_core::Problem> {
+    let (open, abs) = source_path(path, cx)?;
+    let doc = read_copy(&open, &abs, cx.doc_path, cx.registry)?;
+    Ok((doc, abs))
+}
+
+/// 元のファイルの開くパスと絶対パス。開いている文書そのものは断る(読む前に分かる誤り)。
+fn source_path(path: &Path, cx: &Context<'_>) -> Result<(PathBuf, PathBuf), kmb_core::Problem> {
     // AI から動く時は許したフォルダの外を読まない(元のパスは文書のデータにあり、書き換えられる)
-    let path = &cx.open_path(path)?;
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let open = cx.open_path(path)?;
+    let abs = std::path::absolute(&open).unwrap_or_else(|_| open.clone());
     if cx.doc_path.is_some_and(|d| same_file(d, &abs)) {
         return Err("開いている文書そのものは組み込めません(輪になります)".into());
     }
+    Ok((open, abs))
+}
+
+/// [`source_path`] の元を読んで、組み込む写しを作る。輪になる組み込みは断る([`read_source`])。
+fn read_copy(
+    path: &Path,
+    abs: &Path,
+    doc_path: Option<&Path>,
+    registry: &Registry,
+) -> Result<serde_json::Value, kmb_core::Problem> {
     let src = std::fs::read_to_string(path).map_err(|e| {
         kmb_core::Problem::new(
             kmb_core::ProblemKind::File,
             format!("{} を読めません: {e}", path.display()),
         )
     })?;
-    let doc = design_copy(&src, cx.registry).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Some(back) = std::iter::once(abs.as_path())
-        .chain(cx.doc_path)
+    let doc = design_copy(&src, registry).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(back) = std::iter::once(abs)
+        .chain(doc_path)
         .find(|p| links_to(&doc, p, 0))
     {
         return Err(format!(
@@ -282,7 +315,7 @@ fn read_source(
         )
         .into());
     }
-    Ok((doc, abs))
+    Ok(doc)
 }
 
 fn file_name(path: &Path) -> String {
@@ -298,33 +331,129 @@ fn stem(path: &Path) -> String {
 }
 
 /// リンクで挿入する: リンクの機能と、ボディごとのボディの機能を足し、ファイルの名前の部品にまとめる。
+/// 大きな文書は読んで計算するのに時間がかかるので、時間のかかる仕事にする: 仕事はファイルを読み、
+/// 組み込む文書を中止の印を見ながら計算してボディを数え、終わったら文書の変更を返す(画面は裏で
+/// 走らせて進み具合と「中止」を出す。CLI・MCP はその場で最後まで行う)。中止したら何も挿入しない。
 fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
-    let (mut placement, placed) = crate::position::placement_data(cx)?;
-    let path = cx.file.ok_or("ファイルを選んでいません")?;
-    let (doc, abs) = read_source(path, cx)?;
-    let bodies = copy_bodies(&doc, cx)?;
-    if bodies.is_empty() {
-        return Err(format!("{} にはボディがありません", path.display()).into());
+    let (placement, placed) = crate::position::placement_data(cx)?;
+    let path = cx.file.ok_or("ファイルを選んでいません")?.to_path_buf();
+    let (open, abs) = source_path(&path, cx)?;
+    let doc_path = cx.doc_path.map(Path::to_path_buf);
+    // 仕事は別のスレッドで走るので、計算に使う対応表とカーネルを持って行く
+    let registry = cx.registry.clone();
+    let kernel = cx.kernel.clone();
+    let next_id = cx.data.next_id;
+    let name = stem(&path);
+    Ok(Outcome::Job(Box::new(move |ctl: &kmb_core::JobControl| {
+        let read = || -> Result<Option<kmb_core::JobChange>, kmb_core::Problem> {
+            ctl.progress(kmb_core::JobProgress {
+                fraction: 0.0,
+                note: format!("{} を読んでいます", file_name(&path)),
+                finish: None,
+            });
+            let doc = read_copy(&open, &abs, doc_path.as_deref(), &registry)?;
+            if ctl.cancelled() {
+                return Ok(None);
+            }
+            let Some(bodies) = watched_bodies(&doc, &registry, kernel.as_ref(), ctl)? else {
+                return Ok(None);
+            };
+            if bodies.is_empty() {
+                return Err(format!("{} にはボディがありません", path.display()).into());
+            }
+            let link = Link {
+                path: abs.to_string_lossy().to_string(),
+                file: file_name(&path),
+                doc,
+                pinned: false,
+                broken: false,
+            };
+            log::info!(
+                "{} をリンクで挿入する(ボディ {} 個)",
+                abs.display(),
+                bodies.len()
+            );
+            let edits = link_edits(&name, &link, &bodies, placement, placed, next_id)?;
+            Ok(Some(kmb_core::JobChange {
+                label: format!("「{name}」をリンクで挿入"),
+                edits,
+                next_id,
+            }))
+        };
+        match read() {
+            Ok(Some(change)) => kmb_core::JobReport {
+                ok: true,
+                text: format!("「{name}」をリンクで挿入しました"),
+                info: serde_json::Value::Null,
+                change: Some(Ok(change)),
+            },
+            Ok(None) => {
+                log::info!("{} のリンクでの挿入を中止した", abs.display());
+                kmb_core::JobReport::failed(format!(
+                    "「{name}」の挿入を中止しました(何も挿入していません)"
+                ))
+            }
+            Err(e) => kmb_core::JobReport {
+                change: Some(Err(e.clone())),
+                ..kmb_core::JobReport::failed(e.message)
+            },
+        }
+    })))
+}
+
+/// 写し `doc` を、仕事の中止の印を見ながら計算してボディを数える。計算は別の糸で行い、この糸は
+/// 終えた機能の数を進み具合として知らせる。中止したら `None`。
+fn watched_bodies(
+    doc: &serde_json::Value,
+    registry: &Registry,
+    kernel: &dyn kmb_core::Kernel,
+    ctl: &kmb_core::JobControl,
+) -> Result<Option<Vec<(u64, String)>>, String> {
+    let d = Document::from_json(&doc.to_string()).map_err(|e| e.to_string())?;
+    let data = d.data();
+    let total = data.features.len().max(1);
+    let done = AtomicUsize::new(0);
+    let me = std::thread::current();
+    let bodies = std::thread::scope(|s| {
+        let work = s.spawn(|| {
+            let r = copy_bodies_in(data, registry, kernel, Some((ctl.cancel_flag(), &done)));
+            me.unpark();
+            r
+        });
+        while !work.is_finished() {
+            let k = done.load(Ordering::Relaxed);
+            ctl.progress(kmb_core::JobProgress {
+                fraction: k as f32 / total as f32,
+                note: format!("中の機能 {total} 個のうち {k} 個を計算しました"),
+                finish: None,
+            });
+            std::thread::park_timeout(std::time::Duration::from_millis(50));
+        }
+        work.join()
+    })
+    .map_err(|_| "組み込む文書の計算が途中で止まりました".to_string())?;
+    if ctl.cancelled() {
+        return Ok(None);
     }
-    let name = stem(path);
-    let link = Link {
-        path: abs.to_string_lossy().to_string(),
-        file: file_name(path),
-        doc,
-        pinned: false,
-        broken: false,
-    };
-    log::info!(
-        "{} をリンクで挿入する(ボディ {} 個)",
-        abs.display(),
-        bodies.len()
-    );
+    bodies.map(Some)
+}
+
+/// リンクで挿入する変更: リンク、ボディごとのボディの機能、部品にまとめる変更、置く位置(`placed` の時)。
+/// 新しい部品の番号は、組んだ時の文書の `next_id` から数える(適用する側が同じ `next_id` か確かめる)。
+fn link_edits(
+    name: &str,
+    link: &Link,
+    bodies: &[(u64, String)],
+    mut placement: serde_json::Value,
+    placed: bool,
+    next_id: u64,
+) -> Result<Vec<Edit>, String> {
     let mut edits = vec![Edit::Insert {
         type_id: LINK.into(),
         name: format!("{name}(リンク)"),
-        data: serde_json::to_value(&link).map_err(|e| e.to_string())?,
+        data: serde_json::to_value(link).map_err(|e| e.to_string())?,
     }];
-    for (part, body) in &bodies {
+    for (part, body) in bodies {
         edits.push(Edit::Insert {
             type_id: LINK_BODY.into(),
             name: format!("{name}: {body}"),
@@ -333,7 +462,7 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     }
     edits.push(Edit::AddBodies {
         component: None,
-        name: name.clone(),
+        name: name.to_string(),
         parent: None,
         bodies: bodies
             .iter()
@@ -343,9 +472,7 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     });
     if placed {
         // リンクとボディの Insert に続く AddBodies が、新しい部品の番号を割り当てる。
-        let component = cx
-            .data
-            .next_id
+        let component = next_id
             .checked_add(bodies.len() as u64 + 1)
             .ok_or("部品の番号を割り当てられません")?;
         let refs: Vec<serde_json::Value> = (1..=bodies.len()).map(|i| json!({"$new": i})).collect();
@@ -358,10 +485,7 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             data: placement,
         });
     }
-    Ok(Outcome::Change {
-        label: format!("「{name}」をリンクで挿入"),
-        edits,
-    })
+    Ok(edits)
 }
 
 /// 選んでいるリンク(リンクか、そのボディの機能)。

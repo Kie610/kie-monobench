@@ -2999,3 +2999,60 @@ fn write_recompute_stop_screens() {
         s.write(&dir, &format!("recompute-stop-{theme}-3-again"));
     }
 }
+
+/// 確かめること: 大きな文書をリンクで挿入する間の下の帯(進み具合と「中止」)と、中止した後を、暗明で撮る。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT にリンクで挿入を止める下の帯の写真を書く"]
+fn write_link_insert_stop_screens() {
+    use std::sync::atomic::Ordering;
+    let dir = std::env::var("JC_SCREENS_OUT").expect("写真の出力先");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::path::Path::new(&dir).join("大きな部品.json");
+    let mut big = kmb_samples::reference_document();
+    big.apply_edits(
+        "長い計算",
+        vec![kmb_core::Edit::Insert {
+            type_id: "test.long_for_shot@1".into(),
+            name: "長い計算".into(),
+            data: serde_json::json!({}),
+        }],
+    )
+    .unwrap();
+    std::fs::write(&src, big.to_json()).unwrap();
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        let mut modules = kmb_bundle::modules();
+        Arc::get_mut(&mut modules.registry)
+            .expect("作った直後の表")
+            .register("test.long_for_shot@1", |_| Ok(Box::new(LongForShot)));
+        let mut ws = Workspace::open(kmb_samples::reference_document(), None, true, modules);
+        ws.layout_mut().brightness = brightness;
+        let mut s = Screen::sized(ws, Some([1280.0, 800.0]));
+        while s.h.state().is_busy() {
+            s.settle();
+        }
+        s.settle();
+        s.write(&dir, &format!("link-insert-stop-{theme}-0-before"));
+        // 組み込む文書の最後の機能が長い計算になる。進みの帯が出るまで待つ
+        STOP_ARMED.store(true, Ordering::SeqCst);
+        s.h.state_mut()
+            .run_action_with("asm.link_insert", Some(src.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        s.settle();
+        s.write(&dir, &format!("link-insert-stop-{theme}-1-running"));
+        // 押すのは画面の試験(link_insert_stop_tests)が人と同じ入力で確かめる。ここは撮るだけ
+        assert!(
+            s.h.query_by_label("中止").is_some(),
+            "挿入中の下の帯に中止が無い"
+        );
+        s.h.state_mut().cancel_task();
+        while s.h.state().is_running() {
+            s.settle();
+        }
+        STOP_ARMED.store(false, Ordering::SeqCst);
+        s.settle();
+        s.write(&dir, &format!("link-insert-stop-{theme}-2-stopped"));
+    }
+}

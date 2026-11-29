@@ -428,12 +428,32 @@ impl Workspace {
 
     /// デザインを今の文書へリンクで挿入する(リンクで挿入の操作を、そのファイルで行う)。
     fn insert_design(&mut self, path: &Path) {
+        // 挿入は時間のかかる仕事なので、前の仕事の途中なら終わってから行う
+        if self.is_running() {
+            self.cur.insert_queue.push_back(path.to_path_buf());
+            return;
+        }
         let Some(id) = self.action_for_role(&kmb_interchange::role::action::INSERT_LINK) else {
             self.win.fail("リンクで挿入する操作がありません");
             return;
         };
         log::info!("データパネルから挿入: {}", path.display());
         self.run_action_with(&id, Some(path.to_path_buf()));
+    }
+
+    /// 前の仕事を終えた後、待っているデザインの挿入を始める(`stopped` なら中止したので残りも捨てる)。
+    pub(crate) fn next_insert(&mut self, stopped: bool) {
+        if stopped {
+            if !self.cur.insert_queue.is_empty() {
+                log::info!(
+                    "中止したので、待っていた挿入 {} 件をやめる",
+                    self.cur.insert_queue.len()
+                );
+            }
+            self.cur.insert_queue.clear();
+        } else if let Some(p) = self.cur.insert_queue.pop_front() {
+            self.insert_design(&p);
+        }
     }
 
     /// 拡張の頼みを行う。

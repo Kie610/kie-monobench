@@ -199,8 +199,9 @@ pub type Factory = fn(&serde_json::Value) -> Result<Box<dyn Feature>, EvalError>
 /// (形を作る機能は、形の番号の付く順を毎回同じにするため、1 つずつ順に計算する)。
 pub const CONCURRENT: &str = "concurrent";
 
-/// 機能の種類 ID(例: `"cad.extrude@1"`)と組み立て関数の対応表。
-#[derive(Default)]
+/// 機能の種類 ID(例: `"cad.extrude@1"`)と組み立て関数の対応表。写しは同じ組み立て関数と共有の値を
+/// 指す(操作の時間のかかる仕事が、別のスレッドで文書を計算するのに持って行く)。
+#[derive(Default, Clone)]
 pub struct Registry {
     factories: BTreeMap<String, Factory>,
     descriptors: BTreeMap<String, Descriptor>,
@@ -499,7 +500,13 @@ impl EvalCtx<'_> {
         &self,
         data: &crate::DocumentData,
     ) -> Result<crate::RecomputeReport, EvalError> {
-        let r = crate::recompute::nested_in(data, self.registry, self.kernel, self.stops);
+        let r = crate::recompute::nested_in(
+            data,
+            self.registry,
+            self.kernel,
+            self.stops,
+            &std::sync::atomic::AtomicUsize::new(0),
+        );
         if r.is_err() {
             // 中の計算を印でやめた時は、この機能の結果も残さない
             self.stopping();

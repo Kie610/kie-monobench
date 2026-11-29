@@ -244,8 +244,47 @@ impl Headless {
                 self.recompute();
                 Handled::Changed(added)
             }
+            // CLI・MCP(裏で計算しない文書)は、時間のかかる仕事をその場で最後まで行う。文書を変える
+            // 仕事(部品の挿入など)の変更はここで適用し、ほかの結果は終わった仕事として返す
+            kmb_core::Outcome::Job(job) if self.background.is_none() => {
+                let mut report = job(&kmb_core::JobControl::new());
+                match report.change.take() {
+                    Some(change) => Handled::Changed(self.apply_job_change(change?)?),
+                    None => {
+                        Handled::Other(Box::new(kmb_core::Outcome::Job(Box::new(move |_| report))))
+                    }
+                }
+            }
             other => Handled::Other(Box::new(other)),
         })
+    }
+
+    /// 時間のかかる仕事が終わりに返した文書の変更を、1 回の取り消し単位で適用して再計算する。
+    /// 仕事の間に機能や部品を足した・消した文書(`next_id` が組んだ時と違う)には適用せずに断る
+    /// (前もって数えた番号が別の物を指すため)。足した機能の ID を返す。
+    pub fn apply_job_change(
+        &mut self,
+        change: kmb_core::JobChange,
+    ) -> Result<Vec<FeatureId>, kmb_core::Problem> {
+        if self.doc.data().next_id != change.next_id {
+            log::info!(
+                "仕事の変更「{}」を適用しない(仕事の間に文書が変わった)",
+                change.label
+            );
+            return Err(kmb_core::Problem::new(
+                kmb_core::ProblemKind::Input,
+                format!(
+                    "「{}」の間に文書が変わったので、適用しませんでした。もう一度行ってください",
+                    change.label
+                ),
+            ));
+        }
+        self.check_param_edits(&change.edits)?;
+        let added = self.commit(Self::edited(&change.edits), |doc| {
+            doc.apply_edits(&change.label, change.edits)
+        })?;
+        self.recompute();
+        Ok(added)
     }
 
     /// [`Ran::Files`] を `base` の名前に `-<名前の後ろ>` を付けて書く。書いた場所を返す。

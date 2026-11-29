@@ -981,6 +981,7 @@ impl Workspace {
             .map(std::path::Path::to_path_buf)
             .map(|p| (p, self.is_modified()));
         if !self.win.background {
+            self.cur.task_ctl = Some(ctl.clone());
             self.task_done(job(&ctl));
             return;
         }
@@ -1070,9 +1071,16 @@ impl Workspace {
         }
     }
 
+    /// 仕事を終えた: 結果を受け取り、待っている挿入があれば次を始める。
+    fn task_done(&mut self, r: kmb_core::JobReport) {
+        let stopped = self.cur.task_ctl.as_ref().is_some_and(|c| c.cancelled());
+        self.take_report(r);
+        self.next_insert(stopped);
+    }
+
     /// 仕事の結果を知らせる。知らせの履歴の「計算中…」は結果に置き換え、
     /// 詳しい結果(`info` の `report` の行)があれば、読むための窓に出す(下の帯の 1 行では切れるので)。
-    fn task_done(&mut self, r: kmb_core::JobReport) {
+    fn take_report(&mut self, r: kmb_core::JobReport) {
         // 「中止しています…」などの途中の知らせも、結果に置き換える
         while self.win.history.last().is_some_and(|m| {
             ["計算中…", "中止しています…", "仕上げています…"].contains(&m.as_str())
@@ -1117,6 +1125,21 @@ impl Workspace {
             }
         }
         self.cur.task_doc = None;
+        // 文書を変える仕事(部品の挿入など)は、終わった時にその変更を 1 回の取り消し単位で適用する
+        // (中止した仕事は変更を持たないので、文書も取り消しの履歴も変わらない)
+        if let Some(change) = r.change {
+            let before = self.cur.work.doc().undo_labels().len();
+            match change.and_then(|c| self.cur.work.apply_job_change(c)) {
+                Ok(added) => {
+                    self.after_change(Ok(()));
+                    self.took_change(added, before, None);
+                }
+                Err(e) => {
+                    self.win.fail(e.to_string());
+                    return;
+                }
+            }
+        }
         self.win.message = Some(text);
     }
 
