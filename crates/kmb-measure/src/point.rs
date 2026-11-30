@@ -15,12 +15,18 @@ const ON_FACE: f64 = 1e-3;
 
 /// 点の内外を聞く操作。測る計算は組み立てより下の層(inspect)なので、名乗りは画面・CLI・MCP の
 /// 共通の道(kmb-session の `module()`)が持つ。
+///
+/// 点は数で渡すので、作業空間のどれにも属さないまとまり(`GROUP`)に置き、ツールバーに出さない
+/// (コマンド検索とコマンド欄からは、どの作業空間でも呼べる)。
 pub struct PointCommands;
+
+/// 作業空間に属さないまとまり。ツールバーはその作業空間のまとまりの操作だけを並べる。
+const GROUP: &str = "inspect";
 
 impl Extension for PointCommands {
     fn actions(&self, _cx: &Context<'_>) -> Vec<Action> {
         vec![
-            Action::new(POINT_SIDE, "点の内外", "cad")
+            Action::new(POINT_SIDE, "点の内外", GROUP)
                 .args([
                     Arg::vector("at", "調べる点(mm)").required(),
                     Arg::feature("body", "調べるボディの機能の番号(省くと見えているボディすべて)"),
