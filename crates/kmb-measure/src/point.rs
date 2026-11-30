@@ -46,7 +46,7 @@ fn point_side(cx: &Context<'_>) -> Result<Outcome, Problem> {
         })
         .ok_or("at は 3 つの数 [x, y, z](mm)で指定します")?;
     let tolerance = cx.arg_f64("tolerance")?.unwrap_or(ON_FACE);
-    if !(tolerance >= 0.0) {
+    if tolerance.is_nan() || tolerance < 0.0 {
         return Err("tolerance は 0 以上の長さです".into());
     }
     let want = cx.arg("body").and_then(|v| v.as_u64());
