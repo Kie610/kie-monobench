@@ -205,9 +205,15 @@ int jc_set_face_tags(JcBrep* brep, const int64_t* tags, size_t count);
 /* 辺の一覧。*out は jc_free_buffer で消す。 */
 int jc_edges(const JcBrep* brep, JcEdge** out, size_t* count);
 void jc_free_buffer(void* p);
-/* 面 face(jc_faces の添字)から点 p までの距離。 */
+/* 面 face(jc_faces の添字)の、点 p にいちばん近い所での外向きの法線と、p までの距離。 */
 int jc_face_normal(const JcBrep* brep, size_t face, const double p[3], double out[3]);
 int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double* out);
+/* 面 face の境目の中で、点 p にいちばん近い点と距離。 */
+int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double out[3], double* dist);
+/* 点 at にいちばん近い辺の番号(形の辺の一覧の順。jc_edge_closest に渡す)。 */
+int jc_edge_near(const JcBrep* brep, const double at[3], size_t* out);
+/* 辺 edge(jc_edge_near の番号)の上で、点 p にいちばん近い点と距離。 */
+int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double out[3], double* dist);
 /* 円の辺の一覧。*out は jc_free_buffer で消す。 */
 int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count);
 

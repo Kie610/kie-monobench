@@ -273,6 +273,9 @@ action-cam-view-gcode-tip = 書き出す前に中身を行番号つきで確か�
 
 ## ファイル
 
+action-inspect-point-side = 点の内外
+action-inspect-point-side-tip = 点が見えているボディの内・外・面の上のどれかと、いちばん近い面とそこでの外向きの向きを表に出す(点は数で指す)
+
 action-io-export-3mf = 3MF を書き出す…
 action-io-export-3mf-tip = 見えているボディを 3D プリンタ向けの 3MF にする。ボディごとの色(外観、無ければ材料)と、文書の長さの単位、設計の属性(部品名・作者など)も一緒に書く
 action-io-export-step = STEP を書き出す…

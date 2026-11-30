@@ -272,6 +272,9 @@ action-cam-view-gcode-tip = Check the contents with line numbers before exportin
 
 ## Files
 
+action-inspect-point-side = Point inside or outside
+action-inspect-point-side-tip = Tell whether a point is inside, outside or on the surface of the visible bodies, with the nearest face and its outward direction there, in a table (give the point as numbers)
+
 action-io-export-3mf = Export 3MF…
 action-io-export-3mf-tip = Make the visible bodies into 3MF for 3D printers. Also writes each body's color (appearance, or material if none), the document's length unit and the design properties (part name, author and so on)
 action-io-export-step = Export STEP…

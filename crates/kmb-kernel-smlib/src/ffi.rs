@@ -356,6 +356,21 @@ unsafe extern "C" {
     fn jc_free_buffer(p: *mut std::ffi::c_void);
     fn jc_face_normal(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
     fn jc_face_distance(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
+    fn jc_face_closest(
+        brep: *const JcBrep,
+        face: usize,
+        p: *const f64,
+        out: *mut f64,
+        dist: *mut f64,
+    ) -> i32;
+    fn jc_edge_near(brep: *const JcBrep, at: *const f64, out: *mut usize) -> i32;
+    fn jc_edge_closest(
+        brep: *const JcBrep,
+        edge: usize,
+        p: *const f64,
+        out: *mut f64,
+        dist: *mut f64,
+    ) -> i32;
     fn jc_arc_edges(brep: *const JcBrep, out: *mut *mut JcArcEdge, count: *mut usize) -> i32;
     fn jc_mass(brep: *const JcBrep, relative_accuracy: f64, out: *mut JcMassProps) -> i32;
     fn jc_volume(brep: *const JcBrep, relative_accuracy: f64, out: *mut f64) -> i32;
@@ -800,7 +815,7 @@ impl Brep {
         Ok(v)
     }
 
-    /// 面 `face`(`faces` の添字)から点 `p` までの距離。
+    /// 面 `face`(`faces` の添字)の、点 `p` にいちばん近い所での外向きの法線。
     pub fn face_normal(&self, face: usize, p: [f64; 3]) -> Result<[f64; 3], String> {
         let mut n = [0.; 3];
         // SAFETY: 生きている形と、それぞれ3座標の読み書き可能な配列。
@@ -813,6 +828,30 @@ impl Brep {
         // SAFETY: 3 要素の配列を読み、出力へ書くだけ
         status(unsafe { jc_face_distance(self.0, face, p.as_ptr(), &mut d) })?;
         Ok(d)
+    }
+
+    /// 面 `face` の境目の中で、点 `p` にいちばん近い点と距離。
+    pub fn face_closest(&self, face: usize, p: [f64; 3]) -> Result<([f64; 3], f64), String> {
+        let (mut q, mut d) = ([0.; 3], 0.0);
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_face_closest(self.0, face, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
+        Ok((q, d))
+    }
+
+    /// 点 `at` にいちばん近い辺の番号([`Brep::edge_closest`] に渡す。形の辺の一覧の順)。
+    pub fn edge_near(&self, at: [f64; 3]) -> Result<usize, String> {
+        let mut i = 0usize;
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_edge_near(self.0, at.as_ptr(), &mut i) })?;
+        Ok(i)
+    }
+
+    /// 辺 `edge`([`Brep::edge_near`] の番号)の上で、点 `p` にいちばん近い点と距離。
+    pub fn edge_closest(&self, edge: usize, p: [f64; 3]) -> Result<([f64; 3], f64), String> {
+        let (mut q, mut d) = ([0.; 3], 0.0);
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_edge_closest(self.0, edge, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
+        Ok((q, d))
     }
 
     /// 2 つの面の境目の辺すべて。

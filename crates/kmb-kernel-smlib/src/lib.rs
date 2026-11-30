@@ -20,6 +20,7 @@
 mod ffi;
 mod iges_in;
 mod names;
+mod query;
 mod skin;
 mod step_in;
 mod surface;
@@ -81,6 +82,8 @@ struct EdgeStore {
     lists: HashMap<u64, EdgeLists>,
     /// 円の辺を SMLib で数えた回数。試験で、控えが効いて 2 度数えないことを確かめる
     arc_passes: u64,
+    /// 点で指した辺の番号(形と点ごと)。測る道具は同じ辺の近い点を何度も聞くので、辺を探し直さない
+    near: HashMap<(u64, [u64; 3]), usize>,
 }
 
 /// 1 つの形の辺の一覧の控え。求めた物だけを持つ。答えの 3 つ([`Kernel::edges`]・[`Kernel::arc_edges`]・
@@ -2055,6 +2058,24 @@ impl Kernel for SmlibKernel {
         Some(Box::new(k))
     }
 
+    fn closest_point(
+        &self,
+        shape: ShapeHandle,
+        part: &k::ShapePart,
+        p: P3,
+    ) -> Result<k::ClosestPoint, KernelError> {
+        self.closest_on(shape, part, p)
+    }
+
+    fn classify_point(
+        &self,
+        shape: ShapeHandle,
+        p: P3,
+        tolerance: f64,
+    ) -> Result<k::PointSide, KernelError> {
+        self.classify_at(shape, p, tolerance)
+    }
+
     fn retain(&self, live: &HashSet<ShapeHandle>) {
         let live = &self
             .instances
@@ -2078,6 +2099,9 @@ impl Kernel for SmlibKernel {
             .retain(|(id, _), _| live.contains(&ShapeHandle(*id)));
         s.volumes.retain(|id, _| live.contains(&ShapeHandle(*id)));
         s.masses.retain(|id, _| live.contains(&ShapeHandle(*id)));
+        s.edges
+            .near
+            .retain(|(id, _), _| live.contains(&ShapeHandle(*id)));
     }
 }
 

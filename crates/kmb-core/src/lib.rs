@@ -52,11 +52,12 @@ pub use feature::{
 };
 pub use ids::{FeatureId, ParamId};
 pub use kernel::{
-    ArcEdge, BlendLaw, BooleanOp, CURVES_TYPE, Curves, EdgeBlend, EdgeCurve, EdgeInfo, FaceInfo,
-    InertiaTensor, Kernel, KernelError, LoopPiece, MassProps, Mesh, NullKernel, Nurbs2,
-    PROFILE_FACES_TYPE, PROFILE_TYPE, PlanarFace, PlanarPath, Plane, PrincipalInertia, Profile,
-    ProfileEdge, ProfileFace, ProfileFaces, ProfileLoop, Region, Seam, Segment, ShapeHandle,
-    canonical_loop, knot_span, merge_regions, natural_key, point_in_polygon,
+    ArcEdge, BlendLaw, BooleanOp, CURVES_TYPE, ClosestPoint, Curves, EdgeBlend, EdgeCurve,
+    EdgeInfo, FaceInfo, InertiaTensor, Kernel, KernelError, LoopPiece, MassProps, Mesh, NullKernel,
+    Nurbs2, PROFILE_FACES_TYPE, PROFILE_TYPE, PlanarFace, PlanarPath, Plane, PointSide,
+    PrincipalInertia, Profile, ProfileEdge, ProfileFace, ProfileFaces, ProfileLoop, Region, Seam,
+    Segment, ShapeHandle, ShapePart, canonical_loop, knot_span, merge_regions, natural_key,
+    point_in_polygon,
 };
 pub use modules::{Module, Modules, registry_of};
 pub use names::unique_name;
