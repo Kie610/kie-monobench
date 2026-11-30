@@ -748,6 +748,74 @@ fn settings_and_the_undo_history_are_reachable() {
     assert_eq!(s.history()["undone"], json!(["width を 70 mm に変更"]));
 }
 
+// 基準部品(60×40×10 の板、中央に径 8 の穴、上面に中心 (47, 20)・径 10・高さ 5 のボス、四隅に穴)で確かめる:
+// - 2 つの円柱の面の最短は、形そのもので詰めた値(穴の壁とボスの壁は z = 10 で 17 − 4 − 5 = 8)
+// - 点の内外を聞く操作が、穴の中・材料の中・ボスの中・面の上・外を答える
+#[test]
+fn the_shortest_distance_uses_the_true_shape_and_a_point_can_be_classified() {
+    let mut s = Session::new(temp_root("exact"));
+    s.sample(false, false).unwrap();
+    let topo = s.topology(None).unwrap();
+    let body = &topo["bodies"][0];
+    let id = body["id"].as_u64().unwrap();
+    let cylinder = |r: f64| {
+        body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["shape"]["type"] == "cylinder"
+                    && (f["shape"]["value"]["radius"].as_f64().unwrap() - r).abs() < 1e-3
+            })
+            .unwrap_or_else(|| panic!("半径 {r} の円柱が無い: {body}"))["name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let face = |name: String| MeasureTarget {
+        body: Some(id),
+        face: Some(name),
+        edge: None,
+        center: None,
+        point: None,
+    };
+    let r = s
+        .measure(&[face(cylinder(4.0)), face(cylinder(5.0))], Some("min"))
+        .unwrap();
+    let line = &r["line"];
+    let p = |i: usize| -> [f64; 3] { serde_json::from_value(line[i].clone()).unwrap() };
+    let d = (0..3)
+        .map(|i| (p(1)[i] - p(0)[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    // 網から求め直した円柱では 1e-7 ほどずれる
+    assert!((d - 8.0).abs() < 1e-9, "{d} {r}");
+
+    let mut side = |at: [f64; 3]| -> String {
+        let r = s
+            .run_action("inspect.point_side", None, None, &json!({"at": at}), None)
+            .unwrap();
+        let text = r["message"].as_str().unwrap().to_string();
+        let row = text.lines().nth(2).unwrap_or_else(|| panic!("{text}"));
+        ["面の上", "内", "外"]
+            .into_iter()
+            .find(|w| row.split_whitespace().any(|c| c == *w))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_string()
+    };
+    assert_eq!(side([30.0, 20.0, 5.0]), "外", "中央の穴の中");
+    assert_eq!(side([4.0, 4.0, 5.0]), "外", "四隅の穴の中");
+    assert_eq!(side([50.0, 10.0, 5.0]), "内");
+    assert_eq!(side([47.0, 20.0, 12.0]), "内", "ボスの中");
+    assert_eq!(side([50.0, 10.0, 10.0]), "面の上");
+    assert_eq!(side([100.0, 0.0, 0.0]), "外");
+    // 点を数で指さないと断る
+    let e = s
+        .run_action("inspect.point_side", None, None, &json!({}), None)
+        .unwrap_err();
+    assert!(e.message.contains("at"), "{e}");
+}
+
 // 同じ見本と面の一覧で確かめる(文書を変える穴は最後):
 // - 面と辺を一覧にし、画面と同じように測れる
 // - 曲面への穴は、理由つきですぐ断る

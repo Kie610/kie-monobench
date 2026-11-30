@@ -1442,6 +1442,60 @@ int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double*
 
 static bool face_normal_at(SmFace* f, const SmPoint3d& p, SmVector3d& n);
 
+int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double out[3], double* dist)
+{
+    return guarded([&] {
+        const SmTArray<SmFace*> faces = faces_of(B(brep));
+        if (face >= faces.GetSize())
+            throw Failure{"面の番号が範囲の外です"};
+        SmPoint3d cp;
+        check(SmApiFaceClosestPoint(faces[ULONG(face)], SmPoint3d(p[0], p[1], p[2]), cp, *dist), "面のいちばん近い点");
+        put(out, cp);
+    });
+}
+
+int jc_edge_near(const JcBrep* brep, const double at[3], size_t* out)
+{
+    return guarded([&] {
+        SmTArray<SmEdge*> edges;
+        B(brep)->GetEdges(edges);
+        const SmPoint3d q(at[0], at[1], at[2]);
+        double best = 0;
+        bool found = false;
+        for (ULONG i = 0; i < edges.GetSize(); ++i)
+        {
+            if (!edges[i]->GetCurve())
+                continue;
+            SmPoint3d cp;
+            double t = 0, d = 0;
+            if (SmApiEdgeClosestPoint(edges[i], q, cp, t, d) != SM_SUCCESS)
+                continue;
+            if (!found || d < best)
+            {
+                best = d;
+                *out = i;
+                found = true;
+            }
+        }
+        if (!found)
+            throw Failure{"辺が見つかりません"};
+    });
+}
+
+int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double out[3], double* dist)
+{
+    return guarded([&] {
+        SmTArray<SmEdge*> edges;
+        B(brep)->GetEdges(edges);
+        if (edge >= edges.GetSize())
+            throw Failure{"辺の番号が範囲の外です"};
+        SmPoint3d cp;
+        double t = 0;
+        check(SmApiEdgeClosestPoint(edges[ULONG(edge)], SmPoint3d(p[0], p[1], p[2]), cp, t, *dist), "辺のいちばん近い点");
+        put(out, cp);
+    });
+}
+
 int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count)
 {
     *out = nullptr;

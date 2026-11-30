@@ -520,6 +520,43 @@ pub struct BoundarySegment {
 /// 形状を扱わない機能だけなら [`NullKernel`] で動く。
 ///
 /// `tag` は面の名前の接頭辞で、ふつうは機能の ID(例: `f3`)を渡す。
+/// いちばん近い点を求める相手([`Kernel::closest_point`])。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShapePart {
+    /// ボディのすべての面(いちばん近い面を答える)
+    Body,
+    /// 名前の面(境目で切った面の中だけ)
+    Face { name: String },
+    /// 点 `at` を通る辺(`at` にいちばん近い辺。表示用の網の稜線の点で指す)
+    Edge { at: P3 },
+}
+
+/// [`Kernel::closest_point`] の答え。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosestPoint {
+    /// 形の上のいちばん近い点
+    pub point: P3,
+    /// 聞いた点からの距離
+    pub distance: f64,
+    /// その点のある面の名前(辺を聞いた時は `None`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
+    /// その点での面の外向きの法線(長さ 1。辺を聞いた時と、求められない時は `None`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<P3>,
+}
+
+/// 点がボディのどこにあるか([`Kernel::classify_point`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointSide {
+    Inside,
+    Outside,
+    /// 面の上(許容差の中)
+    Boundary,
+}
+
 pub trait Kernel: Send + Sync {
     fn name(&self) -> &str;
 
@@ -855,6 +892,29 @@ pub trait Kernel: Send + Sync {
     ) -> Result<ShapeHandle, KernelError> {
         let _ = (shape, renames);
         Err(KernelError::Unsupported("面の名前の付け替え".into()))
+    }
+
+    /// 形 `shape` の `part` の上で、点 `p` にいちばん近い点。形そのもの(表示用の網でなく)で求める。
+    /// 測る道具が、網で見つけた近い所を詰めて、曲がった面・辺の距離を正しく出すのに使う。
+    fn closest_point(
+        &self,
+        shape: ShapeHandle,
+        part: &ShapePart,
+        p: P3,
+    ) -> Result<ClosestPoint, KernelError> {
+        let _ = (shape, part, p);
+        Err(KernelError::Unsupported("いちばん近い点".into()))
+    }
+
+    /// 点 `p` がボディ `shape` の内・外・面の上(`tolerance` mm の中)のどれか。面のボディは断る。
+    fn classify_point(
+        &self,
+        shape: ShapeHandle,
+        p: P3,
+        tolerance: f64,
+    ) -> Result<PointSide, KernelError> {
+        let _ = (shape, p, tolerance);
+        Err(KernelError::Unsupported("点の内外".into()))
     }
 
     /// `live` にない形状を捨ててよいことを伝える。再計算のたびに呼ばれる。

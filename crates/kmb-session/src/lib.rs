@@ -50,7 +50,9 @@ use std::time::{Duration, SystemTime};
 
 /// 文書を管理する共通の操作。
 pub fn module() -> kmb_core::Module {
-    kmb_core::Module::commands("kmb-session").with_extension(param_batch::Commands)
+    kmb_core::Module::commands("kmb-session")
+        .with_extension(param_batch::Commands)
+        .with_extension(kmb_measure::PointCommands)
 }
 
 /// 最近使ったファイルの数の上限。
