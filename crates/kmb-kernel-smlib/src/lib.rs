@@ -19,6 +19,7 @@
 
 mod ffi;
 mod iges_in;
+mod jets;
 mod names;
 mod query;
 mod skin;
@@ -2074,6 +2075,24 @@ impl Kernel for SmlibKernel {
         tolerance: f64,
     ) -> Result<k::PointSide, KernelError> {
         self.classify_at(shape, p, tolerance)
+    }
+
+    fn edge_jets(
+        &self,
+        shape: ShapeHandle,
+        faces: &[String; 2],
+        count: usize,
+    ) -> Result<Vec<k::CurveJet>, KernelError> {
+        self.edge_jets_of(shape, faces, count)
+    }
+
+    fn face_jets(
+        &self,
+        shape: ShapeHandle,
+        face: &str,
+        points: &[P3],
+    ) -> Result<Vec<k::SurfaceJet>, KernelError> {
+        self.face_jets_of(shape, face, points)
     }
 
     fn retain(&self, live: &HashSet<ShapeHandle>) {

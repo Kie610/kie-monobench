@@ -371,6 +371,14 @@ unsafe extern "C" {
         out: *mut f64,
         dist: *mut f64,
     ) -> i32;
+    fn jc_edge_jets(brep: *const JcBrep, f0: usize, f1: usize, count: usize, out: *mut f64) -> i32;
+    fn jc_face_jets(
+        brep: *const JcBrep,
+        face: usize,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+    ) -> i32;
     fn jc_arc_edges(brep: *const JcBrep, out: *mut *mut JcArcEdge, count: *mut usize) -> i32;
     fn jc_mass(brep: *const JcBrep, relative_accuracy: f64, out: *mut JcMassProps) -> i32;
     fn jc_volume(brep: *const JcBrep, relative_accuracy: f64, out: *mut f64) -> i32;
@@ -852,6 +860,41 @@ impl Brep {
         // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
         status(unsafe { jc_edge_closest(self.0, edge, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
         Ok((q, d))
+    }
+
+    /// 面 `f0` と `f1`(`faces` の添字)の境目の辺を、長さで等しい間隔の `count` 点で評価する。点ごとに
+    /// 位置・1 階・2 階の微分。向きは面 `f0` の外から見て `f0` が左になる向き。
+    pub fn edge_jets(
+        &self,
+        f0: usize,
+        f1: usize,
+        count: usize,
+    ) -> Result<Vec<[[f64; 3]; 3]>, String> {
+        let mut out = vec![[[0.0; 3]; 3]; count];
+        // SAFETY: 生きている形と、count 点 × 9 個の書き込める配列([[f64; 3]; 3] は 9 個の f64 が並ぶ)
+        status(unsafe { jc_edge_jets(self.0, f0, f1, count, out.as_mut_ptr().cast()) })?;
+        Ok(out)
+    }
+
+    /// 面 `face` の曲面の上で、点のそれぞれにいちばん近い点の評価。点ごとに位置・su・sv・suu・suv・svv・
+    /// 外向きの単位の法線。
+    pub fn face_jets(
+        &self,
+        face: usize,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<[[f64; 3]; 7]>, String> {
+        let mut out = vec![[[0.0; 3]; 7]; points.len()];
+        // SAFETY: 生きている形と、点の数 × 3 個の読む配列と、点の数 × 21 個の書き込める配列
+        status(unsafe {
+            jc_face_jets(
+                self.0,
+                face,
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr().cast(),
+            )
+        })?;
+        Ok(out)
     }
 
     /// 2 つの面の境目の辺すべて。

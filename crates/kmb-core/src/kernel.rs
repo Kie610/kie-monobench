@@ -557,6 +557,46 @@ pub enum PointSide {
     Boundary,
 }
 
+/// 曲線の 1 点の評価: 位置と、媒介変数による 1 階・2 階の微分([`Kernel::edge_jets`])。曲率は
+/// 媒介変数の取り方によらないので、微分の大きさは媒介変数の速さのまま返す。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CurveJet {
+    pub p: P3,
+    pub d1: P3,
+    pub d2: P3,
+}
+
+/// 面の 1 点の評価([`Kernel::face_jets`]): 位置、媒介変数 (u, v) による 1 階・2 階の偏微分、立体の
+/// 外へ向く単位の法線。偏微分は面の媒介変数のままで、裏表は `outward` だけが持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SurfaceJet {
+    pub p: P3,
+    pub su: P3,
+    pub sv: P3,
+    pub suu: P3,
+    pub suv: P3,
+    pub svv: P3,
+    pub outward: P3,
+}
+
+impl SurfaceJet {
+    /// 偏微分から求めた単位の法線を、`outward` と同じ側に向けた物。偏微分が平行(面の特異な点)
+    /// なら `None`。
+    pub fn normal(&self) -> Option<P3> {
+        let n = cross(self.su, self.sv);
+        let len = dot(n, n).sqrt();
+        if len < 1e-12 {
+            return None;
+        }
+        let s = if dot(n, self.outward) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(scale(n, s / len))
+    }
+}
+
 pub trait Kernel: Send + Sync {
     fn name(&self) -> &str;
 
@@ -915,6 +955,34 @@ pub trait Kernel: Send + Sync {
     ) -> Result<PointSide, KernelError> {
         let _ = (shape, p, tolerance);
         Err(KernelError::Unsupported("点の内外".into()))
+    }
+
+    /// 辺の曲線を、辺に沿って等しい間隔(長さで)の `count` 点(両端を含む。2 以上)で評価する。
+    /// 辺は両側の面の名前の組 `faces`([`EdgeInfo::faces`] と同じ見分け方)で指し、同じ組の辺が
+    /// 無い・2 本以上ある時は断る(黙って別の辺を選ばない)。向きは `faces[0]` の外から見て
+    /// `faces[0]` が左になる向き(面の縁を反時計回りに回る向き)にそろえる。曲率のくしと辺の
+    /// つながりの検査が使う。
+    fn edge_jets(
+        &self,
+        shape: ShapeHandle,
+        faces: &[String; 2],
+        count: usize,
+    ) -> Result<Vec<CurveJet>, KernelError> {
+        let _ = (shape, faces, count);
+        Err(KernelError::Unsupported("辺の曲線の評価".into()))
+    }
+
+    /// 面 `face` の下地の曲面の上で、点 `points` のそれぞれにいちばん近い点の評価(並びは
+    /// `points` と同じ)。辺のつながりの検査が辺の上の点で両側の面を評価するのに使う。境目で
+    /// 切った面の内側に限らない(辺の上の点が境目の外へ少しはみ出しても、曲面の続きで評価する)。
+    fn face_jets(
+        &self,
+        shape: ShapeHandle,
+        face: &str,
+        points: &[P3],
+    ) -> Result<Vec<SurfaceJet>, KernelError> {
+        let _ = (shape, face, points);
+        Err(KernelError::Unsupported("面の微分の評価".into()))
     }
 
     /// `live` にない形状を捨ててよいことを伝える。再計算のたびに呼ばれる。
