@@ -214,6 +214,12 @@ int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double o
 int jc_edge_near(const JcBrep* brep, const double at[3], size_t* out);
 /* 辺 edge(jc_edge_near の番号)の上で、点 p にいちばん近い点と距離。 */
 int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double out[3], double* dist);
+/* 面 f0 と f1 の境目の辺を、長さで等しい間隔の count 点(両端を含む)で評価する。out は 9×count 個で、
+   点ごとに位置・1 階・2 階の微分。向きは面 f0 の外から見て f0 が左になる向き。 */
+int jc_edge_jets(const JcBrep* brep, size_t f0, size_t f1, size_t count, double* out);
+/* 面 face の曲面の上で、点 points(3×count 個)のそれぞれにいちばん近い点を評価する。out は 21×count 個で、
+   点ごとに位置・su・sv・suu・suv・svv・外向きの単位の法線。 */
+int jc_face_jets(const JcBrep* brep, size_t face, const double* points, size_t count, double* out);
 /* 円の辺の一覧。*out は jc_free_buffer で消す。 */
 int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count);
 

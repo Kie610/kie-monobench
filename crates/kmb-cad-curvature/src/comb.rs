@@ -4,19 +4,10 @@
 //! 棘の先を結んだ線(包絡線)が波打つ所・跳ぶ所で、曲率の変わり方の悪い所が見える。平面の
 //! 曲線は平面の向きを基準に曲率に符号を付けるので、変曲点で棘が曲線の反対の側へ渡る。
 
-use kmb_core::kernel::P3;
+use kmb_core::kernel::{CurveJet, P3};
 use serde::{Deserialize, Serialize};
 
 use crate::vec::{add, cross, dot, norm, scale, unit};
-
-/// 曲線の 1 点の評価: 位置と、媒介変数による 1 階・2 階の微分。媒介変数の取り方によらず
-/// 同じ曲率になる。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct CurveJet {
-    pub p: P3,
-    pub d1: P3,
-    pub d2: P3,
-}
 
 /// 曲率(1/mm、0 以上)と、曲率の中心へ向かう単位の向き(主法線)。曲率がほぼ 0 の所は向きが
 /// 決まらないので、向きは 1 階の微分に垂直な任意の向きではなく `None` にする。1 階の微分が

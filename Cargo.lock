@@ -3222,6 +3222,7 @@ dependencies = [
  "kmb-bundle",
  "kmb-cad",
  "kmb-cad-boolean",
+ "kmb-cad-curvature",
  "kmb-cad-datum",
  "kmb-cad-edge",
  "kmb-cad-extrude",

@@ -3,35 +3,10 @@
 //! 辺に沿った点ごとに、両側の面の点の隔たり(mm)、法線の角度の差(deg)、辺を横切る向きの
 //! 法曲率の差(1/mm)を求め、許しと比べて区分を決める。辺全体の区分は、いちばん悪い点の区分。
 
-use kmb_core::kernel::P3;
+use kmb_core::kernel::{P3, SurfaceJet};
 use serde::{Deserialize, Serialize};
 
-use crate::vec::{cross, dot, norm, scale, sub, unit};
-
-/// 面の 1 点の評価: 位置、媒介変数 (u, v) による 1 階・2 階の偏微分、立体の外へ向く単位の法線。
-/// 法線の向きは面の裏表を決めるためだけに使う(大きさと細かい向きは偏微分から求め直す)。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct SurfaceJet {
-    pub p: P3,
-    pub su: P3,
-    pub sv: P3,
-    pub suu: P3,
-    pub suv: P3,
-    pub svv: P3,
-    pub outward: P3,
-}
-
-impl SurfaceJet {
-    /// 偏微分から求めた単位の法線を、`outward` と同じ側に向けた物。偏微分が平行なら `None`。
-    pub fn normal(&self) -> Option<P3> {
-        let n = unit(cross(self.su, self.sv))?;
-        Some(if dot(n, self.outward) < 0.0 {
-            scale(n, -1.0)
-        } else {
-            n
-        })
-    }
-}
+use crate::vec::{cross, dot, norm, sub, unit};
 
 /// 面の点 `j` での、接平面の向き `dir` の法曲率(1/mm)。面が外向きの法線の側へ曲がる(へこむ)
 /// 時を正、法線と反対へ曲がる(出っ張る)時を負にする。`dir` は接平面に垂直な成分を無視し、
