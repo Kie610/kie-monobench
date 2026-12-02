@@ -1,0 +1,22 @@
+[package]
+name = "kmb-cad-wrap"
+description = "ソリッドの機能: 輪郭を円柱の外側・筒の内側に巻き付けて浮き彫り・彫り込みにする"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[package.metadata.kmb]
+layer = "cad"
+
+[dependencies]
+kmb-core.workspace = true
+kmb-interchange.workspace = true
+kmb-cad.workspace = true
+kmb-cad-hole.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+kmb-workspace-hack = { version = "0.1", path = "../kmb-workspace-hack" }
+
+[lints]
+workspace = true

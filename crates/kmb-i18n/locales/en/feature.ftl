@@ -81,3 +81,5 @@ feature-mech-cam = Cam
 feature-mech-cam-tip = Build cam and follower profiles from a displacement diagram and extrude them as separate bodies
 feature-mech-cam-follower = Cam Follower
 feature-mech-cam-follower-tip = Extrude a cam follower profile as a separate body
+feature-cad-wrap = Wrap
+feature-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it

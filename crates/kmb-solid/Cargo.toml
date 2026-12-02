@@ -27,6 +27,7 @@ kmb-cad-boolean.workspace = true
 kmb-cad-curvature.workspace = true
 kmb-cad-datum.workspace = true
 kmb-cad-hole.workspace = true
+kmb-cad-wrap.workspace = true
 kmb-cad-pattern.workspace = true
 kmb-sketch-3d.workspace = true
 kmb-cad-modify.workspace = true

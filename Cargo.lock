@@ -2374,6 +2374,7 @@ dependencies = [
  "kmb-cad-revolve",
  "kmb-cad-surface",
  "kmb-cad-sweep",
+ "kmb-cad-wrap",
  "kmb-cam-commands",
  "kmb-cam-setup",
  "kmb-cam-tool",
@@ -2582,6 +2583,19 @@ name = "kmb-cad-sweep"
 version = "0.2.0"
 dependencies = [
  "kmb-cad",
+ "kmb-core",
+ "kmb-interchange",
+ "kmb-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kmb-cad-wrap"
+version = "0.2.0"
+dependencies = [
+ "kmb-cad",
+ "kmb-cad-hole",
  "kmb-core",
  "kmb-interchange",
  "kmb-workspace-hack",
@@ -3234,6 +3248,7 @@ dependencies = [
  "kmb-cad-revolve",
  "kmb-cad-surface",
  "kmb-cad-sweep",
+ "kmb-cad-wrap",
  "kmb-contract",
  "kmb-core",
  "kmb-interchange",
