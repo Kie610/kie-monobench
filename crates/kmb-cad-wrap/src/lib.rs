@@ -285,7 +285,7 @@ fn check_axial(flat: &[Region], lo: f64, hi: f64) -> Result<(), String> {
 pub fn register(reg: &mut Registry) {
     reg.register_described(
         solid(WRAP, "巻き付け")
-            .icon("emboss")
+            .icon("wrapface")
             .hint(HINT)
             .aliases("まきつけ 巻きつけ wrap 浮き彫り 彫り込み エンボス 円筒 文字")
             .field(Field::output("profile", "輪郭", "profile"))
@@ -366,7 +366,7 @@ impl Extension for WrapCommands {
                     Arg::length("height", "浮き彫りの高さ・彫り込みの深さ(mm)").default("0.5 mm"),
                 ]))
                 .menu("作成")
-                .icon("emboss")
+                .icon("wrapface")
                 .aliases("まきつけ 巻きつけ wrap 浮き彫り 彫り込み エンボス 円筒 文字")
                 .hint(HINT)
                 .at(&[Place::Menu])

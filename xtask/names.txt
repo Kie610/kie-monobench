@@ -122,6 +122,8 @@ cad.timeline.read_latest_bodies	kmb-cad
 cad.timeline.read_latest_body	kmb-cad
 cad.timeline.roll_back	kmb-cad
 cad.visibility	kmb-cad
+cad.wrap	kmb-cad-wrap
+cad.wrap@1	kmb-cad-wrap
 cam.adaptive2d@1	kmb-strategy-adaptive2d
 cam.add.adaptive	kmb-cam-commands
 cam.add.chamfer	kmb-cam-commands
