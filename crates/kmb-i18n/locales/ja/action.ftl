@@ -462,3 +462,5 @@ action-study-view-arrows = 矢印を出す
 action-study-view-arrows-tip = 一定の間隔の点から、速さと向きを矢印で出す・隠す
 action-mech-cam = カム
 action-mech-cam-tip = 平面と中心を選び、変位の線図からカムと従節を別のボディで作る
+action-cad-wrap = 巻き付け
+action-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする

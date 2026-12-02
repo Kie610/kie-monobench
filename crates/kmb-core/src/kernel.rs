@@ -41,12 +41,14 @@ mod inertia;
 mod instances;
 mod math;
 mod profile;
+mod wrap;
 
 pub use curve::*;
 pub use inertia::*;
 pub use instances::*;
 pub use math::*;
 pub use profile::*;
+pub use wrap::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -881,6 +883,22 @@ pub trait Kernel: Send + Sync {
     ) -> Result<ShapeHandle, KernelError> {
         let _ = (profile, helix, tag);
         Err(KernelError::Unsupported("らせんの掃引".into()))
+    }
+
+    /// 平らな座標 (s, a) の領域 `regions` を `wrap` で円筒へ巻き付け、軸から `from`〜`to` の
+    /// 厚みにした閉じた立体(`0 < from < to`)。輪の向きは [`Profile`] と同じ(外は反時計回り、
+    /// 穴は時計回り)。面は、外の円筒の面を `{tag}:top`、内の円筒の面を `{tag}:bottom`、
+    /// 辺から立つ壁を押し出しの側面と同じく `{tag}:side:{辺の名前}` と名付ける。
+    fn wrap_solid(
+        &self,
+        regions: &[Region],
+        wrap: &CylinderWrap,
+        from: f64,
+        to: f64,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let _ = (regions, wrap, from, to, tag);
+        Err(KernelError::Unsupported("円筒への巻き付け".into()))
     }
 
     /// 断面 `sections`(順に並べた、閉じた輪郭 1 つずつ)をなめらかにつないだ立体(ロフト)。

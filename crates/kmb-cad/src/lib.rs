@@ -5,6 +5,7 @@
 
 pub mod axis;
 mod chain;
+pub mod cylinder;
 mod face_profile;
 mod flush;
 mod inspect;

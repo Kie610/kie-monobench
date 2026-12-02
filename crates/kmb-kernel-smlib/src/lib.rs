@@ -25,6 +25,7 @@ mod query;
 mod skin;
 mod step_in;
 mod surface;
+mod wrap;
 
 // SMLib 本体の静的ライブラリをリンクさせる(Rust から直接は使わない)
 extern crate smlib_sys;
@@ -1130,6 +1131,46 @@ impl Kernel for SmlibKernel {
         let surfaces =
             skin::sweep(profile, path, twist, scale, tag).map_err(KernelError::Failed)?;
         self.skin_solid(surfaces, tag, "スイープ")
+    }
+
+    fn wrap_solid(
+        &self,
+        regions: &[k::Region],
+        wrap: &k::CylinderWrap,
+        from: f64,
+        to: f64,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let built = wrap::faces(regions, wrap, from, to, tag).map_err(KernelError::Failed)?;
+        let _g = ffi::lock()?;
+        let brep = ffi::step_solid(&built.faces, wrap::SEW_TOLERANCE).map_err(|(i, e)| {
+            let at = i.and_then(|i| built.names.get(i));
+            KernelError::Failed(match at {
+                Some(n) => format!("巻き付けの面 {n} を縫えません: {e}"),
+                None => format!("巻き付けの面を縫えません: {e}"),
+            })
+        })?;
+        if !is_closed_solid(&brep)? {
+            return Err(KernelError::Failed(
+                "巻き付けた形が閉じた立体になりませんでした(輪郭が自分と交わる所を確かめてください)"
+                    .into(),
+            ));
+        }
+        let faces = brep
+            .faces(ffi::FACE_INNER_POINT_CURVED)
+            .map_err(failed("面の列挙"))?;
+        let names: Vec<String> = faces
+            .iter()
+            .map(|f| {
+                usize::try_from(f.tag)
+                    .ok()
+                    .and_then(|t| built.names.get(t))
+                    .cloned()
+                    .unwrap_or_else(|| format!("{tag}:face"))
+            })
+            .collect();
+        let names = dedupe_names(names, &points(&faces));
+        self.lock().put(brep, names)
     }
 
     fn helical_sweep(
