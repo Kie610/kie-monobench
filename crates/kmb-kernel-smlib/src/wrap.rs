@@ -24,9 +24,12 @@ pub struct WrapFaces {
     pub names: Vec<String>,
 }
 
-/// (s, a) の平らな曲線 1 本。t は 0〜1。
+/// 媒介変数 t(0〜1)での (s, a) の点と、t での微分。
+type Eval = dyn Fn(f64) -> ([f64; 2], [f64; 2]);
+
+/// (s, a) の平らな曲線 1 本。
 struct Piece {
-    at: Box<dyn Fn(f64) -> ([f64; 2], [f64; 2])>,
+    at: Box<Eval>,
 }
 
 /// 辺をたどる向きの曲線にする。円は端の無い曲線なので半分ずつに分ける(壁の面が閉じた輪に

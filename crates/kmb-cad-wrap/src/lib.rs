@@ -7,9 +7,9 @@
 //!
 //! 道具の立体はカーネルの口 [`kmb_core::Kernel::wrap_solid`] で作り、対象のボディに足すか引く。
 //! 出力の `wrap`([`WrapSpec`])は、回転軸のある加工が同じ式で平らな経路を巻くのに使う。
+use kmb_cad::cylinder::{Cylinder, cylinder_of};
 use kmb_cad::{Exprs, body_of, checked_boolean, expr_refs, kernel_err, length, output, parse};
 use kmb_cad::{regions, rename, solid, tag};
-use kmb_cad_hole::thread::{Cylinder, cylinder_of};
 use kmb_core::kernel::{self as k, CylinderWrap, P2, Profile, ProfileEdge, Region, Segment};
 use kmb_core::{
     Action, Arg, BooleanOp, Context, EvalCtx, EvalError, Extension, Feature, FeatureId, Field,

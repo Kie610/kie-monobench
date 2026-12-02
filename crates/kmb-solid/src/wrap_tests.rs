@@ -67,7 +67,7 @@ fn cylinder_face(k: &TestKernel, doc: &mut Document, body: FeatureId, internal: 
         .unwrap()
         .into_iter()
         .map(|e| e.faces[1].clone())
-        .find(|f| thread::cylinder_of(&**k, h, f).is_ok_and(|c| c.internal == internal))
+        .find(|f| kmb_cad::cylinder::cylinder_of(&**k, h, f).is_ok_and(|c| c.internal == internal))
         .unwrap()
 }
 
@@ -151,7 +151,7 @@ fn letters_emboss_on_a_rod_and_follow_its_diameter() {
         };
         let e = k.wrap_solid(&[], &w, 9.5, 10.5, "w").unwrap_err();
         assert!(matches!(e, kmb_core::KernelError::Unsupported(_)), "{e}");
-        return;
+        kmb_contract::skip!("truck は円筒の面を見分けられない(対応していない誤りだけ確かめた)");
     }
     let mut b = DocBuilder::new();
     b.param("diameter", "20 mm");

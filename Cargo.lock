@@ -2595,7 +2595,6 @@ name = "kmb-cad-wrap"
 version = "0.2.0"
 dependencies = [
  "kmb-cad",
- "kmb-cad-hole",
  "kmb-core",
  "kmb-interchange",
  "kmb-workspace-hack",
