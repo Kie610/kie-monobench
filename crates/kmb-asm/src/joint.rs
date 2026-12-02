@@ -821,7 +821,19 @@ impl Joint {
         if kind == JointKind::Rigid {
             return Ok(out);
         }
-        let (mut z, x, _) = basis(self.axis, self.x_dir);
+        // X を決めていない時は、motion_and_drive と同じく土台で運んだ軸に垂直な向きを採り、作った位置の
+        // 座標へ戻す(軸に垂直な向きの選び方は、軸を回しても一緒には回らない)
+        let x = match self.x_dir {
+            Some(x) => x,
+            None => {
+                let pose = self.base_pose(ctx)?;
+                apply_dir(
+                    &rigid_inverse(&pose),
+                    perpendicular(apply_dir(&pose, self.axis)),
+                )
+            }
+        };
+        let (mut z, x, _) = basis(self.axis, Some(x));
         if self.flip {
             z = k::scale(z, -1.0);
         }
