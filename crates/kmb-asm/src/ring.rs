@@ -456,12 +456,49 @@ fn moved_roots(cx: &Context<'_>, j: &Joint) -> Vec<FeatureId> {
         .collect()
 }
 
+/// 部品の木の根: 地面か、ジョイントで動かないボディ(最初に作った機能)。
+#[derive(Debug, PartialEq)]
+enum Anchor {
+    Ground,
+    Bodies(Vec<FeatureId>),
+}
+
+/// ボディ `roots` の部品を動かす前のジョイントを土台の側へたどった、木の根。
+fn anchor(cx: &Context<'_>, roots: &[FeatureId], depth: usize) -> Anchor {
+    let mut roots = roots.to_vec();
+    roots.sort();
+    let movers = rigid::movers(cx, &roots);
+    let js = joints(cx);
+    let groups = rigid::group_data(cx);
+    // 動かす物のどれか 1 つの土台をたどる(同じ木の中なら、どれをたどっても同じ根に着く)。剛性グループは
+    // グループを動かす前のジョイントをたどる
+    let first = movers.iter().find_map(|id| {
+        js.iter()
+            .find(|(j, _)| j == id)
+            .map(|(_, j)| j.base.clone())
+            .or_else(|| {
+                let (_, g) = groups.iter().find(|(g, _)| g == id)?;
+                g.follows
+                    .iter()
+                    .find_map(|f| js.iter().find(|(j, _)| j == f).map(|(_, j)| j.base.clone()))
+            })
+    });
+    match first {
+        // 輪がもう閉じていない古い文書などで、たどる先が尽きない時は、そこを根と見る
+        _ if depth > 64 => Anchor::Bodies(roots),
+        None => Anchor::Bodies(roots),
+        Some(None) => Anchor::Ground,
+        Some(Some(b)) => anchor(cx, &b.roots(cx.data), depth + 1),
+    }
+}
+
 /// 部品 `moving` を部品 `base`(なければ地面)に、軸 `at`(点と向き。今の位置の世界座標)でつなぐと
 /// 輪になるなら、その輪を閉じるジョイント。輪にならなければ `None`。
 ///
-/// 輪になるのは、動かす部品が、土台を動かさないジョイントでもう動いている時と、土台が動かす部品の
-/// 先(動かす部品を土台にしたジョイントの部品)にある時。B と C を根から動かす前のジョイントをたどり、
-/// 両方を動かす物を輪の根、残りを 2 本の枝(輪のジョイント)にする。
+/// 輪になるのは、動かす部品と土台が同じ根(地面か、ジョイントで動かないボディ)から出ていて、動かす部品が
+/// 土台を動かさないジョイントでもう動いているか、土台が動かす部品の先にある時。B と C を根から動かす
+/// 前のジョイントをたどり、両方を動かす物を輪の根、残りを 2 本の枝(輪のジョイント)にする。動かす
+/// 部品の根が別のボディなら輪ではなく、動かす部品の木を新しい土台につなぐ(ふつうのジョイント)。
 pub(crate) fn find(
     cx: &Context<'_>,
     moving: &Part,
@@ -480,10 +517,11 @@ pub(crate) fn find(
     let common: Vec<FeatureId> = mc.iter().filter(|j| mb.contains(j)).copied().collect();
     let side_c: Vec<FeatureId> = mc.iter().filter(|j| !common.contains(j)).copied().collect();
     let side_b: Vec<FeatureId> = mb.iter().filter(|j| !common.contains(j)).copied().collect();
-    let around = rigid::closure(cx, mroots.clone())
-        .iter()
-        .any(|r| broots.contains(r));
-    if side_c.is_empty() && !(around && !side_b.is_empty()) {
+    // 2 本の枝が同じ根(地面か、ジョイントで動かないボディ)から出ていなければ輪ではない(動かす部品の
+    // 木を、新しい土台の下へ付け替えるだけ)
+    let same_root =
+        anchor(cx, &mroots, 0) == base.map_or(Anchor::Ground, |_| anchor(cx, &broots, 0));
+    if !same_root || (side_c.is_empty() && side_b.is_empty()) {
         return Ok(None);
     }
     let js = joints(cx);
