@@ -7,6 +7,9 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+letters_emboss_on_a_rod_and_follow_its_diameter = "truck の回(円筒への巻き付けに対応していない。対応していない誤りだけ確かめる)"
+letters_engrave_inside_a_tube_and_read_from_the_inside = "truck の回(円筒への巻き付けに対応していない)"
+wrong_planes_and_too_long_profiles_stop_only_the_wrap = "truck の回(円筒の面の円の辺を出さず、巻き付ける面を選べない)"
 an_extruded_ellipse_has_one_side_face_and_its_top_edge_rounds = "truck の回(曲線のまま押し出さず、線分と円弧の並びで作る)"
 an_extruded_spline_closed_by_a_line_has_one_curved_side_face = "truck の回(曲線のまま押し出さず、線分と円弧の並びで作る)"
 gear_hub_web_and_keyway_have_the_calculated_volume_and_alignment = "truck の回(リム・腕・ボスの同じ円筒で接する領域のブーリアンに失敗する)"
