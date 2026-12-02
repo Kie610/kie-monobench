@@ -17,7 +17,6 @@ use kmb_core::{
 };
 use kmb_interchange::{WRAP_OUTPUT, WrapKind, WrapSpec};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::f64::consts::TAU;
 
 /// 機能の種類。
@@ -297,7 +296,6 @@ pub fn register(reg: &mut Registry) {
                     .length()
                     .help("浮き彫りは面から盛り上げる高さ、彫り込みは面から掘る深さ"),
             )
-            .template(json!({"kind": "emboss", "height": "0.5 mm"}))
             .retarget(kmb_core::Retarget::Face { key: "face".into() }),
         |d| Ok(Box::new(parse::<Wrap>(d)?)),
     );
