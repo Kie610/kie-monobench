@@ -10,6 +10,7 @@ anim.view	kmb-asm
 anim.visibility	kmb-asm
 asm.bom	kmb-asm
 asm.bom_csv	kmb-asm
+asm.closing_joint@1	kmb-asm
 asm.constraint@1	kmb-asm
 asm.contact_reach	kmb-asm
 asm.contacts	kmb-asm

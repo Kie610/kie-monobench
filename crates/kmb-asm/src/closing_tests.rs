@@ -54,6 +54,7 @@ fn four_bar([a, b, c, d]: [f64; 4], deg0: f64, turn: f64, up: bool) -> (Ring, P3
         side_b: vec![0, 1],
         side_c: vec![2],
         frame: frame(p),
+        frame_c: frame(p),
         closing: closing_axes(JointKind::Revolute),
         size: d,
     };
@@ -147,6 +148,7 @@ fn a_slider_crank_moves_the_piston_by_the_crank_formula() {
         side_b: vec![0, 1],
         side_c: vec![2],
         frame: frame(w),
+        frame_c: frame(w),
         closing: closing_axes(JointKind::Revolute),
         size: l,
     };
@@ -201,6 +203,7 @@ fn a_five_bar_with_one_drive_reports_the_joints_it_cannot_decide() {
         side_b: vec![0, 1],
         side_c: vec![2, 3],
         frame: frame(p),
+        frame_c: frame(p),
         closing: closing_axes(JointKind::Revolute),
         size: 100.0,
     };

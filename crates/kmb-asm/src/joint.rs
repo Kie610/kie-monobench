@@ -484,6 +484,67 @@ pub fn transform_of(v: &Value) -> Option<Matrix4> {
     }
 }
 
+/// 前の機能(ジョイント・剛性グループ・輪を閉じるジョイント)の出力 `transform` `v` のうち、`follows`
+/// を土台の動きとして掛ける部品に効く動き。輪を閉じるジョイントは部品ごとに動きが違うので、`follows`
+/// に入っている輪のジョイントの組で選ぶ([`crate::ring::RingMoves::pick`])。
+pub fn pose_part(v: &Value, follows: &[FeatureId]) -> Option<Matrix4> {
+    transform_of(v).or_else(|| crate::ring::RingMoves::from_value(v)?.pick(follows))
+}
+
+/// 前の機能 `follows`(タイムラインの順)の動きを順に掛けた物(土台の今の置き場所)。`read` は機能の
+/// 出力 `transform` を読む。読めない機能があればその番号を返す。
+pub fn follows_pose<'v>(
+    follows: &[FeatureId],
+    read: impl Fn(FeatureId) -> Option<&'v Value>,
+) -> Result<Matrix4, FeatureId> {
+    let mut pose = k::IDENTITY;
+    for j in follows {
+        let m = read(*j).and_then(|v| pose_part(v, follows)).ok_or(*j)?;
+        pose = mul(&m, &pose);
+    }
+    Ok(pose)
+}
+
+/// ジョイントの動きを作った位置(値が全部 0)の座標で並べた出力の名前と型。輪を閉じるジョイントが読む。
+pub const AXES_SLOT: &str = "axes";
+pub const AXES_TYPE: &str = "asm.joint_axes@1";
+
+/// ジョイント 1 つの動き([`AXES_SLOT`])。動く部品の置き場所は、土台の置き場所に
+/// `axes` の動き(根の側から順に、それぞれの値だけ)と `place` を掛けた物。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JointAxes {
+    /// 動き(作った位置の座標。根の側から: 軸・X・Y の向きの移動、軸のまわりの角度、傾き、ひねり)
+    pub axes: Vec<crate::closing::Axis>,
+    /// `axes` ごとの今の値(範囲に収めた物。連動するなら連動元から決めた物)
+    pub values: Vec<f64>,
+    /// 合わせる動き(作った位置の座標。合わせなければ単位行列)
+    pub place: Matrix4,
+    /// 今の様子(出力 `drive`)で値を出す動きの番号。固定は無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<usize>,
+    /// 今の様子(出力 `drive` と同じ物。輪を閉じるジョイントが解いた値で置き換える元)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<Drive>,
+}
+
+impl JointAxes {
+    pub fn to_value(&self) -> Value {
+        Value::Custom {
+            type_key: AXES_TYPE.into(),
+            data: json!(self),
+        }
+    }
+
+    pub fn from_value(v: &Value) -> Option<JointAxes> {
+        match v {
+            Value::Custom { type_key, data } if type_key == AXES_TYPE => {
+                serde_json::from_value(data.clone()).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
 type Read = fn(&EvalCtx<'_>, &str, &str) -> Result<f64, EvalError>;
 
 /// 動きの 1 つ(自由度)の欄: 値・下限・上限・戻る位置と、警告の頭に付ける名前(角度・距離は空)。
@@ -737,13 +798,72 @@ impl Joint {
 
     /// 土台の今の置き場所(前のジョイントの動きを順に掛けた物)。
     fn base_pose(&self, ctx: &EvalCtx<'_>) -> Result<Matrix4, EvalError> {
-        let mut pose = k::IDENTITY;
         for j in &self.follows {
-            let m = transform_of(ctx.output(*j, "transform")?)
-                .ok_or_else(|| EvalError::InvalidData(format!("{j} はジョイントではありません")))?;
-            pose = mul(&m, &pose);
+            ctx.output(*j, "transform")?;
         }
-        Ok(pose)
+        follows_pose(&self.follows, |j| ctx.output(j, "transform").ok())
+            .map_err(|j| EvalError::InvalidData(format!("{j} はジョイントではありません")))
+    }
+
+    /// 作った位置の座標での動き全部と今の値、合わせる動き([`JointAxes`])。
+    /// [`Joint::motion_and_drive`] の行列は、これを土台の置き場所で運んだ物と同じ順に掛けている。
+    pub fn axes(&self, ctx: &EvalCtx<'_>, drive: Option<Drive>) -> Result<JointAxes, EvalError> {
+        use crate::closing::Axis;
+        let place = self.placement(ctx)?;
+        let mut out = JointAxes {
+            axes: Vec::new(),
+            values: Vec::new(),
+            place,
+            main: None,
+            drive,
+        };
+        let kind = self.kind;
+        if kind == JointKind::Rigid {
+            return Ok(out);
+        }
+        // X を決めていない時は、motion_and_drive と同じく土台で運んだ軸に垂直な向きを採り、作った位置の
+        // 座標へ戻す(軸に垂直な向きの選び方は、軸を回しても一緒には回らない)
+        let x = match self.x_dir {
+            Some(x) => x,
+            None => {
+                let pose = self.base_pose(ctx)?;
+                apply_dir(
+                    &rigid_inverse(&pose),
+                    perpendicular(apply_dir(&pose, self.axis)),
+                )
+            }
+        };
+        let (mut z, x, _) = basis(self.axis, Some(x));
+        if self.flip {
+            z = k::scale(z, -1.0);
+        }
+        let (y, o) = (k::cross(z, x), self.origin);
+        // 警告は motion_and_drive が出すので、ここでは捨てる
+        let mut quiet = Vec::new();
+        let mut push = |out: &mut JointAxes, a: Axis, key: &str| -> Result<(), EvalError> {
+            out.axes.push(a);
+            out.values.push(self.value_of(ctx, key, &mut quiet)?.0);
+            Ok(())
+        };
+        if kind.slides() {
+            out.main = Some(0);
+            push(&mut out, Axis::slide(z), "distance")?;
+        }
+        if kind.slides_x() {
+            push(&mut out, Axis::slide(x), "slide_x")?;
+        }
+        if kind.slides_y() {
+            push(&mut out, Axis::slide(y), "slide_y")?;
+        }
+        if kind.turns() {
+            out.main = Some(out.axes.len());
+            push(&mut out, Axis::turn(o, z), "angle")?;
+        }
+        if kind.tilts() {
+            push(&mut out, Axis::turn(o, x), "tilt")?;
+            push(&mut out, Axis::turn(o, z), "twist")?;
+        }
+        Ok(out)
     }
 
     /// 作った時の部品 2 の原点(土台を動かす前)。
@@ -937,9 +1057,10 @@ impl Feature for Joint {
         }
         let (m, warnings, drive) = self.motion_and_drive(ctx)?;
         let mut out = Outputs::new();
-        if let Some(d) = drive {
+        if let Some(d) = &drive {
             out.insert(DRIVE_SLOT.into(), d.to_value());
         }
+        out.insert(AXES_SLOT.into(), self.axes(ctx, drive)?.to_value());
         moved_outputs(ctx, &self.bodies, &self.attached, &m, &mut out)?;
         add_warnings(&mut out, warnings);
         Ok(out)
