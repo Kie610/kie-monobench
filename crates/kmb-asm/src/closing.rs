@@ -19,12 +19,13 @@
 //!
 //! 形状カーネルにも文書にも触らない純関数で、ジョイントの機能・アニメーションのどちらからも使う。
 
-use crate::joint::{Frame, JointKind, mul};
+use crate::joint::{Frame, JointKind, apply_dir, mul};
 use kmb_core::kernel::{self as k, Matrix4, P3};
 use kmb_sketch_solver::rows::{self, Tagged};
+use serde::{Deserialize, Serialize};
 
 /// 1 つの動き(回る軸か、動く向き)。`origin` は回る軸の通る点(動く向きでは使わない)。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Axis {
     /// 真なら向きに沿って動く(値は mm)、偽なら軸のまわりに回る(値はラジアン)
     pub slide: bool,
@@ -46,6 +47,19 @@ impl Axis {
             slide: true,
             origin: [0.0; 3],
             axis,
+        }
+    }
+
+    /// 行列 `m`(回して動かすだけの物)で動かした先の軸。
+    pub fn moved(&self, m: &Matrix4) -> Axis {
+        Axis {
+            slide: self.slide,
+            origin: if self.slide {
+                self.origin
+            } else {
+                k::transform_point(m, self.origin)
+            },
+            axis: apply_dir(m, self.axis),
         }
     }
 
@@ -98,8 +112,11 @@ pub struct Ring {
     pub side_b: Vec<usize>,
     /// C を動かす `axes` の番号(根の側から順に)
     pub side_c: Vec<usize>,
-    /// 閉じるジョイントの原点(基準の位置の世界座標。B にも C にも付いている)
+    /// 閉じるジョイントの B の側の原点(基準の位置の世界座標)
     pub frame: Frame,
+    /// 閉じるジョイントの C の側の原点(基準の位置の世界座標)。輪が基準の位置で閉じていれば
+    /// `frame` と同じ
+    pub frame_c: Frame,
     /// 閉じるジョイントの動き([`closing_axes`])
     pub closing: Vec<Axis>,
     /// 向きの食い違いを mm にそろえる長さ(輪の大きさの目安)
@@ -156,9 +173,14 @@ impl Ring {
             .iter()
             .zip(closing)
             .fold(k::IDENTITY, |m, (a, v)| mul(&m, &a.motion(*v)));
-        let f = self.frame.matrix();
-        let b = mul(&self.side_motion(&self.side_b, values), &mul(&f, &local));
-        let c = mul(&self.side_motion(&self.side_c, values), &f);
+        let b = mul(
+            &self.side_motion(&self.side_b, values),
+            &mul(&self.frame.matrix(), &local),
+        );
+        let c = mul(
+            &self.side_motion(&self.side_c, values),
+            &self.frame_c.matrix(),
+        );
         (b, c)
     }
 
