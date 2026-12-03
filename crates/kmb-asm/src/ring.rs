@@ -25,8 +25,8 @@
 
 use crate::closing::{self, Gap, Ring, closing_axes};
 use crate::joint::{
-    AXES_SLOT, Frame, JointAxes, JointKind, KINDS, apply_dir, attached_inputs, follows_pose,
-    moved_value, mul, perpendicular, rigid_inverse,
+    AXES_SLOT, DriveBy, Frame, JointAxes, JointKind, KINDS, apply_dir, attached_inputs,
+    follows_pose, moved_value, mul, perpendicular, rigid_inverse,
 };
 use crate::part::{Attached, Part, attached_to, heir_before};
 use crate::{JOINT, Joint, rigid};
@@ -37,6 +37,9 @@ use kmb_core::{
     Outputs, Registry, Value, add_warnings, body_root, category, moved_output_slot, moved_slot,
 };
 use kmb_interchange::animation::DRIVE_SLOT;
+use kmb_interchange::animation::ring::{
+    RING_PLAN_SLOT, RingJoint, RingPlan, RingSolve, RingSolver,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -75,8 +78,12 @@ pub struct ClosingJoint {
     /// 輪の根から C へ向かう輪のジョイント(根の側から順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub side_c: Vec<FeatureId>,
-    /// 値を決める輪のジョイント(ほかの輪のジョイントの値は輪で決まる)
+    /// 値を決める輪のジョイント(作った時に決めた物。輪でいちばん先に作った値で動かすジョイントと、
+    /// 連動するジョイント。今の値を決める側は [`ClosingJoint::drivers_with`])
     pub drivers: Vec<FeatureId>,
+    /// 欄「動かす側のジョイント」で選んだ、値で動かす輪のジョイント(空なら `drivers`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<FeatureId>,
     /// 輪のジョイントで動くボディ(作った時の最後の機能)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub riders: Vec<Rider>,
@@ -196,7 +203,12 @@ impl ClosingJoint {
 
     /// 輪の解き手に渡す形。輪のジョイントの動きは、根の側から順に、前の輪のジョイントの合わせる
     /// 動きを掛けた座標で読み、輪の根の今の置き場所 `root` へ運ぶ。
-    fn build(&self, ctx: &EvalCtx<'_>, root: &Matrix4) -> Result<Built, EvalError> {
+    fn build(
+        &self,
+        ctx: &EvalCtx<'_>,
+        root: &Matrix4,
+        drivers: &[FeatureId],
+    ) -> Result<Built, EvalError> {
         let (mut axes, mut drive, mut start, mut doc) = (vec![], vec![], vec![], vec![]);
         let mut joints = Vec::new();
         let mut sides: [Vec<usize>; 2] = Default::default();
@@ -208,7 +220,7 @@ impl ClosingJoint {
                     EvalError::InvalidData(format!("輪の中の {j} はジョイントではありません"))
                 })?;
                 let n = axes.len();
-                let driven = self.drivers.contains(j);
+                let driven = drivers.contains(j);
                 for (x, v) in a.axes.iter().zip(&a.values) {
                     axes.push(x.moved(&to));
                     doc.push(*v);
@@ -255,7 +267,39 @@ impl ClosingJoint {
         })
     }
 
-    fn not_closed(&self, g: Gap) -> EvalError {
+    /// 今の値を決める輪のジョイント。`info` は輪のジョイントの (動くか, 値の決め方が「輪で決まる」か,
+    /// 連動するか)。
+    ///
+    /// - 値で動かす側: 欄「動かす側のジョイント」で選んだ物、空なら作った時に決めた物(連動しない物)。
+    ///   値の決め方を「輪で決まる」にしたジョイントは外す。1 つも残らなければ、「輪で決まる」でない
+    ///   動くジョイントのうち、いちばん先に作った物。
+    /// - 連動するジョイントは、いつも値を決める側(値は連動元から決まる)。
+    pub fn drivers_with(
+        &self,
+        info: impl Fn(FeatureId) -> Option<(bool, bool, bool)>,
+    ) -> Vec<FeatureId> {
+        let ring: Vec<FeatureId> = self.ring_joints().copied().collect();
+        let linked = |j: &FeatureId| info(*j).is_some_and(|(_, _, l)| l);
+        let free = |j: &FeatureId| info(*j).is_some_and(|(m, r, l)| m && !r && !l);
+        let mut own: Vec<FeatureId> = match self.driver.filter(|d| ring.contains(d)) {
+            Some(d) => vec![d],
+            None => self
+                .drivers
+                .iter()
+                .filter(|j| !linked(j))
+                .copied()
+                .collect(),
+        };
+        own.retain(|j| free(j));
+        if own.is_empty() {
+            // タイムラインの機能の番号は作った順に増える
+            own.extend(ring.iter().filter(|j| free(j)).min().copied());
+        }
+        own.extend(ring.iter().filter(|j| linked(j)).copied());
+        own
+    }
+
+    fn not_closed(&self, g: Gap, drivers: &[FeatureId]) -> EvalError {
         let how = format!(
             "離れ {:.1} mm・向きの食い違い {:.1} 度",
             g.distance, g.angle_deg
@@ -265,10 +309,10 @@ impl ClosingJoint {
                 "輪が閉じません({how})。作った位置(輪のジョイントの値が 0)で、つないだ所が離れています"
             ));
         }
-        let drivers: Vec<String> = self.drivers.iter().map(|d| d.to_string()).collect();
+        let names: Vec<String> = drivers.iter().map(|d| d.to_string()).collect();
         EvalError::InvalidData(format!(
             "輪が閉じません({how})。動かす側のジョイント {} を決めた値の {:.0}% まで動かした所で閉じなくなりました(寸法が届かない値か、動けない位置です)",
-            drivers.join("・"),
+            names.join("・"),
             g.reached * 100.0
         ))
     }
@@ -290,16 +334,23 @@ impl Feature for ClosingJoint {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
-        if self.drivers.is_empty() {
+        // 輪のジョイントの (動くか, 輪で決まるか, 連動するか)
+        let info = |j: FeatureId| {
+            let a = JointAxes::from_value(ctx.output(j, AXES_SLOT).ok()?)?;
+            let linked = a.drive.as_ref().is_some_and(|d| d.lead.is_some());
+            Some((!a.axes.is_empty(), a.by_ring, linked))
+        };
+        let drivers = self.drivers_with(info);
+        if drivers.is_empty() {
             return Err(EvalError::InvalidData(
-                "輪の値を決めるジョイントがありません".into(),
+                "輪の値を決めるジョイントがありません(輪のジョイントのどれかの値の決め方を「値で動かす」にしてください)".into(),
             ));
         }
         let root = follows_pose(&self.follows, |j| ctx.output(j, "transform").ok())
             .map_err(|j| EvalError::InvalidData(format!("{j} の動きが読めません")))?;
-        let built = self.build(ctx, &root)?;
+        let built = self.build(ctx, &root, &drivers)?;
         let ring = &built.ring;
-        let closed = closing::close(ring).map_err(|g| self.not_closed(g))?;
+        let closed = closing::close(ring).map_err(|g| self.not_closed(g, &drivers))?;
         // 文書の値で置かれた位置から、解いた値の位置への差(世界座標)
         let delta = |idx: &[usize]| {
             mul(
@@ -363,7 +414,7 @@ impl Feature for ClosingJoint {
                 f.origin = k::transform_point(&pre, f.origin);
                 f.axis = apply_dir(&pre, f.axis);
             }
-            if !self.drivers.contains(j)
+            if !drivers.contains(j)
                 && (d.min.is_some_and(|l| d.value < l - 1e-9)
                     || d.max.is_some_and(|h| d.value > h + 1e-9))
             {
@@ -405,8 +456,71 @@ impl Feature for ClosingJoint {
                 }),
             },
         );
+        out.insert(
+            RING_PLAN_SLOT.into(),
+            plan(&built, &closed, &drivers).to_value(),
+        );
         add_warnings(&mut out, warnings);
         Ok(out)
+    }
+}
+
+/// 速い表示が輪を閉じ直すのに使う輪の形(kmb-interchange の型)。
+fn plan(built: &Built, closed: &closing::Closed, drivers: &[FeatureId]) -> RingPlan {
+    let r = &built.ring;
+    RingPlan {
+        axes: r.axes.clone(),
+        values: closed.values.clone(),
+        joints: built
+            .joints
+            .iter()
+            .map(|(j, _, range, a)| RingJoint {
+                joint: *j,
+                start: range.start,
+                end: range.end,
+                main: a.main,
+                driver: drivers.contains(j),
+            })
+            .collect(),
+        side_b: r.side_b.clone(),
+        side_c: r.side_c.clone(),
+        frame_b: r.frame.matrix(),
+        frame_c: r.frame_c.matrix(),
+        closing: r.closing.clone(),
+        closing_values: closed.closing.clone(),
+        size: r.size,
+    }
+}
+
+fn frame_of(m: &Matrix4) -> Frame {
+    let col = |j: usize| [m[0][j], m[1][j], m[2][j]];
+    Frame {
+        origin: col(3),
+        z: col(2),
+        x: col(0),
+    }
+}
+
+/// 速い表示の輪の解き手([`RingSolve`])。再計算と同じ [`closing`] の解き方で、今の値から解き始める。
+struct Solver;
+
+impl RingSolve for Solver {
+    fn close(&self, plan: &RingPlan, drive: &[Option<f64>]) -> Option<Vec<f64>> {
+        if drive.len() != plan.axes.len() || plan.values.len() != plan.axes.len() {
+            return None;
+        }
+        let ring = Ring {
+            axes: plan.axes.clone(),
+            drive: drive.to_vec(),
+            start: plan.values.clone(),
+            side_b: plan.side_b.clone(),
+            side_c: plan.side_c.clone(),
+            frame: frame_of(&plan.frame_b),
+            frame_c: frame_of(&plan.frame_c),
+            closing: plan.closing.clone(),
+            size: plan.size,
+        };
+        closing::close_as_far(&ring, &plan.closing_values).map(|c| c.values)
     }
 }
 
@@ -418,11 +532,74 @@ pub fn descriptor() -> Descriptor {
         .field(Field::choice("kind", "種類", KINDS).help(
             "つないだ所で動ける向き。回転は軸のまわりに回り、スライダは軸の向きに動く(ジョイントと同じ)",
         ))
+        .field(
+            Field::opt_output("driver", "動かす側のジョイント", DRIVE_SLOT).help(
+                "輪の中で値を決めるジョイント。ほかの輪のジョイントの値は輪で決まる。空なら輪でいちばん先に作ったジョイント",
+            ),
+        )
         .no_raw_editor()
 }
 
 pub fn register(reg: &mut Registry) {
     reg.register_described(descriptor(), |d| Ok(Box::new(parse::<ClosingJoint>(d)?)));
+    reg.provide(std::sync::Arc::new(RingSolver(Box::new(Solver))));
+}
+
+/// 輪の中のジョイント `id` の欄に出す要約: 値が輪で決まるなら、輪を閉じた今の値と動かす側の
+/// ジョイント(欄の値は解き始めの値なので、今の値はここで読む)。値の決め方が「輪で決まる」なのに
+/// 輪の中に無ければ、欄の値で動かすこと。
+pub fn summary(cx: &Context<'_>, id: FeatureId) -> Option<String> {
+    let name = |f: FeatureId| cx.data.feature(f).map_or(String::new(), |e| e.name.clone());
+    let closings = closing_data(cx);
+    let Some((cid, c)) = closings
+        .iter()
+        .find(|(_, c)| c.ring_joints().any(|j| *j == id))
+    else {
+        let marked = joints(cx)
+            .iter()
+            .any(|(j, d)| *j == id && d.drive_by == DriveBy::Ring);
+        return marked.then(|| {
+            "値の決め方は「輪で決まる」ですが、輪を閉じるジョイントがありません。欄の値の位置に置きます".into()
+        });
+    };
+    let drivers = drivers_of(cx, c);
+    if drivers.contains(&id) {
+        return Some(format!("輪を動かす側({} が輪を閉じる)", name(*cid)));
+    }
+    let now = kmb_interchange::animation::drive_of(cx.report, id).map_or_else(String::new, |d| {
+        if d.slide {
+            format!("。今 {:.3} mm", d.value)
+        } else {
+            format!("。今 {:.3} deg", d.value.to_degrees())
+        }
+    });
+    let by: Vec<String> = drivers.iter().map(|d| name(*d)).collect();
+    Some(format!(
+        "輪で決まる{now}(動かす側: {}。替えるには {} の「動かす側のジョイント」)",
+        by.join("・"),
+        name(*cid)
+    ))
+}
+
+/// 閉じるジョイント `c` の、今の値を決める輪のジョイント([`ClosingJoint::drivers_with`])。
+pub fn drivers_of(cx: &Context<'_>, c: &ClosingJoint) -> Vec<FeatureId> {
+    let js = joints(cx);
+    c.drivers_with(|id| {
+        let (_, j) = js.iter().find(|(j, _)| *j == id)?;
+        Some((
+            j.kind != JointKind::Rigid,
+            j.drive_by == DriveBy::Ring,
+            j.linked().is_some(),
+        ))
+    })
+}
+
+/// ジョイント `id` が、輪の中で値が輪で決まるジョイントか(抑制していない輪を閉じるジョイントの輪の中で、
+/// 値を決める側でない)。
+pub fn by_ring(cx: &Context<'_>, id: FeatureId) -> bool {
+    closing_data(cx)
+        .iter()
+        .any(|(_, c)| c.ring_joints().any(|j| *j == id) && !drivers_of(cx, c).contains(&id))
 }
 
 /// 文書の輪を閉じるジョイント(抑制していない物)とそのデータ(タイムラインの順)。
@@ -606,6 +783,7 @@ pub(crate) fn find(
         side_c,
         drivers,
         riders,
+        driver: None,
     };
     log::info!(
         "輪になるので、輪を閉じるジョイントにする(輪のジョイント B の側 {}・C の側 {}、値を決める物 {}、動くボディ {})",

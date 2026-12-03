@@ -49,7 +49,7 @@
 # field-asm-joint-distance-rest = Distance Rest Position
 # field-asm-joint-distance-rest-help = Blank disables return. A dragged component or slider returns to this value when released.
 # field-asm-joint-drive-by = Drive Mode
-# field-asm-joint-drive-by-help = Linked motion derives rotary angles or slider distances from the driving joint's value.
+# field-asm-joint-drive-by-help = Linked motion derives rotary angles or slider distances from the driving joint's value. Set by loop keeps the joint from driving its loop; the loop-closing joint solves its value.
 # field-asm-joint-flip = Reverse Motion
 # field-asm-joint-flip-help = Reverses rotation or translation.
 # field-asm-joint-kind = Type

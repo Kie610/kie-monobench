@@ -19,59 +19,12 @@
 //!
 //! 形状カーネルにも文書にも触らない純関数で、ジョイントの機能・アニメーションのどちらからも使う。
 
-use crate::joint::{Frame, JointKind, apply_dir, mul};
-use kmb_core::kernel::{self as k, Matrix4, P3};
+use crate::joint::{Frame, JointKind, mul};
+use kmb_core::kernel::{self as k, Matrix4};
 use kmb_sketch_solver::rows::{self, Tagged};
-use serde::{Deserialize, Serialize};
 
-/// 1 つの動き(回る軸か、動く向き)。`origin` は回る軸の通る点(動く向きでは使わない)。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Axis {
-    /// 真なら向きに沿って動く(値は mm)、偽なら軸のまわりに回る(値はラジアン)
-    pub slide: bool,
-    pub origin: P3,
-    pub axis: P3,
-}
-
-impl Axis {
-    pub fn turn(origin: P3, axis: P3) -> Axis {
-        Axis {
-            slide: false,
-            origin,
-            axis,
-        }
-    }
-
-    pub fn slide(axis: P3) -> Axis {
-        Axis {
-            slide: true,
-            origin: [0.0; 3],
-            axis,
-        }
-    }
-
-    /// 行列 `m`(回して動かすだけの物)で動かした先の軸。
-    pub fn moved(&self, m: &Matrix4) -> Axis {
-        Axis {
-            slide: self.slide,
-            origin: if self.slide {
-                self.origin
-            } else {
-                k::transform_point(m, self.origin)
-            },
-            axis: apply_dir(m, self.axis),
-        }
-    }
-
-    /// 値 `v` だけ動かす行列。
-    pub fn motion(&self, v: f64) -> Matrix4 {
-        if self.slide {
-            k::translation(k::scale(k::normalize(self.axis), v))
-        } else {
-            k::rotation(self.origin, self.axis, v)
-        }
-    }
-}
+/// 1 つの動き(回る軸か、動く向き)。速い表示の輪の形と同じ型。
+pub(crate) use kmb_interchange::animation::ring::RingAxis as Axis;
 
 /// 閉じるジョイントの種類の動き(閉じるジョイントの原点の座標で、点に掛ける順の逆 = 根の側から)。
 /// 固定は動き無し。
@@ -232,17 +185,34 @@ impl Ring {
 /// 輪を閉じる値を探す。駆動する値を少しずつ動かし、前の位置からの動きがいちばん小さい所を採る。
 /// 閉じなければ、閉じなくなった所の食い違いを返す。
 pub fn close(ring: &Ring) -> Result<Closed, Gap> {
+    let m = ring.closing.len();
+    walk(ring, &vec![0.0; m]).map_err(|(_, g)| g)
+}
+
+/// [`close`] と同じに解き、閉じなくなる所があれば、その手前まで進めた値(駆動する値もそこまで)。
+/// 閉じるジョイントの値は `closing` から解き始める。始めの値でも閉じなければ `None`。
+pub fn close_as_far(ring: &Ring, closing: &[f64]) -> Option<Closed> {
+    let mut start = closing.to_vec();
+    start.resize(ring.closing.len(), 0.0);
+    match walk(ring, &start) {
+        Ok(c) => Some(c),
+        Err((last, _)) => last,
+    }
+}
+
+/// 駆動する値を始めから決めた値へ進めて解く。閉じなければ、閉じた最後の値と食い違い。
+fn walk(ring: &Ring, closing: &[f64]) -> Result<Closed, (Option<Closed>, Gap)> {
     let free = ring.unknowns();
     let shared = std::rc::Rc::new(ring.clone());
-    let m = ring.closing.len();
     let steps = ring.steps();
     let mut values = ring.start.clone();
     let mut x: Vec<f64> = free
         .iter()
         .map(|i| ring.start[*i])
-        .chain(std::iter::repeat_n(0.0, m))
+        .chain(closing.iter().copied())
         .collect();
     let mut last: Option<rows::Jacobian> = None;
+    let mut good: Option<Closed> = None;
     for s in 0..=steps {
         let t = s as f64 / steps as f64;
         for ((value, drive), start) in values.iter_mut().zip(&ring.drive).zip(&ring.start) {
@@ -268,11 +238,16 @@ pub fn close(ring: &Ring) -> Result<Closed, Gap> {
             values[*i] = x[p];
         }
         if rows::max_residual(&rows, &x) > TOLERANCE * ring.size.max(1.0) {
-            return Err(ring.gap(&values, &x[free.len()..], t));
+            return Err((good, ring.gap(&values, &x[free.len()..], t)));
         }
         if s == steps {
             last = Some(rows::jacobian(&rows, &x, None));
         }
+        good = Some(Closed {
+            values: values.clone(),
+            closing: x[free.len()..].to_vec(),
+            undetermined: Vec::new(),
+        });
     }
     let open = last.map(|j| rows::free_variables(&j)).unwrap_or_default();
     let undetermined = free
