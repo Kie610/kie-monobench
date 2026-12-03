@@ -463,12 +463,7 @@ pub fn joint_table(cx: &Context<'_>) -> kmb_core::Table {
     let xyz = |v: k::P3| format!("{:.3}, {:.3}, {:.3}", v[0], v[1], v[2]);
     // 止めたジョイントも出す(AI が組立の決まりを読む時に抜けないように)
     // 輪で決まるジョイント(輪を閉じるジョイントの輪の中で、値を決めていない物)
-    let closings = ring::closing_data(cx);
-    let by_ring = |id: FeatureId| {
-        closings.iter().any(|(_, c)| {
-            c.side_b.iter().chain(&c.side_c).any(|j| *j == id) && !c.drivers.contains(&id)
-        })
-    };
+    let by_ring = |id: FeatureId| ring::by_ring(cx, id);
     let joint_row = |id: FeatureId, suppressed: bool, j: Joint| {
         let name = cx
             .data
@@ -1462,6 +1457,11 @@ impl Extension for AsmCommands {
                 fastener::name_of(cx, gid, &f),
                 f.places.len()
             ));
+        }
+        if e.type_id == JOINT
+            && let Some(text) = ring::summary(cx, id)
+        {
+            return Some(text);
         }
         if e.type_id == constraint::CONSTRAINT {
             let c: constraint::Constraint = serde_json::from_value(e.data.clone()).ok()?;

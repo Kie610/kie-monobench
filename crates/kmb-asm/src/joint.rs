@@ -98,6 +98,9 @@ pub enum DriveBy {
     Value,
     /// ほかのジョイントに連動する([`Joint::link_joint`])
     Link,
+    /// 輪になる機構の中で動かす側にせず、輪を閉じるジョイントが値を決める([`crate::ring`])。欄の値は
+    /// 解き始めの値になる。輪の外(閉じるジョイントを消した時など)では欄の値で動かす
+    Ring,
 }
 
 impl DriveBy {
@@ -106,8 +109,11 @@ impl DriveBy {
     }
 }
 
-pub const DRIVE_BYS: &[(&str, &str)] =
-    &[("value", "値で動かす"), ("link", "ほかのジョイントに連動")];
+pub const DRIVE_BYS: &[(&str, &str)] = &[
+    ("value", "値で動かす"),
+    ("link", "ほかのジョイントに連動"),
+    ("ring", "輪で決まる"),
+];
 
 /// 作り方。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +531,9 @@ pub struct JointAxes {
     /// 今の様子(出力 `drive` と同じ物。輪を閉じるジョイントが解いた値で置き換える元)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<Drive>,
+    /// 値の決め方が「輪で決まる」([`DriveBy::Ring`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_ring: bool,
 }
 
 impl JointAxes {
@@ -816,6 +825,7 @@ impl Joint {
             place,
             main: None,
             drive,
+            by_ring: self.drive_by == DriveBy::Ring,
         };
         let kind = self.kind;
         if kind == JointKind::Rigid {
@@ -1196,7 +1206,7 @@ pub fn descriptor() -> Descriptor {
     .field(
         Field::choice("drive_by", "値の決め方", DRIVE_BYS)
             .unless("kind", "rigid")
-            .help("ほかのジョイントに連動すると、回る種類は角度、スライダは距離が、連動元の値から決まる"),
+            .help("ほかのジョイントに連動すると、回る種類は角度、スライダは距離が、連動元の値から決まる。輪で決まるにすると、輪になる機構の中で動かす側にせず、輪を閉じる値に決まる"),
     )
     .field(link(Field::opt_output("link_joint", "連動元のジョイント", DRIVE_SLOT)).help("タイムラインで前にある、回転かスライダのジョイント"))
     .field(link(Field::opt_expr("link_lead", "連動元の動き").formula()).help("連動元がこれだけ動く時に(回転なら角度、スライダなら距離。空なら 360 deg か 10 mm)"))
@@ -1322,7 +1332,8 @@ pub fn touching_alignment(from: &Frame, to: &Frame) -> Option<(f64, bool)> {
 
 /// 面 `at` を 3D のビューで引いた時に動かすジョイント(ジョイントの自由度の中で部品を
 /// 引いて動かす操作)。そのボディを動かす、固定でないジョイントのうち、動かすボディがいちばん
-/// 少ない物(部品のすぐ外のジョイント。腕の先の手を引けば手首が回る)。回転は角度、スライダは
+/// 少ない物(部品のすぐ外のジョイント。腕の先の手を引けば手首が回る)。値が輪で決まるジョイントは
+/// 引かない(輪の部品は、動かす側のジョイントで動かす。引くと輪全体が閉じたまま付いて動く)。回転は角度、スライダは
 /// 距離を動かす(軸は今の位置)。動きが 2 つ以上の種類(円柱・ピンスロット・平面・ボール)は、動き
 /// 全部でカーソルに付いてくる([`kmb_core::DragMotion::Follow`]。平面は回さない)。
 pub fn drag(cx: &kmb_core::Context<'_>, at: &kmb_core::FacePick) -> Option<kmb_core::Drag> {
@@ -1345,6 +1356,7 @@ pub fn drag(cx: &kmb_core::Context<'_>, at: &kmb_core::FacePick) -> Option<kmb_c
             // 動きに乗せた部品を引いても、そのジョイントが動く
             j.kind != JointKind::Rigid
                 && j.linked().is_none()
+                && !crate::ring::by_ring(cx, *id)
                 && anim::moved_bodies(cx.data, cx.report, *id, d)
                     .iter()
                     .any(|b| kmb_core::body_root(cx.data, cx.registry, *b) == root)

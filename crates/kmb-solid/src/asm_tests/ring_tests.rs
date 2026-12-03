@@ -368,3 +368,6 @@ fn a_ring_that_cannot_reach_says_how_far_it_is() {
         "{message}"
     );
 }
+
+#[path = "ring_tests/motion.rs"]
+mod motion_closed;
