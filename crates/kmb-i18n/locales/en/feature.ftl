@@ -85,3 +85,22 @@ feature-mech-cam-follower = Cam Follower
 feature-mech-cam-follower-tip = Extrude a cam follower profile as a separate body
 feature-cad-wrap = Wrap
 feature-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it
+
+# Reasons for refusing sketch dimensions and constraints that would collapse a curve, or an invalid selection
+feature-sketch-refuse-collapse = Not added: { $kind ->
+    [line] line
+    [circle] circle
+    [arc] arc
+    [ellipse] ellipse
+   *[other] curve
+} { $entity } would collapse to a point
+feature-sketch-refuse-far = Not added: point { $entity } would be thrown far away
+feature-sketch-refuse-same = Not added: the same { $kind ->
+    [line] line
+    [circle] circle
+    [arc] arc
+    [ellipse] ellipse
+    [point] point
+   *[other] curve
+} { $entity } is selected twice
+feature-sketch-refuse-own-end = Not added: point { $point } is an end of line { $line } itself

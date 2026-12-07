@@ -581,6 +581,8 @@ pub struct System {
     pub entity_vars: BTreeMap<EntityId, Vec<usize>>,
     /// 解の合否の判定に使う形の性質(拘束には足さない)
     pub traits: Vec<Trait>,
+    /// 引く時だけ見る、潰れと飛びの見張り([`Guard`])
+    pub guards: Vec<Guard>,
     /// 円と円弧の半径(ドラッグで、引いていない円の大きさを保つのに使う)
     pub rounds: Vec<Radius>,
     /// まとまりの拘束(オフセット)の関係の式: (式の番号, 拘束, 関係の番号)
@@ -667,6 +669,43 @@ impl Trait {
                 _ => true,
             },
         }
+    }
+}
+
+/// 線・円がこれより短く・小さくなったら、点ほどに潰れたとみなす長さ(mm)。
+pub const COLLAPSE_MM: f64 = 1e-3;
+/// 点がこれより遠くへ出たら、飛んだとみなす座標の大きさ(mm)。式で扱える長さの上限と同じ。
+pub const FAR_MM: f64 = 1.0e6;
+
+/// 引く時の 1 歩の見張り。前の形で健全だった物が、その歩で潰れたり飛んだりしたら歩を断る。
+/// 前から潰れていた物は見ない(開いた図を止めない)。寸法の値で解く時は見ない(値を変えて
+/// 潰れる時は今のまま)。
+#[derive(Clone)]
+pub enum Guard {
+    /// 2 点の間(線分の両端、円弧・楕円の中心と端)が [`COLLAPSE_MM`] 以上のまま
+    Span(Pt, Pt),
+    /// 円の半径が [`COLLAPSE_MM`] 以上のまま
+    Size(usize),
+    /// 点が有限で、座標が [`FAR_MM`] 以内のまま
+    Within(Pt),
+}
+
+impl Guard {
+    /// 形 `x` で健全か。
+    pub fn healthy(&self, x: &[f64]) -> bool {
+        match *self {
+            Guard::Span(a, b) => dist(a.get(x), b.get(x)) >= COLLAPSE_MM,
+            Guard::Size(i) => x[i] >= COLLAPSE_MM,
+            Guard::Within(p) => {
+                let (u, v) = p.get(x);
+                u.is_finite() && v.is_finite() && u.abs() <= FAR_MM && v.abs() <= FAR_MM
+            }
+        }
+    }
+
+    /// 前の形 `a` で健全だった物が、次の形 `b` でも健全か。
+    pub fn kept(&self, a: &[f64], b: &[f64]) -> bool {
+        !self.healthy(a) || self.healthy(b)
     }
 }
 
@@ -1096,14 +1135,17 @@ pub fn solve_moving(
         }
         let (xn, fnext, k) = gauss_newton(eqs, start, None, Some(&near));
         iterations += k;
-        if max_abs(&fnext) <= RESIDUAL_OK && shape_kept(&sys.traits, &x, &xn, (tn - t) * reach) {
+        if max_abs(&fnext) <= RESIDUAL_OK
+            && shape_kept(&sys.traits, &x, &xn, (tn - t) * reach)
+            && sys.guards.iter().all(|g| g.kept(&x, &xn))
+        {
             x = xn;
             t = tn;
             h = (h * 2.0).min(1.0);
         } else {
             h /= 2.0;
             if h < MIN_STEP {
-                // ここから先は形が崩れる(または解けない)ので、止めた形を返す
+                // ここから先は形が崩れる・潰れる・飛ぶ(または解けない)ので、止めた形を返す
                 break;
             }
         }

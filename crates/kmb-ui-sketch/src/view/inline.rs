@@ -60,7 +60,7 @@ pub(crate) fn place_dimension_inline(
     label: Rect,
 ) -> Inline {
     if p.ready {
-        return place_now(values, sketch, sol, p);
+        return place_now(ui.ctx(), values, sketch, sol, p);
     }
     let fid = egui::Id::new("sketch_dim_place");
     // 打っている名前の候補(K19): このスケッチの寸法の名前と、文書のパラメータ
@@ -104,11 +104,12 @@ pub(crate) fn place_dimension_inline(
         Leave::Cancel => return Inline::Cancel,
         Leave::Commit => {}
     }
-    place_now(values, sketch, sol, p)
+    place_now(ui.ctx(), values, sketch, sol, p)
 }
 
 /// 置いている寸法 `p` を、打った値で付ける。
 pub(crate) fn place_now(
+    ctx: &egui::Context,
     values: Option<&DimValues>,
     sketch: &Sketch,
     sol: &Solution,
@@ -123,6 +124,14 @@ pub(crate) fn place_now(
     }
     let mut s = sketch.clone();
     s.adopt_solution(sol);
+    // 線・円が点に潰れる値は、理由を今の表示の言語で出して欄を開き直す(被駆動は形を変えない)
+    if !p.driven
+        && let Some(why) = s.dimension_refusal(&k, values)
+    {
+        p.fresh = true;
+        p.ready = false;
+        return Inline::Failed(kmb_ui::Texts::of(ctx).message(&why));
+    }
     match s.add_dimension(k, values) {
         Ok((id, _)) => {
             // 札は図形に対する相対の位置で覚える(図形を動かしても付いて来る)

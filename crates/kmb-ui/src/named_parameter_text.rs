@@ -35,3 +35,22 @@ pub(crate) fn text(words: &Words, error: &NamedParamError) -> String {
         NamedParamError::UnitMismatch { length: false } => words.t("common-named-parameter-angle"),
     }
 }
+
+/// 計算側が型付きで返す文言([`kmb_core::WarningMessage`])を、今の表示の言語にする口。
+/// egui の型を持たないので、部品の状態に写しておき、画面の文脈の無い所でも訳せる。
+#[derive(Clone)]
+pub struct Texts(Words);
+
+impl Texts {
+    /// 今の表示の言語の文言。
+    pub fn of(ctx: &egui::Context) -> Texts {
+        Texts(Words::of(ctx))
+    }
+
+    /// `message` の訳。訳が無ければ渡された説明(日本語)をそのまま出す。
+    pub fn message(&self, message: &kmb_core::WarningMessage) -> String {
+        self.0
+            .warning_message(message)
+            .unwrap_or_else(|| message.fallback.clone())
+    }
+}

@@ -170,12 +170,25 @@ fn refuse_broken_dims_with(
             editor.dim_error = Some(format!("この値では置けません: {e}"));
             None
         }
-        _ => match name_cycle(host, before, &after) {
+        after_values => match name_cycle(host, before, &after) {
             Some(e) => {
                 editor.dim_error = Some(format!("この値では置けません: {e}"));
                 None
             }
-            None => Some(after),
+            None => {
+                // 直した結果、前は無事だった線・円が点に潰れる・点が飛ぶなら置かない
+                // (寸法の値を直す、拘束を付けるなど、どの入口から直しても同じに確かめる)
+                if let (Ok(old), Ok(new)) =
+                    (kmb_sketch::dimension_values(before, &lookup), after_values)
+                    && let Some(why) = kmb_sketch::collapse_after(before, &old, &after, &new)
+                {
+                    let text = editor.say(&why);
+                    editor.dim_error = Some(text.clone());
+                    editor.notice = Some(text);
+                    return None;
+                }
+                Some(after)
+            }
         },
     }
 }
@@ -1020,6 +1033,7 @@ impl FeatureEditor for SketchEditor {
     ) -> Option<serde_json::Value> {
         self.editor.fmt = kmb_sketch::dim_format(host.registry);
         self.editor.guide_intersections = self.inference_settings.enabled();
+        self.editor.texts = Some(kmb_ui::Texts::of(ui.ctx()));
         let Some((sketch, solution)) = sketch_of(host, entry) else {
             let why = host
                 .failure(entry.id)
@@ -1371,6 +1385,7 @@ impl FeatureEditor for SketchEditor {
         entry: &FeatureEntry,
     ) -> Option<serde_json::Value> {
         self.editor.fmt = kmb_sketch::dim_format(host.registry);
+        self.editor.texts = Some(kmb_ui::Texts::of(ui.ctx()));
         let (sketch, solution) = sketch_of(host, entry)?;
         let origins = self.face_origins(host, &sketch);
         if let Some(s) = plane_section(
@@ -1776,6 +1791,13 @@ impl FeatureEditor for SketchEditor {
             .find(|(n, _)| *n == as_name);
         match found {
             Some((_, k)) => {
+                // 線が点に潰れる・必ず潰れる選び方は、理由を出して足さない
+                if let Some(values) = dimension_values(host, &sketch)
+                    && self.editor.refuse_collapse(&sketch, &values, &k)
+                {
+                    *host.message = self.editor.notice.take();
+                    return None;
+                }
                 // ほかの拘束で既に決まっていれば足さず、どれで決まっているかを知らせる
                 // (足すと「過剰な拘束」になり、何と重なったかが分からない)
                 if let Some(values) = dimension_values(host, &sketch)
@@ -1945,6 +1967,8 @@ mod undo_line_tests;
 
 #[cfg(test)]
 mod inference_settings_tests;
+#[cfg(test)]
+mod overlap_trim_tests;
 
 #[cfg(test)]
 mod opening_view_tests;

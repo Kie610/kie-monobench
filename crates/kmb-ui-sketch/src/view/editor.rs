@@ -78,6 +78,8 @@ pub(crate) struct Editor {
     pub(crate) notice: Option<String>,
     /// 角の処理を断った、このコマの理由。描く前に現在の言語の知らせにする。
     pub(crate) corner_error: Option<crate::more_tools::CornerFailure>,
+    /// 計算側の型付きの文言を訳す口(描くたびに今の表示の言語へ写す。無ければ日本語)
+    pub(crate) texts: Option<kmb_ui::Texts>,
     /// パレットの「正面から見る」を押した(ビューが 3D の視点を正面へ回す。N1c)
     pub(crate) look_front: bool,
     /// ビューが 3D の視点で見ている(パレットの「正面から見る」を押せる)
@@ -241,6 +243,7 @@ impl Default for Editor {
             placing: None,
             notice: None,
             corner_error: None,
+            texts: None,
             look_front: false,
             in_space: false,
             infer: crate::infer::State::default(),
@@ -295,6 +298,29 @@ impl Default for Editor {
 }
 
 impl Editor {
+    /// 型付きの文言を今の表示の言語の文にする。
+    pub(crate) fn say(&self, message: &kmb_core::WarningMessage) -> String {
+        self.texts
+            .as_ref()
+            .map_or_else(|| message.fallback.clone(), |t| t.message(message))
+    }
+
+    /// 拘束 `k` を付けると線が点に潰れる・必ず潰れる選び方なら、理由を知らせに出して true。
+    pub(crate) fn refuse_collapse(
+        &mut self,
+        sketch: &kmb_sketch::Sketch,
+        values: &crate::view::DimValues,
+        k: &kmb_sketch::ConstraintKind,
+    ) -> bool {
+        match kmb_sketch::refusal(sketch, values, k, None) {
+            Some(why) => {
+                self.notice = Some(self.say(&why));
+                true
+            }
+            None => false,
+        }
+    }
+
     /// 線を続けて描く点が文書から消えたら、道具を残して描きかけだけ捨てる。
     pub(crate) fn reconcile_line_points(&mut self, sketch: &Sketch) {
         if self.tool != Tool::Line {

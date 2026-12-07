@@ -400,6 +400,9 @@ pub(crate) fn attach_dropped(
         if kmb_sketch::redundant_with(&s, v, &k).is_some() {
             return Err("離した所の拘束は、ほかの拘束で決まっているので付けません");
         }
+        if kmb_sketch::refusal(&s, v, &k, None).is_some() {
+            return Err("離した所の拘束を付けると線や円が点に潰れるので付けません");
+        }
         let mut t = s.clone();
         t.add_constraint(k.clone());
         match kmb_sketch::solve(&t, v) {

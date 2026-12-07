@@ -14,6 +14,7 @@ mod arrange;
 mod auto_constrain;
 mod chain;
 mod clip;
+mod collapse;
 mod commands;
 mod curve;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub use auto_constrain::{
     apply as apply_suggestions, auto_constrain, measured_values, with_origin,
 };
 pub use clip::Clip;
+pub use collapse::{COLLAPSE_MM, FAR_MM, collapse_after, collapse_reason, collapsed, refusal};
 pub use commands::{
     ADD_SKETCH, REDEFINE_PLANE, SKETCH_ON_FACE, SketchCommands, insert_feature, insert_file,
     insert_imported, picked_sketch_plane, selected_sketch,
@@ -529,6 +531,8 @@ mod dimension_tests;
 #[cfg(test)]
 mod draw_core_tests;
 #[cfg(test)]
+mod face_projection_tests;
+#[cfg(test)]
 mod group_tests;
 #[cfg(test)]
 mod io_tests;
@@ -548,3 +552,7 @@ mod plane_arg_help_tests;
 
 #[cfg(test)]
 mod constraint_summary_tests;
+#[cfg(test)]
+mod endpoint_trim_tests;
+#[cfg(test)]
+mod removal_connection_tests;
