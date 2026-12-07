@@ -1268,6 +1268,11 @@ impl Kernel for TruckKernel {
     }
 
     fn import_step(&self, step: &str) -> Result<ShapeHandle, KernelError> {
+        // 参照が輪になった STEP は、読み手がたどり続けて深い呼び出しで落ちる(別のスレッドでも
+        // アプリごと落ち、時間の上限では止まらない)ので、先に断る
+        if let Some(why) = kmb_format::step::reference_loop(step) {
+            return Err(KernelError::Failed(why));
+        }
         // truck の網づくりは、壊れた STEP で終わらないことがある(自分の書き出した交線の
         // STEP で実測)。別のスレッドで行い、待つ時間に上限を設ける。止まらなかった
         // スレッドは捨てる(計算は裏で続くが、結果は使わない)

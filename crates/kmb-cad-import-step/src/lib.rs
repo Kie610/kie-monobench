@@ -82,6 +82,13 @@ impl ImportStep {
         if !step.trim_start().starts_with("ISO-10303-21") {
             return Err(format!("{} は STEP(ISO-10303-21)ではありません", path.display()).into());
         }
+        // 参照が輪になった壊れた STEP は、読み手に渡す前に断る(たどり続けてアプリごと落ちないように)
+        if let Some(why) = kmb_format::step::reference_loop(&step) {
+            return Err(kmb_core::Problem::new(
+                kmb_core::ProblemKind::Input,
+                format!("{} を読み込めません: {why}", path.display()),
+            ));
+        }
         Ok(ImportStep {
             file: path
                 .file_name()
@@ -276,5 +283,27 @@ mod unit_mark_tests {
         let json = serde_json::to_value(&data).unwrap();
         assert_eq!(json["units"], true);
         assert_eq!(serde_json::from_value::<ImportStep>(json).unwrap(), data);
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_whose_curve_refers_to_itself_is_refused_as_an_input_error() {
+        let dir = std::env::temp_dir().join(format!("kmb-import-step-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("壊れた.step");
+        std::fs::write(
+            &path,
+            "ISO-10303-21;\nDATA;\n#5=CARTESIAN_POINT('',(0.,0.,0.));\n\
+             #7=SURFACE_CURVE('',#7,(#5),.CURVE_3D.);\nENDSEC;\n",
+        )
+        .unwrap();
+        let err = ImportStep::from_file(&path).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(err.kind, kmb_core::ProblemKind::Input);
+        assert!(err.message.contains("#7 SURFACE_CURVE"), "{}", err.message);
     }
 }
