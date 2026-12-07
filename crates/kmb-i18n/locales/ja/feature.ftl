@@ -86,3 +86,22 @@ feature-mech-cam-follower = カムの従節
 feature-mech-cam-follower-tip = カムの従節の輪郭を別のボディへ押し出す
 feature-cad-wrap = 巻き付け
 feature-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする
+
+# スケッチで、線が点ほどに潰れる寸法・拘束と誤った選び方を付ける前に断る理由
+feature-sketch-refuse-collapse = { $kind ->
+    [line] 線
+    [circle] 円
+    [arc] 円弧
+    [ellipse] 楕円
+   *[other] 曲線
+} { $entity } が点になるので付けません
+feature-sketch-refuse-far = 点 { $entity } が遠くへ飛ぶので付けません
+feature-sketch-refuse-same = 同じ{ $kind ->
+    [line] 線
+    [circle] 円
+    [arc] 円弧
+    [ellipse] 楕円
+    [point] 点
+   *[other] 曲線
+} { $entity } を 2 つ選んでいるので付けません
+feature-sketch-refuse-own-end = 点 { $point } は線 { $line } 自身の端なので付けません

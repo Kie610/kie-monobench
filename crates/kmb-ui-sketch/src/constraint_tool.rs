@@ -383,6 +383,11 @@ pub(crate) fn apply_selected(
         return None;
     };
     if let Some(v) = values
+        && editor.refuse_collapse(sketch, v, &k)
+    {
+        return None;
+    }
+    if let Some(v) = values
         && let Some(by) = kmb_sketch::redundant_with(sketch, v, &k)
     {
         let names: Vec<String> = by
@@ -471,6 +476,11 @@ pub(crate) fn pick(
     }
     let (label, k) = complete(name, editor, sketch, sol, &sel)?;
     editor.clear_selection();
+    if let Some(v) = values
+        && editor.refuse_collapse(sketch, v, &k)
+    {
+        return None;
+    }
     if let Some(v) = values
         && let Some(by) = kmb_sketch::redundant_with(sketch, v, &k)
     {
@@ -676,6 +686,46 @@ mod tests {
                 assert!((kmb_sketch::radius(&out, &sol, id).unwrap() - 5.0).abs() < 1e-6);
             }
         }
+    }
+
+    /// 確かめること: 線の両端の一致・端を自分の中点や線上にする選びは、付けずに理由を出す。
+    /// 別の線の端どうしの一致は今まで通り付く。
+    #[test]
+    fn coincident_ends_and_own_midpoint_are_refused_with_the_reason() {
+        let (s, ids) = three_lines();
+        let ends = |l: EntityId| match s.entity(l) {
+            Some(kmb_sketch::Entity::Line { a, b, .. }) => (*a, *b),
+            _ => unreachable!(),
+        };
+        let (a, b) = ends(ids[0]);
+        let v = kmb_sketch::dimension_values(&s, &|_| None).unwrap();
+        let sol = kmb_sketch::solve(&s, &v).unwrap();
+        let run = |name: &str, sel: &[EntityId]| {
+            let mut editor = Editor::default();
+            let out = apply_selected(name, &mut editor, &s, &sol, Some(&v), sel);
+            (out, editor.notice)
+        };
+        let (out, notice) = run("一致", &[a, b]);
+        assert!(out.is_none());
+        assert_eq!(
+            notice.unwrap(),
+            format!("線 {} が点になるので付けません", ids[0])
+        );
+        let (out, notice) = run("中点", &[b, ids[0]]);
+        assert!(out.is_none());
+        assert_eq!(
+            notice.unwrap(),
+            format!("線 {} が点になるので付けません", ids[0])
+        );
+        let (out, notice) = run("線上", &[a, ids[0]]);
+        assert!(out.is_none());
+        assert_eq!(
+            notice.unwrap(),
+            format!("点 {a} は線 {} 自身の端なので付けません", ids[0])
+        );
+        let (c, _) = ends(ids[1]);
+        let (out, notice) = run("一致", &[b, c]);
+        assert!(out.is_some(), "{notice:?}");
     }
 
     #[test]

@@ -177,3 +177,52 @@ fn dwg_guidance_is_available_in_japanese_and_english_with_the_version_marker() {
         assert!(!version.contains("common-open-dwg-version"));
     }
 }
+
+#[test]
+fn sketch_refusal_reasons_are_in_japanese_and_english() {
+    let c = Catalog::with_os(Lang::Ja);
+    let collapse = |lang| {
+        c.text_with(
+            lang,
+            "feature-sketch-refuse-collapse",
+            &[("kind", "line".into()), ("entity", "E3".into())],
+        )
+    };
+    assert_eq!(collapse(Lang::Ja), "線 E3 が点になるので付けません");
+    assert_eq!(
+        collapse(Lang::En),
+        "Not added: line E3 would collapse to a point"
+    );
+    let same = |lang| {
+        c.text_with(
+            lang,
+            "feature-sketch-refuse-same",
+            &[("kind", "circle".into()), ("entity", "E2".into())],
+        )
+    };
+    assert_eq!(same(Lang::Ja), "同じ円 E2 を 2 つ選んでいるので付けません");
+    assert_eq!(
+        same(Lang::En),
+        "Not added: the same circle E2 is selected twice"
+    );
+    let own = |lang| {
+        c.text_with(
+            lang,
+            "feature-sketch-refuse-own-end",
+            &[("point", "E1".into()), ("line", "E3".into())],
+        )
+    };
+    assert_eq!(own(Lang::Ja), "点 E1 は線 E3 自身の端なので付けません");
+    assert_eq!(
+        own(Lang::En),
+        "Not added: point E1 is an end of line E3 itself"
+    );
+    assert_eq!(
+        c.text_with(
+            Lang::En,
+            "feature-sketch-refuse-far",
+            &[("entity", "E4".into())]
+        ),
+        "Not added: point E4 would be thrown far away"
+    );
+}

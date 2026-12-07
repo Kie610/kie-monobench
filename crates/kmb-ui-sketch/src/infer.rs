@@ -754,7 +754,10 @@ pub(crate) fn attach_placed(
             continue;
         }
         let k = kmb_sketch::on_curve(made, *id, *curve);
-        let decided = values.is_some_and(|v| kmb_sketch::redundant_with(made, v, &k).is_some());
+        let decided = values.is_some_and(|v| {
+            kmb_sketch::redundant_with(made, v, &k).is_some()
+                || kmb_sketch::refusal(made, v, &k, None).is_some()
+        });
         if !decided {
             made.add_constraint(k);
         }
@@ -783,7 +786,10 @@ pub(crate) fn add_line_rel(
     let (rel, _) = infer_line(s, sol, (Some(a), from), to, others)?;
     // 向きは描いた位置で確かめる(寄せていなければ付けない)
     let k = rel.constraint(line);
-    let decided = values.is_some_and(|v| kmb_sketch::redundant_with(s, v, &k).is_some());
+    let decided = values.is_some_and(|v| {
+        kmb_sketch::redundant_with(s, v, &k).is_some()
+            || kmb_sketch::refusal(s, v, &k, None).is_some()
+    });
     if decided {
         return None;
     }
