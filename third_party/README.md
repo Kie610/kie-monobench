@@ -18,6 +18,13 @@
 - 許諾: 写しそのものは元と同じ Apache License 2.0(変えた所はファイルの先頭と `smlibpy patch` の注記)。smlibpy は MIT(`smlibpy-patches/LICENSE`)
 - 直した中身の説明: `smlibpy-patches/README-upstream.md`(smlibpy の原文)
 
+## smlib-patches/(このリポジトリで直した SMLib)
+
+- 出どころ: usd-brep 1.0.0(commit c9c5979)の `source/SMLib/src` のファイルを直した写し。ビルドでは同じ名前の元のファイルの代わりに、環境変数によらずいつも使う(`crates/smlib-sys/build.rs`)
+- 許諾: 元と同じ Apache License 2.0(`usd-brep/LICENSE`)。変えた所はファイルの先頭の説明と `kie-monobench patch` の印
+- `SmOffsetExecutive.cpp`: シェルで元の形に近すぎる面を消す時(`RemoveExcessFaces`)に、元の形と動かした面を結ぶ表から消した面を外す。外さないと、続く `PiecewiseMerge` が解放済みの面を読む。厚みが内接半径以上の閉じたシェル(10 の立方体を厚さ 5 で、など)で起き、Linux では読めてしまうので通るが、Windows では落ちる(0xc0000005)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `shell_thicker_than_the_inradius_is_refused` を流し、解放済みの読み込み(Invalid read)が出ないこと
+- 外す時: 上流が同じ直しを入れた版に上げたら、写しを消す
+
 ## truck-shapeops/(truck のブーリアン)
 
 - 出どころ: crates.io の truck-shapeops 0.4.0(https://github.com/ricosjp/truck 。上流の master 78d699b、2026-10-19 も同じ所は変わっていない)
@@ -31,5 +38,5 @@
 ## 更新のしかた
 
 1. usd-brep の新しい版の `source/SMLib` と `source/SM_API` の `inc`・`src` で置き換える
-2. 上流で直った不具合の写しを `smlibpy-patches/` から消す(`README-upstream.md` の「Dropping a patch」)
+2. 上流で直った不具合の写しを `smlibpy-patches/`(`README-upstream.md` の「Dropping a patch」)と `smlib-patches/` から消す
 3. `cargo test -p jc-kernel-smlib` と、ワークスペース全体の試験を通す

@@ -22,12 +22,14 @@ mod recompute;
 mod refs;
 pub mod section;
 mod transaction;
+mod warning_messages;
 
 pub use args::{Arg, ArgKind};
 pub use bodies::{BodyId, BodyLine, BodyState, BodyTable};
 pub use descriptor::{
-    CHOICES_TYPE, Choice, Descriptor, Field, FieldKind, FieldUnit, Fix, PickOn, Retarget, Slider,
-    Step, Suggest, When, category, choices_of, choices_value, row_name,
+    CHOICES_TYPE, Choice, ChoiceIllustration, ChoiceLines, Descriptor, Field, FieldKind, FieldUnit,
+    Fix, PickOn, ReferenceWhen, Retarget, Slider, Step, Suggest, When, category, choices_of,
+    choices_value, row_name,
 };
 pub use document::{
     Component, DOCUMENT_EXTENSION, DOCUMENT_EXTENSIONS, DocEvent, Document, DocumentData,
@@ -42,18 +44,20 @@ pub use extension::{
     Series, Settings, SettingsRole, ShapeInk, Stage, StageBand, StepMark, Table, TableColumn,
     TableMark, TableOption, sibling_path,
 };
-pub use extension::{JobControl, JobProgress};
-pub use face_names::{FaceAliases, SPLIT_BY};
+pub use extension::{JobChange, JobControl, JobProgress};
+pub use face_names::{FaceAliases, SPLIT_BY, rejoined_face, rejoined_note};
 pub use feature::{
     CONCURRENT, EvalCtx, EvalError, Factory, Feature, InputRef, ModelParam, Names, Outputs,
     Registry, Value, WARNINGS, add_warnings, expr_inputs, template_inputs, warnings_of,
 };
 pub use ids::{FeatureId, ParamId};
 pub use kernel::{
-    ArcEdge, BlendLaw, BooleanOp, CURVES_TYPE, Curves, EdgeBlend, EdgeInfo, FaceInfo, Kernel,
-    KernelError, MassProps, Mesh, NullKernel, PROFILE_FACES_TYPE, PROFILE_TYPE, PlanarFace,
-    PlanarPath, Plane, Profile, ProfileEdge, ProfileFace, ProfileFaces, ProfileLoop, Region, Seam,
-    Segment, ShapeHandle, canonical_loop, merge_regions, natural_key, point_in_polygon,
+    ArcEdge, BlendLaw, BooleanOp, CURVES_TYPE, ClosestPoint, CurveJet, Curves, EdgeBlend,
+    EdgeCurve, EdgeInfo, FaceInfo, InertiaTensor, Kernel, KernelError, LoopPiece, MassProps, Mesh,
+    NullKernel, Nurbs2, PROFILE_FACES_TYPE, PROFILE_TYPE, PlanarFace, PlanarPath, Plane, PointSide,
+    PrincipalInertia, Profile, ProfileEdge, ProfileFace, ProfileFaces, ProfileLoop, Region, Seam,
+    Segment, ShapeHandle, ShapePart, SurfaceJet, canonical_loop, knot_span, merge_regions,
+    natural_key, point_in_polygon,
 };
 pub use modules::{Module, Modules, registry_of};
 pub use names::unique_name;
@@ -65,8 +69,9 @@ pub use problem::{Problem, ProblemKind};
 pub use recompute::{
     Cache, FeatureResult, FeatureStatus, MOVED, ModelParamResult, NESTED_DEPTH, ParamResult,
     ParamStatus, RecomputeReport, body_heir, body_labels, body_root, eval_exprs, model_params,
-    moved_slot, reads_now, recompute_cancellable, recompute_detached, recompute_nested,
-    recompute_watched, visible_bodies, visible_bodies_before,
+    moved_output_slot, moved_slot, reads_now, recompute_cancellable, recompute_detached,
+    recompute_nested, recompute_nested_watched, recompute_stoppable, recompute_watched,
+    recompute_watched_stoppable, visible_bodies, visible_bodies_before,
 };
 pub use refs::{
     Ref, RefKind, VertexInfo, VertexPick, face_feature, one_or_many, vertices, vertices_of_edges,
@@ -89,3 +94,8 @@ mod bodies_tests;
 mod tests;
 #[cfg(test)]
 mod text_param_tests;
+
+pub use warning_messages::{
+    WARNING_MESSAGES, WarningArg, WarningMessage, WarningMessages, add_warning_messages,
+    legacy_warnings_of, warning_info, warning_messages_of, warnings_from_info_with, warnings_with,
+};

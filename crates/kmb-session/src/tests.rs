@@ -596,3 +596,475 @@ fn the_data_folder_of_the_old_name_is_carried_over_once_and_kept() {
     assert!(!fresh.exists());
     std::fs::remove_dir_all(d).ok();
 }
+
+fn semantic_guard_refuses_before_save(expr: &str, suffix: &str) {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    let before = h.doc().to_json();
+    let result = h.set_param("w", expr);
+    if result.is_ok() {
+        let dir = temp(&format!("semantic-guard-{suffix}"));
+        let path = dir.join("shape.json");
+        save(&path, h.doc()).unwrap();
+        let saved = load(&path).unwrap();
+        assert_eq!(
+            saved.data().param_by_name("w").unwrap().expr,
+            expr,
+            "誤った式の保存まで通る"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(result.is_err(), "誤った式を保存前に断る: {expr}");
+    assert_eq!(h.doc().to_json(), before, "誤りなら文書を変えない");
+}
+
+#[test]
+fn semantic_guard_refuses_unknown_names_before_saving() {
+    semantic_guard_refuses_before_save("missing_name + 1 mm", "unknown");
+}
+
+#[test]
+fn semantic_guard_refuses_incompatible_units_before_saving() {
+    semantic_guard_refuses_before_save("1 mm + 1 deg", "units");
+}
+
+#[test]
+fn semantic_guard_refuses_a_self_reference_before_saving() {
+    semantic_guard_refuses_before_save("w + 1 mm", "cycle");
+}
+
+#[test]
+fn semantic_guard_refuses_an_invalid_configuration_cell_before_saving() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    h.run(
+        "cad.config.add_column",
+        None,
+        None,
+        &serde_json::json!({"param":"w"}),
+    )
+    .unwrap();
+    h.run(
+        "cad.config.add_row",
+        None,
+        None,
+        &serde_json::json!({"name":"row"}),
+    )
+    .unwrap();
+    let before = h.doc().to_json();
+    let result = h.run(
+        "cad.config.set",
+        None,
+        None,
+        &serde_json::json!({"row":"row","column":1,"value":"missing_name + 1 mm"}),
+    );
+    let problem = result.unwrap_err();
+    assert_eq!(problem.kind, kmb_core::ProblemKind::Input);
+    assert_eq!(h.doc().to_json(), before);
+}
+
+#[test]
+fn semantic_guard_rejects_a_new_parameter_without_consuming_an_id() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    let before = h.doc().to_json();
+    let mark = h.mark();
+    let why = h.add_param("new_value", "missing_name + 1 mm").unwrap_err();
+    assert!(why.contains("missing_name"), "{why}");
+    assert_eq!(h.doc().to_json(), before);
+    assert_eq!(h.mark(), mark);
+    h.add_param("new_value", "w * 2").unwrap();
+    let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+    assert_eq!(
+        h.param_id("new_value").unwrap().0,
+        before["next_id"].as_u64().unwrap()
+    );
+}
+
+struct GuardDimensions(serde_json::Value);
+impl kmb_core::Feature for GuardDimensions {
+    fn inputs(&self) -> Result<Vec<kmb_core::InputRef>, kmb_core::EvalError> {
+        Ok(vec![])
+    }
+    fn evaluate(
+        &self,
+        _: &mut kmb_core::EvalCtx<'_>,
+    ) -> Result<kmb_core::Outputs, kmb_core::EvalError> {
+        for key in ["size", "extra"] {
+            let q = kmb_core::eval_str(self.0[key].as_str().unwrap(), &|_| None)?;
+            kmb_core::ParamUnit::Length
+                .check(q.dim)
+                .map_err(kmb_core::EvalError::InvalidData)?;
+        }
+        Ok(Default::default())
+    }
+    fn model_params(&self) -> Vec<kmb_core::ModelParam> {
+        vec![kmb_core::ModelParam {
+            key: "size".into(),
+            name: "size_dim".into(),
+            expr: self.0["size"].as_str().unwrap().into(),
+            label: "寸法".into(),
+        }]
+    }
+    fn set_model_param(&self, name: &str, expr: &str) -> Option<serde_json::Value> {
+        if name != "size_dim" {
+            return None;
+        }
+        let mut data = self.0.clone();
+        data["size"] = expr.into();
+        Some(data)
+    }
+}
+
+fn guard_modules() -> kmb_core::Modules {
+    let module = kmb_core::Module::new("test", |r| {
+        r.register_described(
+            kmb_core::Descriptor::new("test.sized@1", kmb_core::category::SOLID, "寸法の見本")
+                .field(kmb_core::Field::expr("extra", "追加の長さ").length()),
+            |data| Ok(Box::new(GuardDimensions(data.clone()))),
+        );
+    });
+    kmb_core::Modules::assemble(vec![module], std::sync::Arc::new(kmb_core::NullKernel))
+}
+
+fn guard_dimensions() -> (Headless, kmb_core::FeatureId) {
+    let mut h = Headless::new(guard_modules());
+    let id = h
+        .add_feature(
+            "test.sized@1",
+            Some("寸法の見本"),
+            serde_json::json!({"size":"2 mm","extra":"3 mm"}),
+        )
+        .unwrap();
+    (h, id)
+}
+
+#[test]
+fn semantic_guard_refuses_bad_model_dimension_expressions() {
+    let (mut h, _) = guard_dimensions();
+    let before = h.doc().to_json();
+    for expr in ["30 deg", "missing_name", "size_dim + 1 mm"] {
+        assert!(h.set_model_param("size_dim", expr).is_err(), "{expr}");
+        assert_eq!(h.doc().to_json(), before);
+    }
+}
+
+#[test]
+fn semantic_guard_refuses_bad_feature_value_expressions() {
+    let (mut h, id) = guard_dimensions();
+    let before = h.doc().to_json();
+    for expr in ["30 deg", "1 mm + 1 deg"] {
+        assert!(h.set_value(id, "extra", expr).is_err(), "{expr}");
+        assert_eq!(h.doc().to_json(), before);
+    }
+}
+
+#[test]
+fn semantic_guard_keeps_legacy_errors_readable_and_allows_repair() {
+    let (h, id) = guard_dimensions();
+    let mut data = h.doc().data().clone();
+    data.features[0].data["size"] = "30 deg".into();
+    data.features[0].data["extra"] = "30 deg".into();
+    let json = serde_json::to_string(&data).unwrap();
+    let doc = Document::from_json(&json).unwrap();
+    let saved = doc.to_json();
+    let mut h = Headless::with_document(guard_modules(), doc, None);
+    assert_eq!(h.doc().to_json(), saved);
+    assert!(h.report().error_count() > 0);
+    let rows = crate::params::feature_values(h.doc().data(), &h.modules().registry, h.report());
+    assert!(matches!(
+        rows[0].status,
+        kmb_core::ParamStatus::Error { .. }
+    ));
+    h.set_value(id, "extra", "4 mm").unwrap();
+    h.set_model_param("size_dim", "5 mm").unwrap();
+    assert_eq!(h.report().error_count(), 0);
+}
+
+#[test]
+fn semantic_guard_legacy_parameter_errors_do_not_block_comments_or_other_rows() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("missing_name"), None);
+    h.set_param_info(
+        "w",
+        None,
+        &crate::edit::ParamInfo {
+            comment: Some("直す必要のある式".into()),
+            unit: None,
+        },
+    )
+    .unwrap();
+    h.add_param("other", "2 mm").unwrap();
+    assert_eq!(h.doc().data().params[0].expr, "missing_name");
+    assert!(matches!(
+        h.report().params[0].status,
+        kmb_core::ParamStatus::Error { .. }
+    ));
+    h.set_param("w", "3 mm").unwrap();
+    assert_eq!(h.report().error_count(), 0);
+}
+
+#[test]
+fn semantic_guard_importing_bad_new_rows_keeps_the_document_and_id_counter() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    let before = h.doc().to_json();
+    let mark = h.mark();
+    let bad = "row,expr\nw,20 mm\nfresh,missing_name + 1 mm\n";
+    assert!(h.import_params(bad, crate::param_io::Format::Csv).is_err());
+    assert_eq!(h.doc().to_json(), before);
+    assert_eq!(h.mark(), mark);
+    let done = h
+        .import_params(
+            "row,expr\nw,20 mm\nfresh,w * 2\n",
+            crate::param_io::Format::Csv,
+        )
+        .unwrap();
+    assert_eq!((done.added, done.changed), (1, 1));
+    assert_eq!(h.mark(), mark + 1);
+    assert!(
+        matches!(h.report().params.iter().find(|p| p.name=="fresh").unwrap().status,kmb_core::ParamStatus::Ok { value } if value.value==40.0)
+    );
+}
+
+#[test]
+fn dwg_headers_are_unavailable_with_conversion_guidance_through_both_open_paths() {
+    let dir = temp("dwg-guidance");
+    for suffix in ["dwg", "json", "dxf", "data"] {
+        for bytes in [b"AC1032".as_slice(), b"AC1099\x00\xff\x8f".as_slice()] {
+            let path = dir.join(format!("input.{suffix}"));
+            std::fs::write(&path, bytes).unwrap();
+            let problem = load(&path).err().expect("DWGは文書として開かない");
+            assert_eq!(problem.kind, kmb_core::ProblemKind::Unavailable);
+            assert_eq!(problem.kind.exit_code(), 4);
+            assert_eq!(
+                serde_json::to_value(&problem).unwrap()["kind"],
+                "unavailable"
+            );
+            assert!(
+                problem.message.starts_with("DWG は読めません。"),
+                "{problem}"
+            );
+            assert!(problem.message.contains("DXF か STEP"));
+            assert!(
+                problem
+                    .message
+                    .contains(std::str::from_utf8(&bytes[..6]).unwrap())
+            );
+            let headless = Headless::open(kmb_bundle::modules(), &path)
+                .err()
+                .expect("共通の開く口");
+            assert_eq!(
+                headless, problem,
+                "画面の読み込みとCLI・MCPの開く口は同じ誤り"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dwg_detection_does_not_replace_normal_document_or_file_errors() {
+    let dir = temp("dwg-other-inputs");
+    let path = dir.join("document.dwg");
+    let document = Document::new();
+    std::fs::write(&path, document.to_json()).unwrap();
+    assert_eq!(
+        load(&path).unwrap().to_json(),
+        document.to_json(),
+        "拡張子でDWGと決めない"
+    );
+    for bytes in [
+        b"AC10".as_slice(),
+        b"AC103".as_slice(),
+        b"AC2032".as_slice(),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            load(&path).err().unwrap().kind,
+            kmb_core::ProblemKind::Input
+        );
+    }
+    std::fs::write(&path, [0xff, 0x00]).unwrap();
+    assert_eq!(load(&path).err().unwrap().kind, kmb_core::ProblemKind::File);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(load(&path).err().unwrap().kind, kmb_core::ProblemKind::File);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dwg_unknown_version_bytes_do_not_escape_into_the_guidance() {
+    let dir = temp("dwg-unknown-version");
+    let path = dir.join("unknown.bin");
+    std::fs::write(&path, b"AC10\x00\xfftail").unwrap();
+    let problem = load(&path).err().unwrap();
+    assert_eq!(problem.kind, kmb_core::ProblemKind::Unavailable);
+    assert!(problem.message.contains("DWG は読めません"));
+    assert!(!problem.message.contains('\0') && !problem.message.contains('\u{fffd}'));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dwg_detection_reads_only_the_six_header_bytes() {
+    use std::io::Read;
+    struct UnreadBody;
+    impl Read for UnreadBody {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            panic!("DWGと見分けた後の本文は読まない");
+        }
+    }
+    let mut input = std::io::Cursor::new(b"AC1032").chain(UnreadBody);
+    let problem = read_document(&mut input, Path::new("large.dwg"))
+        .err()
+        .unwrap();
+    assert_eq!(problem.kind, kmb_core::ProblemKind::Unavailable);
+}
+
+/// 確かめること: DXF の線を、保存先の無い新しい設計として開く。
+#[test]
+fn a_dxf_file_opens_as_a_new_unsaved_design() {
+    let dir = temp("open-dxf-design");
+    let path = dir.join("外の 図.DXF");
+    write_small_dxf(&path);
+    let opened = Headless::open(kmb_bundle::modules(), &path)
+        .unwrap_or_else(|e| panic!("DXF を新しい設計として開けません: {e}"));
+    assert_eq!(opened.doc().data().features.len(), 1);
+    assert_eq!(
+        opened.doc().data().features[0].data["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "line")
+            .count(),
+        2
+    );
+    assert_eq!(opened.report().error_count(), 0);
+    assert!(
+        opened.path().is_none(),
+        "読み込んだ DXF を文書の保存先にしない"
+    );
+    assert_eq!(opened.doc().undo_labels().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn write_small_dxf(path: &std::path::Path) {
+    std::fs::write(path, b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n0\nLINE\n8\n0\n10\n0\n20\n5\n11\n10\n21\n5\n0\nENDSEC\n0\nEOF\n").unwrap();
+}
+
+/// 確かめること: prepare は通常の挿入操作と同じ値を作り、保存基準は挿入前の空文書。
+#[test]
+fn preparing_a_dxf_keeps_its_empty_saved_base_and_uses_the_declared_insert_action() {
+    let dir = temp("prepare-dxf");
+    let path = dir.join("外の 図.DXF");
+    write_small_dxf(&path);
+    let modules = kmb_bundle::modules();
+    let blank = Document::with_properties(kmb_core::Properties {
+        description: "新しい設計の既定".into(),
+        ..Default::default()
+    });
+    let baseline = blank.data().clone();
+    let prepared = Headless::prepare_open(modules.clone(), &path, blank).unwrap();
+    assert!(prepared.path.is_none());
+    assert_eq!(prepared.label.as_deref(), Some("外の 図"));
+    assert_eq!(prepared.saved, Some(baseline.clone()));
+    assert_eq!(prepared.document.undo_labels().len(), 1);
+    let mut direct = Headless::with_document(
+        modules,
+        Document::with_properties(baseline.properties),
+        None,
+    );
+    let action = direct
+        .action_for_role(&kmb_interchange::role::action::INSERT_DXF)
+        .unwrap();
+    direct
+        .run(&action, None, Some(&path), &serde_json::Value::Null)
+        .unwrap();
+    let mut imported = Headless::with_document(kmb_bundle::modules(), prepared.document, None);
+    assert_eq!(direct.doc().data(), imported.doc().data());
+    let data = imported.doc().data().clone();
+    imported.undo().unwrap();
+    assert!(imported.doc().data().features.is_empty());
+    imported.redo().unwrap();
+    assert_eq!(imported.doc().data(), &data);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 確かめること: 成功・失敗どちらの準備も、共有カーネルの元の形と文書を触らない。
+#[test]
+fn preparing_a_file_keeps_the_current_document_history_and_live_shapes() {
+    let dir = temp("prepare-dxf-atomic");
+    let modules = kmb_bundle::modules();
+    let current =
+        Headless::with_document(modules.clone(), (kmb_bundle::Sample::Part.make())(), None);
+    let data = current.doc().data().clone();
+    let report = current.report().clone();
+    let undo: Vec<String> = current
+        .doc()
+        .undo_labels()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let bodies = current.bodies().unwrap();
+    let volumes: Vec<_> = bodies
+        .iter()
+        .map(|h| current.kernel().volume(*h).unwrap())
+        .collect();
+    let good = dir.join("線.dxf");
+    write_small_dxf(&good);
+    assert!(Headless::prepare_open(modules.clone(), &good, Document::new()).is_ok());
+    for (name, content) in [
+        ("壊れた.dxf", "壊れた"),
+        ("空.dxf", "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n"),
+        (
+            "ゼロ.dxf",
+            "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n0\n21\n0\n0\nENDSEC\n0\nEOF\n",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        assert!(Headless::prepare_open(modules.clone(), &path, Document::new()).is_err());
+    }
+    assert!(
+        Headless::prepare_open(modules.clone(), &dir.join("無い.dxf"), Document::new()).is_err()
+    );
+    assert_eq!(current.doc().data(), &data);
+    assert_eq!(current.report(), &report);
+    assert_eq!(current.doc().undo_labels(), undo);
+    assert_eq!(current.recomputes(), 1);
+    for (h, volume) in bodies.iter().zip(volumes) {
+        assert_eq!(current.kernel().volume(*h).unwrap(), volume);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 確かめること: 文書の形式は保存済みとして開き、知らない区画をそのまま持つ。
+#[test]
+fn preparing_a_native_document_keeps_its_path_and_unknown_sections() {
+    let dir = temp("prepare-native");
+    let path = dir.join("設計.kmb");
+    let section = kmb_core::section::Section {
+        version: 7,
+        data: serde_json::json!({"unknown": [1, "残す"]}),
+    };
+    let mut document = doc_with("12 mm");
+    document
+        .apply(Transaction::new(
+            "未知の区画",
+            vec![Op::SetSection {
+                key: "future.fixture".into(),
+                section: Some(section.clone()),
+            }],
+        ))
+        .unwrap();
+    save(&path, &document).unwrap();
+    let prepared = Headless::prepare_open(kmb_bundle::modules(), &path, Document::new()).unwrap();
+    assert_eq!(prepared.path.as_deref(), Some(path.as_path()));
+    assert!(prepared.label.is_none());
+    assert!(prepared.saved.is_none());
+    assert_eq!(
+        prepared.document.data().sections.get("future.fixture"),
+        Some(&section)
+    );
+    assert!(!prepared.document.can_undo());
+    let opened = Headless::open(kmb_bundle::modules(), &path).unwrap();
+    assert_eq!(opened.path(), Some(path.as_path()));
+    assert_eq!(opened.doc().data(), prepared.document.data());
+    assert_eq!(opened.report().error_count(), 0);
+    assert_eq!(opened.recomputes(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

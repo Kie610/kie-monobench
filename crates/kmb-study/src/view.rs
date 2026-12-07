@@ -13,12 +13,16 @@
 use crate::result::{Derive, Geometry, Grid, Role, SimResult, Tets, Values, fmt, nice};
 use kmb_core::{Mesh, OverlayShape, ShapeInk};
 
+mod arrow;
+mod phase;
+pub(crate) use phase::PhaseMesh;
 mod section;
 mod stream;
 #[cfg(test)]
 mod tests;
 mod tets;
 
+pub use arrow::{Arrow, arrows};
 pub use section::sample;
 use section::section_mesh;
 pub use stream::{Streamline, streamlines};
@@ -48,10 +52,16 @@ pub struct Look {
     pub section: Option<(usize, usize, f64)>,
     /// 流線を出すか(速度の量があれば)
     pub streamlines: bool,
+    /// 速度の矢印を出すか
+    pub arrows: bool,
+    /// 矢印の間隔(mm)。空なら格子に合わせて自動
+    pub arrow_spacing: Option<f64>,
     /// 滑らかに塗る(偽なら帯)
     pub smooth: bool,
     /// 変形を出す(変位の量があれば)
     pub deform: bool,
+    /// 揺れの変位に掛ける係数(-1〜1)。1 で最大、0 で変形なし。
+    pub phase: f64,
     /// 色の範囲を全部のコマで決める(偽なら今のコマだけ)
     pub legend_all: bool,
     /// 結果が古い(見出しに書く)
@@ -65,8 +75,11 @@ impl Default for Look {
             surface: None,
             section: None,
             streamlines: false,
+            arrows: false,
+            arrow_spacing: None,
             smooth: true,
             deform: true,
+            phase: 1.0,
             legend_all: true,
             stale: false,
         }
@@ -161,7 +174,11 @@ impl Scale {
 #[derive(Default)]
 struct Builder {
     mesh: Mesh,
+    /// 色の区切りで分けた三角形候補。変形の使い回し用だけ、退化の判定より前に記録する。
+    candidates: Option<Vec<Candidate>>,
 }
+
+type Candidate = ([[f64; 3]; 3], u32);
 
 /// 三角形の向きの単位法線(面積が無ければ None)。
 fn facet(p: [[f64; 3]; 3]) -> Option<[f64; 3]> {
@@ -192,6 +209,9 @@ impl Builder {
 
     /// 点ごとの陰の法線 `n` で塗る三角形。長さの無い法線の点は三角形の向きにする。
     fn tri_n(&mut self, p: [[f64; 3]; 3], n: [[f64; 3]; 3], face: u32) {
+        if let Some(candidates) = &mut self.candidates {
+            candidates.push((p, face));
+        }
         let Some(f) = facet(p) else {
             return;
         };
@@ -274,6 +294,15 @@ fn clip(poly: &[ClipV], level: f64, keep_above: bool) -> Vec<ClipV> {
 
 /// 結果 `r` を見せ方 `look` で描いた形。`key` は画面の使い回しの番号。
 pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
+    draw_recorded(r, look, key, false).0
+}
+
+fn draw_recorded(
+    r: &SimResult,
+    look: &Look,
+    key: u64,
+    record: bool,
+) -> (OverlayShape, Vec<Candidate>) {
     let frame = look.frame.min(r.frames.len().saturating_sub(1));
     let levels = if look.smooth { SMOOTH } else { BANDS };
     let range_frame = (!look.legend_all).then_some(frame);
@@ -317,8 +346,7 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
             add_block("断面", &s);
             (q, axis, at, s)
         });
-    let velocity = look
-        .streamlines
+    let velocity = (look.streamlines || look.arrows)
         .then(|| {
             r.quantities
                 .iter()
@@ -326,6 +354,14 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
         })
         .flatten();
     let stream = velocity.map(|q| {
+        if look.arrows {
+            if let Some((_, s)) = surface.filter(|(sq, _)| *sq == q) {
+                return (q, s);
+            }
+            if let Some((_, _, _, s)) = section.filter(|(sq, ..)| *sq == q) {
+                return (q, s);
+            }
+        }
         let s = scale_of(q, STREAM_BANDS, base);
         base += STREAM_BANDS as u32;
         add_block("流線", &s);
@@ -339,7 +375,10 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
     face_names.push("色なし".into());
     face_colors.push(Some(ShapeInk::Rgb(NO_COLOR)));
 
-    let mut b = Builder::default();
+    let mut b = Builder {
+        candidates: record.then(Vec::new),
+        ..Builder::default()
+    };
     // 表面(色を塗る網と灰色の網)
     let deform = look
         .deform
@@ -363,7 +402,7 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
         let k = disp.map(|(q, v)| {
             let k = deform_factor(r, q, points);
             deform_scale = Some(k);
-            (v, k)
+            (v, k * look.phase)
         });
         let painted = painted.and_then(|(q, s)| {
             let def = &r.quantities[q];
@@ -439,7 +478,12 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
         };
         let disp = deform
             .filter(|q| r.quantities[*q].part == m.part)
-            .and_then(|q| Some((r.values(frame, q)?, deform_factor(r, q, points))));
+            .and_then(|q| {
+                Some((
+                    r.values(frame, q)?,
+                    deform_factor(r, q, points) * look.phase,
+                ))
+            });
         let at = |i: u32| -> [f64; 3] {
             let mut p = points[i as usize].map(f64::from);
             if let Some((v, k)) = disp {
@@ -497,11 +541,22 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
                 Geometry::Surface { points, .. } => Some(points.as_slice()),
                 _ => None,
             });
-            for line in streamlines(g, vals, body, look.section.map(|(_, a, v)| (a, v))) {
-                tube(&mut b, g, &line, s);
+            let plane = look.section.map(|(_, a, v)| (a, v));
+            if look.streamlines {
+                for line in streamlines(g, vals, body, plane) {
+                    tube(&mut b, g, &line, s);
+                }
+            }
+            if look.arrows {
+                let spacing = arrow::spacing(g, plane, look.arrow_spacing);
+                let maximum = s.lo + s.span;
+                for a in arrows(g, vals, plane, spacing, maximum) {
+                    arrow::mesh(&mut b, g, &a, s);
+                }
             }
         }
     }
+    let candidates = b.candidates.unwrap_or_default();
     let mut mesh = b.mesh;
     mesh.face_names = face_names;
     // 見出しと凡例(最初の凡例は表面、無ければ断面)
@@ -525,10 +580,18 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
             s.legend(&d.unit, !look.smooth, top_open(*q, s)),
         ));
     }
-    if let Some((q, s)) = &stream {
+    if let Some((q, s)) = &stream
+        && (!look.arrows
+            || (surface.is_none_or(|(sq, _)| sq != *q) && section.is_none_or(|(sq, ..)| sq != *q)))
+    {
         let d = &r.quantities[*q];
+        let name = match (look.streamlines, look.arrows) {
+            (true, true) => "流線・矢印",
+            (false, true) => "矢印",
+            _ => "流線",
+        };
         legends.push((
-            format!("流線 {}", d.title()),
+            format!("{name} {}", d.title()),
             s.legend(&d.unit, true, false),
         ));
     }
@@ -570,15 +633,18 @@ pub fn draw(r: &SimResult, look: &Look, key: u64) -> OverlayShape {
     if r.partial {
         badge.push_str("・中止までの結果");
     }
-    OverlayShape {
-        key,
-        label,
-        mesh,
-        face_colors,
-        legend,
-        more_legends: legends,
-        badge,
-    }
+    (
+        OverlayShape {
+            key,
+            label,
+            mesh,
+            face_colors,
+            legend,
+            more_legends: legends,
+            badge,
+        },
+        candidates,
+    )
 }
 
 /// 三角の網(点と三角)。

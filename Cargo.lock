@@ -2302,6 +2302,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kmb-acoustics"
+version = "0.2.0"
+dependencies = [
+ "kmb-core",
+ "kmb-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kmb-app"
 version = "0.2.0"
 dependencies = [
@@ -2332,10 +2342,13 @@ dependencies = [
 name = "kmb-asm"
 version = "0.2.0"
 dependencies = [
+ "kmb-bundle",
  "kmb-cad",
+ "kmb-contract",
  "kmb-core",
  "kmb-interchange",
  "kmb-look",
+ "kmb-sketch-solver",
  "kmb-workspace-hack",
  "log",
  "serde",
@@ -2346,12 +2359,14 @@ dependencies = [
 name = "kmb-bundle"
 version = "0.2.0"
 dependencies = [
+ "kmb-acoustics",
  "kmb-asm",
  "kmb-cad",
  "kmb-cad-boolean",
  "kmb-cad-datum",
  "kmb-cad-edge",
  "kmb-cad-extrude",
+ "kmb-cad-gear",
  "kmb-cad-hole",
  "kmb-cad-import-step",
  "kmb-cad-modify",
@@ -2359,6 +2374,7 @@ dependencies = [
  "kmb-cad-revolve",
  "kmb-cad-surface",
  "kmb-cad-sweep",
+ "kmb-cad-wrap",
  "kmb-cam-commands",
  "kmb-cam-setup",
  "kmb-cam-tool",
@@ -2431,6 +2447,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kmb-cad-curvature"
+version = "0.2.0"
+dependencies = [
+ "kmb-core",
+ "kmb-workspace-hack",
+ "serde",
+]
+
+[[package]]
 name = "kmb-cad-datum"
 version = "0.2.0"
 dependencies = [
@@ -2457,6 +2482,18 @@ dependencies = [
 
 [[package]]
 name = "kmb-cad-extrude"
+version = "0.2.0"
+dependencies = [
+ "kmb-cad",
+ "kmb-core",
+ "kmb-interchange",
+ "kmb-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kmb-cad-gear"
 version = "0.2.0"
 dependencies = [
  "kmb-cad",
@@ -2543,6 +2580,18 @@ dependencies = [
 
 [[package]]
 name = "kmb-cad-sweep"
+version = "0.2.0"
+dependencies = [
+ "kmb-cad",
+ "kmb-core",
+ "kmb-interchange",
+ "kmb-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kmb-cad-wrap"
 version = "0.2.0"
 dependencies = [
  "kmb-cad",
@@ -2718,8 +2767,12 @@ dependencies = [
 name = "kmb-drawing"
 version = "0.2.0"
 dependencies = [
+ "kmb-asm",
  "kmb-core",
+ "kmb-format",
  "kmb-interchange",
+ "kmb-sketch",
+ "kmb-text",
  "kmb-view-lines",
  "kmb-workspace-hack",
  "log",
@@ -2868,6 +2921,7 @@ dependencies = [
 name = "kmb-io-stl"
 version = "0.2.0"
 dependencies = [
+ "kmb-bundle",
  "kmb-core",
  "kmb-format",
  "kmb-interchange",
@@ -3029,6 +3083,7 @@ dependencies = [
 name = "kmb-samples"
 version = "0.2.0"
 dependencies = [
+ "kmb-asm",
  "kmb-bundle",
  "kmb-cad",
  "kmb-cad-edge",
@@ -3045,6 +3100,8 @@ dependencies = [
  "kmb-fea",
  "kmb-flow",
  "kmb-interchange",
+ "kmb-io-dxf",
+ "kmb-io-svg",
  "kmb-look",
  "kmb-post",
  "kmb-post-carvera-air",
@@ -3093,6 +3150,7 @@ dependencies = [
  "kmb-bundle",
  "kmb-core",
  "kmb-format",
+ "kmb-i18n",
  "kmb-image",
  "kmb-interchange",
  "kmb-look",
@@ -3175,11 +3233,14 @@ name = "kmb-solid"
 version = "0.2.0"
 dependencies = [
  "kmb-asm",
+ "kmb-bundle",
  "kmb-cad",
  "kmb-cad-boolean",
+ "kmb-cad-curvature",
  "kmb-cad-datum",
  "kmb-cad-edge",
  "kmb-cad-extrude",
+ "kmb-cad-gear",
  "kmb-cad-hole",
  "kmb-cad-import-step",
  "kmb-cad-modify",
@@ -3187,6 +3248,7 @@ dependencies = [
  "kmb-cad-revolve",
  "kmb-cad-surface",
  "kmb-cad-sweep",
+ "kmb-cad-wrap",
  "kmb-contract",
  "kmb-core",
  "kmb-interchange",
@@ -3451,6 +3513,7 @@ dependencies = [
  "kmb-cad-boolean",
  "kmb-cad-edge",
  "kmb-cad-extrude",
+ "kmb-cad-gear",
  "kmb-cad-hole",
  "kmb-cad-import-step",
  "kmb-cad-modify",
@@ -3477,6 +3540,7 @@ dependencies = [
  "kmb-strategy-pocket2d",
  "kmb-text",
  "kmb-ui-mouse3d",
+ "kmb-ui-sketch",
  "kmb-ui-view3d",
  "kmb-workspace-hack",
  "log",
@@ -3520,6 +3584,7 @@ dependencies = [
  "kmb-interchange",
  "kmb-io-dxf",
  "kmb-samples",
+ "kmb-session",
  "kmb-sketch",
  "kmb-sketch-3d",
  "kmb-ui",

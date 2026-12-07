@@ -414,7 +414,26 @@ impl ScriptResult {
     }
 }
 
+/// 入力の出どころは、ファイルの許可や実行中の別の行と独立して保持する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InputOrigin {
+    Human,
+    Mcp,
+    Script,
+}
+
+impl InputOrigin {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Mcp => "mcp",
+            Self::Script => "script",
+        }
+    }
+}
+
 struct Job {
+    origin: InputOrigin,
     line: String,
     cmd: Cmd,
     batch: u64,
@@ -502,11 +521,20 @@ impl Workspace {
     /// スクリプト(何行でも)を流し始める。返す番号で終わりを [`Self::script_result`] から読む。
     /// 読めない行があれば、何も流さずにその行を返す。
     pub fn run_script(&mut self, text: &str) -> Result<u64, String> {
+        self.run_script_from(text, InputOrigin::Script)
+    }
+
+    pub(crate) fn run_script_from(
+        &mut self,
+        text: &str,
+        origin: InputOrigin,
+    ) -> Result<u64, String> {
         let mut jobs = Vec::new();
         let batch = self.cmdline.next_batch;
         for (i, line) in text.lines().enumerate() {
             match parse(line) {
                 Ok(Some(cmd)) => jobs.push(Job {
+                    origin,
                     line: line.trim().to_string(),
                     cmd,
                     batch,
@@ -596,7 +624,7 @@ impl Workspace {
             r.job.cmd,
             Cmd::Echo(_) | Cmd::Clear | Cmd::Help(_) | Cmd::Shot(_) | Cmd::Until(..)
         );
-        let busy = self.is_busy()
+        let busy = (self.is_busy() && !self.press_while_busy(ctx, &r.job.cmd))
             || self
                 .home
                 .page
@@ -677,6 +705,23 @@ impl Workspace {
         ctx.plugin::<UiDriver>().lock().push(ev);
     }
 
+    /// 再計算の途中でも押せる部品(下の帯の「中止」)を押すコマンドか。人も計算の途中に押すので、
+    /// 計算が終わるのを待たない。
+    fn press_while_busy(&self, ctx: &egui::Context, cmd: &Cmd) -> bool {
+        let Cmd::Press(q, _) = cmd else {
+            return false;
+        };
+        let Some(rect) =
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(PRESSABLE_WHILE_BUSY)))
+        else {
+            return false;
+        };
+        self.ui_nodes(ctx).is_some_and(|nodes| {
+            q.one(&nodes, ctx.content_rect())
+                .is_ok_and(|n| rect.contains(n.rect.center()))
+        })
+    }
+
     /// コマンド 1 つの 1 段。
     fn cmd_step(&mut self, ctx: &egui::Context, r: &mut Running) -> Step {
         let needs_tree = matches!(
@@ -740,6 +785,7 @@ impl Workspace {
                     }
                 };
                 Self::push_events(ctx, ev);
+                ctx.plugin::<UiDriver>().lock().mark_press(&n, r.job.origin);
                 r.target = Some(n);
                 Step::Next(SETTLE)
             }
@@ -797,6 +843,7 @@ impl Workspace {
                     ctx,
                     drive::click_at(f.rect.center(), PointerButton::Primary, Modifiers::NONE),
                 );
+                ctx.plugin::<UiDriver>().lock().mark_press(&f, r.job.origin);
                 r.target = Some(f);
                 Step::Next(SETTLE)
             }
@@ -857,6 +904,10 @@ impl Workspace {
                 };
                 // 欄の名前で書いた時は、その横の一覧の口
                 let n = drive::combo_for(&n, &nodes).cloned().unwrap_or(n);
+                if n.disabled {
+                    return Step::Done(Err(format!("「{}」は選べない状態です", n.name)));
+                }
+                ctx.plugin::<UiDriver>().lock().mark_press(&n, r.job.origin);
                 Self::push_events(
                     ctx,
                     drive::click_at(n.rect.center(), PointerButton::Primary, Modifiers::NONE),
@@ -881,6 +932,7 @@ impl Workspace {
                     });
                 match pick {
                     Some(p) => {
+                        ctx.plugin::<UiDriver>().lock().mark_press(p, r.job.origin);
                         Self::push_events(
                             ctx,
                             drive::click_at(
@@ -1315,6 +1367,7 @@ impl Workspace {
                     },
                 ));
                 self.cmdline.queue.push_front(Job {
+                    origin: InputOrigin::Human,
                     line: line.to_string(),
                     cmd,
                     batch,
@@ -1329,6 +1382,22 @@ impl Workspace {
             }
         }
     }
+}
+
+/// 再計算の途中でも押せる部品の場所を覚える egui の記憶の鍵([`pressable_while_busy`])。
+const PRESSABLE_WHILE_BUSY: &str = "cmdline-pressable-while-busy";
+
+/// 再計算の途中でも押せる部品(下の帯の「中止」)の場所を、描くたびに知らせる(`None` で消す)。
+/// コマンド欄は、この部品を押すコマンドだけは再計算が終わるのを待たない。
+pub(crate) fn pressable_while_busy(ctx: &egui::Context, rect: Option<egui::Rect>) {
+    let id = egui::Id::new(PRESSABLE_WHILE_BUSY);
+    ctx.data_mut(|d| {
+        if let Some(r) = rect {
+            d.insert_temp(id, r);
+        } else {
+            d.remove::<egui::Rect>(id);
+        }
+    });
 }
 
 /// コマンドの部品の書き方の字。

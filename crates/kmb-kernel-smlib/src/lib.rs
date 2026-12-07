@@ -18,10 +18,14 @@
 //! そのカーネルが持つ(網として表示・計測・加工に使える)。
 
 mod ffi;
+mod iges_in;
+mod jets;
 mod names;
+mod query;
 mod skin;
 mod step_in;
 mod surface;
+mod wrap;
 
 // SMLib 本体の静的ライブラリをリンクさせる(Rust から直接は使わない)
 extern crate smlib_sys;
@@ -69,6 +73,31 @@ struct Store {
     /// 体積・表面積・外形・重心(形ごと)。AI が設計を調べるたびにボディごとの質量を聞くので、
     /// ボディが千あると 1 回に数十秒かかっていた。形は作った後に変わらないので 1 回だけ求める
     masses: HashMap<u64, MassProps>,
+    /// 辺の一覧(形ごと)。画面は辺と頂点の当たり判定にボディの辺を全部数え、歯車のように辺の多い形では
+    /// 円の辺の判定だけで debug で 6 秒かかった。曲がった辺はまっすぐな辺と円の辺を除いて求めるので、
+    /// ここに控えた物を使い回し、同じ形の辺を 2 度数えない(箱に入れ、カーネルの大きさを増やさない)
+    edges: Box<EdgeStore>,
+}
+
+#[derive(Default)]
+struct EdgeStore {
+    lists: HashMap<u64, EdgeLists>,
+    /// 円の辺を SMLib で数えた回数。試験で、控えが効いて 2 度数えないことを確かめる
+    arc_passes: u64,
+    /// 点で指した辺の番号(形と点ごと)。測る道具は同じ辺の近い点を何度も聞くので、辺を探し直さない
+    near: HashMap<(u64, [u64; 3]), usize>,
+}
+
+/// 1 つの形の辺の一覧の控え。求めた物だけを持つ。答えの 3 つ([`Kernel::edges`]・[`Kernel::arc_edges`]・
+/// [`Kernel::curve_edges`])は SMLib の錠を取らずに返せる(重い計算の間も、画面が辺を聞いて待たない)。
+#[derive(Default)]
+struct EdgeLists {
+    /// SMLib のまっすぐな辺・円の辺(曲がった辺は、この 2 つを除いて求める)
+    straight: Option<Vec<ffi::JcEdge>>,
+    arcs: Option<Vec<ffi::JcArcEdge>>,
+    edges: Option<Vec<EdgeInfo>>,
+    arc_edges: Option<Vec<EdgeInfo>>,
+    curve_edges: Option<Vec<EdgeInfo>>,
 }
 
 impl Store {
@@ -84,6 +113,31 @@ impl Store {
 
     fn get(&self, h: ShapeHandle) -> Result<&Shape, KernelError> {
         self.shapes.get(&h.0).ok_or(KernelError::UnknownShape(h))
+    }
+
+    /// 形 `h` のまっすぐな辺(SMLib の順)。初めての時だけ数えて控える。
+    fn straight_edges(&mut self, h: ShapeHandle) -> Result<Vec<ffi::JcEdge>, KernelError> {
+        if let Some(v) = self.edges.lists.get(&h.0).and_then(|l| l.straight.as_ref()) {
+            return Ok(v.clone());
+        }
+        let v = self.get(h)?.brep.edges().map_err(failed("辺の列挙"))?;
+        self.edges.lists.entry(h.0).or_default().straight = Some(v.clone());
+        Ok(v)
+    }
+
+    /// 形 `h` の円の辺(SMLib の順)。初めての時だけ数えて控える。
+    fn arc_edges(&mut self, h: ShapeHandle) -> Result<Vec<ffi::JcArcEdge>, KernelError> {
+        if let Some(v) = self.edges.lists.get(&h.0).and_then(|l| l.arcs.as_ref()) {
+            return Ok(v.clone());
+        }
+        let v = self
+            .get(h)?
+            .brep
+            .arc_edges()
+            .map_err(failed("円の辺の列挙"))?;
+        self.edges.arc_passes += 1;
+        self.edges.lists.entry(h.0).or_default().arcs = Some(v.clone());
+        Ok(v)
     }
 
     /// 名前をタグとして形状に書き込み、しまう。
@@ -104,6 +158,54 @@ impl Store {
     }
 }
 
+/// ほかの文書の計算が SMLib を使っている間を作る(試験と動作確認用)。捨てるか `limit` が過ぎる
+/// まで、別の糸で SMLib の錠を持ち続ける。錠を待たない呼び出しは、その間 [`KernelError::Busy`] で
+/// 戻る。待った呼び出しは錠が空いてから戻るので、戻った時に [`Occupied::still_held`] が偽になる
+/// (時間で見ずに、待ったかを確かめられる)。
+pub struct Occupied {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    holder: Option<std::thread::JoinHandle<()>>,
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// 錠を取ってから戻る([`Occupied`])。
+pub fn occupy(limit: std::time::Duration) -> Occupied {
+    use std::sync::atomic::Ordering;
+    let (taken, wait_taken) = std::sync::mpsc::channel();
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = held.clone();
+    let holder = std::thread::spawn(move || {
+        let g = ffi::lock_wait();
+        let _ = taken.send(());
+        let _ = wait_release.recv_timeout(limit);
+        flag.store(false, Ordering::SeqCst);
+        drop(g);
+    });
+    wait_taken.recv().expect("錠を持つ糸が止まった");
+    Occupied {
+        release: Some(release),
+        holder: Some(holder),
+        held,
+    }
+}
+
+impl Occupied {
+    /// まだ錠を持っているか。
+    pub fn still_held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for Occupied {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(h) = self.holder.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// SMLib による [`Kernel`] の実装。
 #[derive(Default)]
 pub struct SmlibKernel {
@@ -118,7 +220,7 @@ pub struct SmlibKernel {
 
 impl Drop for SmlibKernel {
     fn drop(&mut self) {
-        let _g = ffi::lock();
+        let _g = ffi::lock_wait();
         self.store
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
@@ -242,7 +344,7 @@ impl SmlibKernel {
             let h = k.transform(inner, m, suffix)?;
             return Ok(self.adopt_imported(h));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let (mut brep, names) = {
             let src = s.get(shape)?;
@@ -293,9 +395,27 @@ impl SmlibKernel {
         self.lock().shapes.len()
     }
 
+    /// 控えた辺の答え。`pick` で 3 つのどれかを選ぶ。
+    fn cached_edges(
+        &self,
+        shape: ShapeHandle,
+        pick: fn(&EdgeLists) -> &Option<Vec<EdgeInfo>>,
+    ) -> Option<Vec<EdgeInfo>> {
+        self.lock()
+            .edges
+            .lists
+            .get(&shape.0)
+            .and_then(|l| pick(l).clone())
+    }
+
+    /// 円の辺を SMLib で数えた回数(全部の形の合計)。テスト用: 控えが効いて同じ形を 2 度数えないことを確かめる。
+    pub fn arc_edge_passes(&self) -> u64 {
+        self.lock().edges.arc_passes
+    }
+
     /// 閉じた正しい立体か、立体の数、空洞の数。動作確認用。
     pub fn check(&self, h: ShapeHandle) -> Result<(bool, i64, i64), KernelError> {
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let s = self.lock();
         s.get(h)?.brep.check().map_err(failed("立体の検査"))
     }
@@ -313,7 +433,7 @@ impl SmlibKernel {
             .enumerate()
             .map(|(i, s)| s.patch(i as i64))
             .collect();
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let brep = ffi::patch_solid(&patches, n, n + 1).map_err(failed(what))?;
         let faces = brep
             .faces(ffi::FACE_INNER_POINT)
@@ -340,7 +460,7 @@ impl SmlibKernel {
             .enumerate()
             .map(|(i, f)| step_face(f, i as i64))
             .collect();
-        let _g = ffi::lock();
+        let _g = ffi::lock().map_err(|e| e.to_string())?;
         let brep = ffi::step_solid(&faces, STEP_TOLERANCE).map_err(|(i, e)| match i {
             Some(i) => format!("面 {}: {e}", model.faces[i].name),
             None => e,
@@ -439,6 +559,68 @@ fn segments(loops: &[&ProfileLoop]) -> (Vec<JcSegment>, Vec<u32>) {
     (segs, lens)
 }
 
+/// 輪郭を中継層の区間の並びにし、同じ元の曲線から続く辺(楕円・スプラインなどを線分と円弧で
+/// 近づけた物)を 1 本の有理 B スプラインにまとめる([`ProfileLoop::pieces`])。押し出しの側面が
+/// 曲線ごとに 1 枚の面になる。区間が指す節点と制御点は `data` が持つので、中継層へ渡し終わるまで
+/// この値を生かしておく。
+struct CurveOutline {
+    segs: Vec<JcSegment>,
+    lens: Vec<u32>,
+    /// 曲線にまとめた辺の名前から、まとめた曲線の名前(面の名前に使う)
+    merged: HashMap<String, String>,
+    _data: Vec<Vec<f64>>,
+}
+
+fn curve_segments(loops: &[&ProfileLoop]) -> CurveOutline {
+    let mut out = CurveOutline {
+        segs: Vec::new(),
+        lens: Vec::new(),
+        merged: HashMap::new(),
+        _data: Vec::new(),
+    };
+    for lp in loops {
+        let pieces = lp.pieces();
+        let before = out.segs.len();
+        for piece in pieces {
+            match piece {
+                k::LoopPiece::Edge(i) => {
+                    let (mut one, _) = segments(&[&ProfileLoop {
+                        edges: vec![lp.edges[i].clone()],
+                    }]);
+                    out.segs.append(&mut one);
+                }
+                k::LoopPiece::Curve { name, curve, edges } => {
+                    let knots = curve.knots.clone();
+                    let points: Vec<f64> = curve
+                        .ctrl
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, c)| {
+                            [c[0], c[1], curve.weights.get(i).copied().unwrap_or(1.0)]
+                        })
+                        .collect();
+                    let s = JcSegment {
+                        kind: ffi::SEG_NURBS,
+                        degree: curve.degree as u32,
+                        count: curve.ctrl.len() as u32,
+                        knots: knots.as_ptr(),
+                        points: points.as_ptr(),
+                        ..JcSegment::default()
+                    };
+                    out._data.push(knots);
+                    out._data.push(points);
+                    out.segs.push(s);
+                    for i in edges {
+                        out.merged.insert(lp.edges[i].name.clone(), name.clone());
+                    }
+                }
+            }
+        }
+        out.lens.push((out.segs.len() - before) as u32);
+    }
+    out
+}
+
 /// 回転軸に辺で 2 か所以上載るループ(半円の輪を直径の軸で回す時など)を、軸から軸までの線ごとに
 /// 軸の上の線で閉じたループに分け、囲む面積の大きい順に並べる(中のものは引かれ、さらに中のものは
 /// 足される。`jc_revolve`)。分けないと SMLib は軸で切れた殻をそれぞれ別の立体にし、中空の球が
@@ -474,6 +656,7 @@ fn split_on_axis(lp: &ProfileLoop, on_axis: &dyn Fn(P2) -> bool) -> Vec<ProfileL
         .map(|mut edges| {
             let (from, to) = (edges[0].from_point(), edges[edges.len() - 1].to_point());
             edges.push(ProfileEdge {
+                curve: None,
                 name: format!("{}:axis", edges[0].name),
                 segment: Segment::Line { a: to, b: from },
                 reversed: false,
@@ -483,6 +666,32 @@ fn split_on_axis(lp: &ProfileLoop, on_axis: &dyn Fn(P2) -> bool) -> Vec<ProfileL
         .collect();
     out.sort_by(|a, b| b.signed_area().abs().total_cmp(&a.signed_area().abs()));
     out
+}
+
+/// 閉じた立体を 1 つ以上囲む形か。
+fn is_closed_solid(brep: &ffi::Brep) -> Result<bool, KernelError> {
+    let (manifold, solids, _) = brep.check().map_err(failed("立体の検査"))?;
+    Ok(manifold && solids >= 1)
+}
+
+/// 輪郭の領域(外形と穴)を 1 つずつ押し出し、足して 1 つの形にする。呼ぶ側が SMLib の錠を持つ。
+fn extrude_regions_one_by_one(
+    profile: &Profile,
+    from: f64,
+    to: f64,
+) -> Result<ffi::Brep, KernelError> {
+    let plane = jc_plane(&profile.plane);
+    let mut out: Option<ffi::Brep> = None;
+    for r in &profile.regions {
+        let loops: Vec<&ProfileLoop> = std::iter::once(&r.outer).chain(&r.holes).collect();
+        let o = curve_segments(&loops);
+        let b = ffi::extrude(&plane, &o.segs, &o.lens, from, to).map_err(failed("押し出し"))?;
+        match out.as_mut() {
+            None => out = Some(b),
+            Some(acc) => acc.boolean(b, 0).map_err(failed("押し出した領域の結合"))?,
+        }
+    }
+    out.ok_or_else(|| KernelError::Failed("閉じた輪郭がありません".into()))
 }
 
 fn all_loops(profile: &Profile) -> Vec<&ProfileLoop> {
@@ -500,6 +709,10 @@ fn nearest_edge<'a>(loops: &[&'a ProfileLoop], q: [f64; 2]) -> Option<(&'a str, 
         .map(|e| (e.name.as_str(), e.segment.distance(q)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
+
+/// 曲線のまま作った側面の上の点と、その曲線を近づけた辺との隔たりの上限(mm)。近似の許容差
+/// (スケッチの 0.002 mm)より広く、隣の別の辺と取り違えない程度に狭くする。
+const CURVE_FACE_GAP: f64 = 0.02;
 
 /// STEP の面を切り抜く時の許容差(mm)。
 const STEP_TOLERANCE: f64 = 1e-3;
@@ -593,18 +806,25 @@ impl Kernel for SmlibKernel {
         "smlib"
     }
 
+    fn import_mesh(&self, mesh: &Mesh, tag: &str) -> Result<ShapeHandle, KernelError> {
+        let k = self
+            .step_import
+            .as_deref()
+            .ok_or_else(|| KernelError::Unsupported("網のボディ".into()))?;
+        Ok(self.adopt_imported(k.import_mesh(mesh, tag)?))
+    }
+
     fn body_kind(&self, shape: ShapeHandle) -> Result<k::BodyKind, KernelError> {
         if let Some((k, inner)) = self.imported(shape) {
             return k.body_kind(inner);
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
+        let store = self.lock();
+        let shape = store.get(shape)?;
+        // 開いた縁を持つ面が混ざる時は、閉じた部分だけの体積を返さない。
         Ok(
-            if self
-                .lock()
-                .get(shape)?
-                .brep
-                .is_sheet()
-                .map_err(failed("ボディの種類"))?
+            if shape.rims.iter().any(Option::is_some)
+                || shape.brep.is_sheet().map_err(failed("ボディの種類"))?
             {
                 k::BodyKind::Sheet
             } else {
@@ -625,6 +845,16 @@ impl Kernel for SmlibKernel {
         surface::patch(self, boundary, tag)
     }
 
+    fn thicken(
+        &self,
+        sheet: ShapeHandle,
+        thickness: f64,
+        side: k::ThickenSide,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        surface::thicken(self, sheet, thickness, side, tag)
+    }
+
     fn extrude(
         &self,
         profile: &Profile,
@@ -641,12 +871,25 @@ impl Kernel for SmlibKernel {
             return Err(KernelError::Failed("閉じた輪郭がありません".into()));
         }
         let loops = all_loops(profile);
-        let (segs, lens) = segments(&loops);
+        let outline = curve_segments(&loops);
         let plane = profile.plane;
         let n = k::normalize(plane.normal());
-        let _g = ffi::lock();
-        let brep =
-            ffi::extrude(&jc_plane(&plane), &segs, &lens, from, to).map_err(failed("押し出し"))?;
+        let _g = ffi::lock()?;
+        let mut brep = ffi::extrude(&jc_plane(&plane), &outline.segs, &outline.lens, from, to)
+            .map_err(failed("押し出し"))?;
+        if !is_closed_solid(&brep)? {
+            // 辺で接する領域をまとめて 1 枚の面から押し出すと、閉じた立体にならないことがある
+            // (環境によって起きる)。その時は領域ごとに押し出して足し、それでも駄目なら止める
+            if profile.regions.len() > 1 {
+                brep = extrude_regions_one_by_one(profile, from, to)?;
+            }
+            if !is_closed_solid(&brep)? {
+                return Err(KernelError::Failed(
+                    "押し出しの結果が閉じた立体になりませんでした(輪郭が辺や点で接している所を確かめてください)"
+                        .into(),
+                ));
+            }
+        }
         // 平面の代表点は外形の箱の中心: 線分を押し出した側面(平行四辺形)では面の中心になる
         let faces = brep
             .faces(ffi::FACE_INNER_POINT_CURVED)
@@ -664,6 +907,10 @@ impl Kernel for SmlibKernel {
                     }
                 }
                 match nearest_edge(&loops, plane.to_local(f.point)) {
+                    // 曲線にまとめた辺の面は曲線の上にあり、近づけた辺から許容差ほど離れる
+                    Some((e, d)) if d < CURVE_FACE_GAP && outline.merged.contains_key(e) => {
+                        format!("{tag}:side:{}", outline.merged[e])
+                    }
                     Some((e, d)) if d < 1e-3 => format!("{tag}:side:{e}"),
                     _ => format!("{tag}:face"),
                 }
@@ -718,7 +965,7 @@ impl Kernel for SmlibKernel {
         let (segs, lens) = segments(&loops);
         let plane = profile.plane;
         let n = k::normalize(plane.normal());
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         // 輪郭の平面から表へ・裏へ、それぞれ傾けて作り、両方あれば足す
         let mut brep: Option<ffi::Brep> = None;
         for h in [to, from] {
@@ -839,7 +1086,7 @@ impl Kernel for SmlibKernel {
             .flat_map(|l| split_on_axis(l, &on_axis))
             .collect();
         let (segs, lens) = segments(&parts.iter().collect::<Vec<_>>());
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let brep = ffi::revolve(&jc_plane(&plane), &segs, &lens, axis_origin, a, angle)
             .map_err(failed("回転"))?;
         let faces = brep
@@ -884,6 +1131,56 @@ impl Kernel for SmlibKernel {
         let surfaces =
             skin::sweep(profile, path, twist, scale, tag).map_err(KernelError::Failed)?;
         self.skin_solid(surfaces, tag, "スイープ")
+    }
+
+    fn wrap_solid(
+        &self,
+        regions: &[k::Region],
+        wrap: &k::CylinderWrap,
+        from: f64,
+        to: f64,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let built = wrap::faces(regions, wrap, from, to, tag).map_err(KernelError::Failed)?;
+        let _g = ffi::lock()?;
+        let brep = ffi::step_solid(&built.faces, wrap::SEW_TOLERANCE).map_err(|(i, e)| {
+            let at = i.and_then(|i| built.names.get(i));
+            KernelError::Failed(match at {
+                Some(n) => format!("巻き付けの面 {n} を縫えません: {e}"),
+                None => format!("巻き付けの面を縫えません: {e}"),
+            })
+        })?;
+        if !is_closed_solid(&brep)? {
+            return Err(KernelError::Failed(
+                "巻き付けた形が閉じた立体になりませんでした(輪郭が自分と交わる所を確かめてください)"
+                    .into(),
+            ));
+        }
+        let faces = brep
+            .faces(ffi::FACE_INNER_POINT_CURVED)
+            .map_err(failed("面の列挙"))?;
+        let names: Vec<String> = faces
+            .iter()
+            .map(|f| {
+                usize::try_from(f.tag)
+                    .ok()
+                    .and_then(|t| built.names.get(t))
+                    .cloned()
+                    .unwrap_or_else(|| format!("{tag}:face"))
+            })
+            .collect();
+        let names = dedupe_names(names, &points(&faces));
+        self.lock().put(brep, names)
+    }
+
+    fn helical_sweep(
+        &self,
+        profile: &Profile,
+        helix: &k::Helix,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let surfaces = skin::helical_sweep(profile, helix, tag).map_err(KernelError::Failed)?;
+        self.skin_solid(surfaces, tag, "らせんの掃引")
     }
 
     fn loft(
@@ -940,11 +1237,12 @@ impl Kernel for SmlibKernel {
             }
             _ => {
                 return Err(KernelError::Failed(
-                    "STEP から読み込んだ形と、ここで作った形は足し引きできません".into(),
+                    "網のボディは足し引きに使えません(三角形の網で、面と辺の形を持たないため)"
+                        .into(),
                 ));
             }
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let (mut result, tool_copy) = {
             let t = s.get(target)?;
@@ -1033,9 +1331,10 @@ impl Kernel for SmlibKernel {
         to: f64,
         tag: &str,
     ) -> Result<ShapeHandle, KernelError> {
+        self.require_brep(shape, "面の縁のままの押し出し")?;
         if self.imported(shape).is_some() {
             return Err(KernelError::Unsupported(
-                "STEP から読み込んだ形の面の縁のままの押し出し".into(),
+                "網のボディは面の縁のままの押し出しに使えません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
         if !(to - from).is_finite() || to <= from {
@@ -1043,7 +1342,7 @@ impl Kernel for SmlibKernel {
                 "押し出しの距離は 0 より大きくしてください".into(),
             ));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let (brep, n, origin) = {
             let src = s.get(shape)?;
@@ -1104,10 +1403,10 @@ impl Kernel for SmlibKernel {
         self.require_solid(shape, "シェル")?;
         if self.imported(shape).is_some() {
             return Err(KernelError::Failed(
-                "STEP から読み込んだ形はシェルにできません".into(),
+                "網のボディはシェルに使えません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let (result, src_faces, src_names) = {
             let src = s.get(shape)?;
@@ -1142,7 +1441,8 @@ impl Kernel for SmlibKernel {
         self.require_solid(shape, "面のオフセット")?;
         if self.imported(shape).is_some() {
             return Err(KernelError::Failed(
-                "STEP から読み込んだ形は面をオフセットできません".into(),
+                "網のボディは面のオフセットに使えません(三角形の網で、面と辺の形を持たないため)"
+                    .into(),
             ));
         }
         if faces.is_empty() {
@@ -1154,7 +1454,7 @@ impl Kernel for SmlibKernel {
         // 選んだ面だけを残して残りを開けたシェルが、面と動かした先の間の板になる(SMLib に面を 1 つ
         // だけ動かす関数は無い)。外へなら板を足し、内へなら板を引く
         let slab = {
-            let _g = ffi::lock();
+            let _g = ffi::lock()?;
             let mut s = self.lock();
             let (slab, slab_faces, src_faces, src_names) = {
                 let src = s.get(shape)?;
@@ -1205,7 +1505,7 @@ impl Kernel for SmlibKernel {
             BooleanOp::Subtract
         };
         let r = self.boolean(op, shape, slab);
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         s.shapes.remove(&slab.0);
         let h = r.map_err(|e| KernelError::Failed(format!("面を動かした形の足し引き: {e}")))?;
@@ -1239,7 +1539,7 @@ impl Kernel for SmlibKernel {
             let h = k.rename_faces(inner, renames)?;
             return Ok(self.adopt_imported(h));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let (brep, mut names) = {
             let src = s.get(shape)?;
@@ -1266,10 +1566,10 @@ impl Kernel for SmlibKernel {
     ) -> Result<ShapeHandle, KernelError> {
         if self.imported(shape).is_some() {
             return Err(KernelError::Failed(
-                "STEP から読み込んだ形の丸めは消せません".into(),
+                "網のボディの丸めは消せません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let brep = {
             let src = s.get(shape)?;
@@ -1319,7 +1619,7 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.faces(inner);
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         if let Some(f) = s.faces.get(&shape.0) {
             return Ok(f.clone());
@@ -1346,10 +1646,13 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.edges(inner);
         }
-        let _g = ffi::lock();
-        let s = self.lock();
+        if let Some(v) = self.cached_edges(shape, |l| &l.edges) {
+            return Ok(v);
+        }
+        let _g = ffi::lock()?;
+        let mut s = self.lock();
+        let edges = s.straight_edges(shape)?;
         let sh = s.get(shape)?;
-        let edges = sh.brep.edges().map_err(failed("辺の列挙"))?;
         // 両側の平面の法線から、角か継ぎ目かを求める
         let planes = sh.brep.faces(0).map_err(failed("面の列挙"))?;
         let seam = |f0: u32, f1: u32| match (planes.get(f0 as usize), planes.get(f1 as usize)) {
@@ -1382,6 +1685,7 @@ impl Kernel for SmlibKernel {
             })
             .collect();
         out.sort_by(|x, y| x.faces.cmp(&y.faces));
+        s.edges.lists.entry(shape.0).or_default().edges = Some(out.clone());
         Ok(out)
     }
 
@@ -1389,10 +1693,13 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.arc_edges(inner);
         }
-        let _g = ffi::lock();
-        let s = self.lock();
+        if let Some(v) = self.cached_edges(shape, |l| &l.arc_edges) {
+            return Ok(v);
+        }
+        let _g = ffi::lock()?;
+        let mut s = self.lock();
+        let edges = s.arc_edges(shape)?;
         let sh = s.get(shape)?;
-        let edges = sh.brep.arc_edges().map_err(failed("円の辺の列挙"))?;
         let mut out: Vec<EdgeInfo> = edges
             .iter()
             .filter_map(|e| {
@@ -1418,6 +1725,7 @@ impl Kernel for SmlibKernel {
             })
             .collect();
         out.sort_by(|x, y| x.faces.cmp(&y.faces));
+        s.edges.lists.entry(shape.0).or_default().arc_edges = Some(out.clone());
         Ok(out)
     }
 
@@ -1425,15 +1733,19 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.curve_edges(inner);
         }
-        let _g = ffi::lock();
-        let s = self.lock();
-        let sh = s.get(shape)?;
-        if !sh.rims.is_empty() {
-            return surface::sheet_edges(sh);
+        if let Some(v) = self.cached_edges(shape, |l| &l.curve_edges) {
+            return Ok(v);
         }
+        let _g = ffi::lock()?;
+        let mut s = self.lock();
+        if !s.get(shape)?.rims.is_empty() {
+            return surface::sheet_edges(s.get(shape)?);
+        }
+        // まっすぐな辺と円の辺は、画面が先に聞いた時の控えを使う(円の辺を 2 度数えない)
+        let straight = s.straight_edges(shape)?;
+        let arcs = s.arc_edges(shape)?;
+        let sh = s.get(shape)?;
         let all = sh.brep.all_edges().map_err(failed("辺の列挙"))?;
-        let straight = sh.brep.edges().map_err(failed("辺の列挙"))?;
-        let arcs = sh.brep.arc_edges().map_err(failed("円の辺の列挙"))?;
         let same_faces = |f: [usize; 2], g0: u32, g1: u32| {
             let g = [g0 as usize, g1 as usize];
             f == g || f == [g[1], g[0]]
@@ -1478,6 +1790,7 @@ impl Kernel for SmlibKernel {
             })
             .collect();
         out.sort_by(|x, y| x.faces.cmp(&y.faces));
+        s.edges.lists.entry(shape.0).or_default().curve_edges = Some(out.clone());
         Ok(out)
     }
 
@@ -1490,10 +1803,10 @@ impl Kernel for SmlibKernel {
         self.require_solid(shape, "辺の丸め")?;
         if self.imported(shape).is_some() {
             return Err(KernelError::Failed(
-                "STEP から読み込んだ形の辺は丸められません".into(),
+                "網のボディは辺の丸めに使えません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let (mut brep, jb, blended, radii) = {
             let src = s.get(shape)?;
@@ -1613,7 +1926,7 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.mass(inner);
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         if let Some(&m) = s.masses.get(&shape.0) {
             return Ok(m);
@@ -1630,6 +1943,10 @@ impl Kernel for SmlibKernel {
             min: m.min,
             max: m.max,
             centroid: (m.has_centroid != 0).then_some(m.centroid),
+            inertia: (m.has_centroid != 0).then(|| {
+                let about = k::inertia_from_integrals(m.moments, m.products);
+                k::inertia_at_centroid(about, m.volume, m.centroid, m.inertia_origin)
+            }),
         };
         s.masses.insert(shape.0, props);
         Ok(props)
@@ -1640,7 +1957,7 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.volume(inner);
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         if let Some(&v) = s.volumes.get(&shape.0) {
             return Ok(v);
@@ -1658,7 +1975,7 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.bounds(inner);
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let s = self.lock();
         s.get(shape)?.brep.bounds().map_err(failed("外形の箱"))
     }
@@ -1667,7 +1984,7 @@ impl Kernel for SmlibKernel {
         if let Some((k, inner)) = self.imported(shape) {
             return k.mesh(inner, tolerance);
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let mut s = self.lock();
         let key = (shape.0, tolerance.to_bits());
         if let Some(m) = s.meshes.get(&key) {
@@ -1690,6 +2007,13 @@ impl Kernel for SmlibKernel {
             i += c;
         }
         let nfaces = sh.names.len() as u32;
+        if m.failed_faces > 0 {
+            log::warn!(
+                "形 {} の {} 面を網にできず、表示から抜きました(ほかの面は表示します)",
+                shape.0,
+                m.failed_faces
+            );
+        }
         let mesh = Mesh {
             positions: three(&m.positions),
             normals: three(&m.normals),
@@ -1725,10 +2049,10 @@ impl Kernel for SmlibKernel {
         }
         if imported.iter().any(Option::is_some) {
             return Err(KernelError::Failed(
-                "STEP から読み込んだ形は、ここで作った形と一緒に STEP へ書き出せません".into(),
+                "網のボディは STEP に書き出せません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        let _g = ffi::lock();
+        let _g = ffi::lock()?;
         let s = self.lock();
         let breps = shapes
             .iter()
@@ -1743,6 +2067,10 @@ impl Kernel for SmlibKernel {
         };
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         ffi::export_step(&breps, &names, product).map_err(failed("STEP の書き出し"))
+    }
+
+    fn import_iges(&self, text: &str) -> Result<(ShapeHandle, Vec<String>), KernelError> {
+        iges_in::import(self, text).map_err(failed("IGES の読み込み"))
     }
 
     fn import_step(&self, step: &str) -> Result<ShapeHandle, KernelError> {
@@ -1766,6 +2094,48 @@ impl Kernel for SmlibKernel {
         Ok(self.adopt_imported(h))
     }
 
+    fn fresh(&self) -> Option<Box<dyn Kernel>> {
+        let mut k = SmlibKernel::new();
+        k.step_import = self.step_import.as_ref().and_then(|s| s.fresh());
+        Some(Box::new(k))
+    }
+
+    fn closest_point(
+        &self,
+        shape: ShapeHandle,
+        part: &k::ShapePart,
+        p: P3,
+    ) -> Result<k::ClosestPoint, KernelError> {
+        self.closest_on(shape, part, p)
+    }
+
+    fn classify_point(
+        &self,
+        shape: ShapeHandle,
+        p: P3,
+        tolerance: f64,
+    ) -> Result<k::PointSide, KernelError> {
+        self.classify_at(shape, p, tolerance)
+    }
+
+    fn edge_jets(
+        &self,
+        shape: ShapeHandle,
+        faces: &[String; 2],
+        count: usize,
+    ) -> Result<Vec<k::CurveJet>, KernelError> {
+        self.edge_jets_of(shape, faces, count)
+    }
+
+    fn face_jets(
+        &self,
+        shape: ShapeHandle,
+        face: &str,
+        points: &[P3],
+    ) -> Result<Vec<k::SurfaceJet>, KernelError> {
+        self.face_jets_of(shape, face, points)
+    }
+
     fn retain(&self, live: &HashSet<ShapeHandle>) {
         let live = &self
             .instances
@@ -1779,12 +2149,68 @@ impl Kernel for SmlibKernel {
                 k.retain(&imported.values().copied().collect());
             }
         }
-        let _g = ffi::lock();
+        // 待たない糸でほかの計算が錠を持っていれば、捨てるのは次の時に回す
+        let Ok(_g) = ffi::lock() else {
+            return;
+        };
         let mut s = self.lock();
         s.shapes.retain(|id, _| live.contains(&ShapeHandle(*id)));
         s.meshes
             .retain(|(id, _), _| live.contains(&ShapeHandle(*id)));
         s.volumes.retain(|id, _| live.contains(&ShapeHandle(*id)));
         s.masses.retain(|id, _| live.contains(&ShapeHandle(*id)));
+        s.edges
+            .near
+            .retain(|(id, _), _| live.contains(&ShapeHandle(*id)));
+    }
+}
+
+#[cfg(test)]
+mod extrude_fallback_tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> ProfileLoop {
+        let p = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        ProfileLoop {
+            edges: (0..4)
+                .map(|i| ProfileEdge {
+                    curve: None,
+                    name: format!("e{}", i + 1),
+                    segment: Segment::Line {
+                        a: p[i],
+                        b: p[(i + 1) % 4],
+                    },
+                    reversed: false,
+                })
+                .collect(),
+        }
+    }
+
+    /// 確かめること: まとめた押し出しが閉じた立体にならない環境で使う「領域ごとに押し出して足す」が、
+    /// 辺で接する 2 つの長方形から閉じた 1 つの立体を作り、体積が面積 × 高さになること。
+    #[test]
+    fn regions_touching_on_an_edge_extrude_one_by_one_into_one_solid() {
+        let profile = Profile {
+            plane: k::Plane::XY,
+            regions: vec![
+                k::Region {
+                    outer: rect(0.0, 0.0, 10.0, 10.0),
+                    holes: vec![],
+                },
+                k::Region {
+                    outer: rect(10.0, 2.0, 20.0, 8.0),
+                    holes: vec![],
+                },
+            ],
+        };
+        let _g = ffi::lock().unwrap();
+        let b = extrude_regions_one_by_one(&profile, 0.0, 5.0).unwrap();
+        let (manifold, solids, voids) = b.check().unwrap();
+        assert!(
+            manifold && solids == 1 && voids == 0,
+            "{manifold} {solids} {voids}"
+        );
+        let v = b.mass(VOLUME_ACCURACY).unwrap().volume;
+        assert!((v - 800.0).abs() < 1e-6 * 800.0, "{v}");
     }
 }

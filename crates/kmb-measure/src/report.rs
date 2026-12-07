@@ -280,11 +280,25 @@ pub fn farthest(a: &Geo, b: &Geo) -> Option<(f64, P, P)> {
 }
 
 /// 2 つ選んだ時の値。`want` は測り方(丸い物が無ければ最短)、`xyz` は ΔX・ΔY・ΔZ の行を出すか。
+/// 最短は網で測る([`compare_from`] は形そのもので詰めた最短を受け取る)。
 pub fn compare(a: &Geo, b: &Geo, want: Basis, xyz_rows: bool) -> Report {
+    match closest(a, b) {
+        Some(min) => compare_from(a, b, want, xyz_rows, min, false),
+        None => Report::default(),
+    }
+}
+
+/// [`compare`] の、最短 `min`(距離・a の点・b の点)を渡す形。`exact` は `min` を形そのもので
+/// 求めたか(網で測った値なら、曲面・曲線の精度の注を付ける)。
+pub fn compare_from(
+    a: &Geo,
+    b: &Geo,
+    want: Basis,
+    xyz_rows: bool,
+    min: (f64, P, P),
+    exact: bool,
+) -> Report {
     let mut r = Report::default();
-    let Some(min) = closest(a, b) else {
-        return r;
-    };
     let row = |k: &str, v: String| (k.to_string(), v);
     let round = anchor(a).is_some() || anchor(b).is_some();
     let center = center_distance(a, b);
@@ -399,13 +413,19 @@ pub fn compare(a: &Geo, b: &Geo, want: Basis, xyz_rows: bool) -> Report {
             ));
         }
     }
-    // 曲面・曲線は網(表示の許容差 0.05 mm)で測るので、そう断る
+    // 網(表示の許容差 0.05 mm)で測った曲面・曲線の値は、そう断る。最短を形そのもので詰めた時は、
+    // 網のままの最長だけを断る
     if [a, b]
         .iter()
         .any(|g| matches!(g.kind, Kind::Surface { .. } | Kind::Curve { .. }))
     {
-        r.rows
-            .push(row("注", "曲面は網で測るため ±0.05 mm ほど".into()));
+        if !exact {
+            r.rows
+                .push(row("注", "曲面は網で測るため ±0.05 mm ほど".into()));
+        } else if max.is_some() {
+            r.rows
+                .push(row("注", "最長は網で測るため ±0.05 mm ほど".into()));
+        }
     }
     r
 }
@@ -426,27 +446,48 @@ impl BodyFacts {
         shape: kmb_core::ShapeHandle,
         material: Option<(String, f64)>,
     ) -> Result<Self, kmb_core::KernelError> {
+        Ok(Self::of_cancellable(kernel, shape, material, || false)?
+            .expect("中止しない測定は値を返す"))
+    }
+
+    /// カーネルの呼び出しの区切りで中止を調べる。実行中の1呼び出しを強制終了はしない。
+    pub fn of_cancellable(
+        kernel: &dyn kmb_core::Kernel,
+        shape: kmb_core::ShapeHandle,
+        material: Option<(String, f64)>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Self>, kmb_core::KernelError> {
+        if cancelled() {
+            return Ok(None);
+        }
         let sheet = kernel.body_kind(shape)? == kmb_core::kernel::BodyKind::Sheet;
+        if cancelled() {
+            return Ok(None);
+        }
         let props = if sheet {
             let (min, max) = kernel.bounds(shape)?;
+            if cancelled() {
+                return Ok(None);
+            }
             MassProps {
                 volume: 0.0,
                 area: kernel.faces(shape)?.iter().map(|f| f.area).sum(),
                 min,
                 max,
                 centroid: None,
+                inertia: None,
             }
         } else {
             kernel.mass(shape)?
         };
-        Ok(Self {
+        Ok((!cancelled()).then_some(Self {
             props,
             sheet,
             material,
-        })
+        }))
     }
 
-    /// 行(体積・表面積・外形・重心、材料があれば材料と質量)。
+    /// 行(体積・表面積・外形・重心、材料があれば材料と質量と、求められれば主慣性モーメント)。
     pub fn rows(&self) -> Vec<(String, String)> {
         let b = &self.props;
         let mut rows = vec![
@@ -484,6 +525,18 @@ impl BodyFacts {
                         format!("{g:.3} g")
                     },
                 ));
+                // 慣性は重心のまわり。カーネルは密度 1(mm⁵)で返すので、密度(g/mm³)と g→kg を掛ける
+                if let Ok(p) = b.principal() {
+                    let k = density * 1e-6;
+                    let m = p.moments.map(|v| v * k);
+                    rows.push((
+                        "主慣性モーメント".into(),
+                        format!(
+                            "{:.3} / {:.3} / {:.3} kg·mm²(重心のまわり)",
+                            m[0], m[1], m[2]
+                        ),
+                    ));
+                }
             }
             None => rows.push((
                 "材料".into(),
@@ -504,7 +557,31 @@ pub fn measure(
     xyz_rows: bool,
     body: Option<BodyFacts>,
 ) -> Report {
-    let geos: Vec<Geo> = picks.iter().filter_map(|t| resolve(scene, t)).collect();
+    measure_exact(scene, picks, basis, xyz_rows, body, None)
+}
+
+/// [`measure`] の、2 つ選んだ時の最短を形そのもの(`exact` のカーネル)で詰める形。詰められない時
+/// (対応していないカーネル、網だけのボディなど)は網で測り、精度の注を付ける。
+pub fn measure_exact(
+    scene: &(impl Meshes + ?Sized),
+    picks: &[Target],
+    basis: Basis,
+    xyz_rows: bool,
+    body: Option<BodyFacts>,
+    exact: Option<&Exact<'_>>,
+) -> Report {
+    let resolved: Vec<(&Target, Geo)> = picks
+        .iter()
+        .filter_map(|t| Some((t, resolve(scene, t)?)))
+        .collect();
+    if let [(ta, a), (tb, b)] = resolved.as_slice() {
+        let Some(min) = closest(a, b) else {
+            return Report::default();
+        };
+        let found = exact.and_then(|e| refine(e, scene, [*ta, *tb], [a, b], min));
+        return compare_from(a, b, basis, xyz_rows, found.unwrap_or(min), found.is_some());
+    }
+    let geos: Vec<Geo> = resolved.into_iter().map(|(_, g)| g).collect();
     let body = match picks {
         [Target::Face(_)] => body,
         _ => None,
