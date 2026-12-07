@@ -1960,6 +1960,9 @@ mod freedom_ui_tests;
 mod plane_frame_tests;
 
 #[cfg(test)]
+mod corner_live_tests;
+
+#[cfg(test)]
 mod undo_line_tests;
 
 #[cfg(test)]
