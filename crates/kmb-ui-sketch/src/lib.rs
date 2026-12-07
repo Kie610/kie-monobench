@@ -1883,3 +1883,5 @@ mod undo_line_tests;
 
 #[cfg(test)]
 mod inference_settings_tests;
+#[cfg(test)]
+mod overlap_trim_tests;
