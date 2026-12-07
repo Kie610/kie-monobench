@@ -763,6 +763,31 @@ impl Workspace {
         self.save();
     }
 
+    /// 今すぐ、変更のある文書(手前と裏のタブ)の写しを書き、書いた数を返す。描画の装置を失って
+    /// 開き直す前など、次の自動保存を待てない時に使う。設定で自動保存を切っていても書く
+    /// (写しは次の起動の開始画面から戻せる)。データフォルダが無ければ書けない文書は数えない。
+    /// 書けない文書があっても残りは書き、最初の誤りを返す。
+    pub fn write_recovery_now(&mut self) -> Result<usize, String> {
+        let now = SystemTime::now();
+        let mut written = 0;
+        let mut failed = None;
+        let parked = self
+            .win
+            .doc_tabs
+            .iter_mut()
+            .filter_map(|t| t.parked.as_deref_mut());
+        for doc in std::iter::once(&mut self.cur).chain(parked) {
+            match doc.write_recovery_now(now) {
+                Ok(true) => written += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        failed.map_or(Ok(written), Err)
+    }
+
     /// 自動保存の時なら写しを書く。毎フレーム呼ぶ。
     /// 間隔は設定の「自動保存」(0 分ならしない)。裏のタブも書く(手前のタブ
     /// だけを書くと、変更してから別のタブへ移った後に落ちた時、その変更が消える)。

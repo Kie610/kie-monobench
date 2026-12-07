@@ -92,6 +92,37 @@ fn files_open_in_their_own_tabs_and_keep_their_own_undo_and_shapes() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// 描画の装置を失って開き直す前は、自動保存の時を待たず、切ってあっても、変更のある文書を
+/// 全部(裏のタブも)すぐ写す。変更の無い文書は写さない(元のファイルがそのまま使える)。
+#[test]
+fn recovery_is_written_at_once_for_every_changed_tab_before_a_restart() {
+    let d = temp_dir("recovery-now");
+    let (a, b, c) = (d.join("天板.json"), d.join("脚.json"), d.join("棚.json"));
+    kmb_session::save(&a, &reference_document()).unwrap();
+    kmb_session::save(&b, &sample_document()).unwrap();
+    kmb_session::save(&c, &sample_document()).unwrap();
+    let mut ws = Workspace::new(Document::new(), None, reg())
+        .with_kernel_factory(Arc::new(kmb_bundle::kernel))
+        .with_data_dir(d.join("data"));
+    ws.win.layout.autosave_minutes = 0;
+    assert!(ws.open_in_tab(&a));
+    ws.add_param("extra", "1 mm");
+    assert!(ws.open_in_tab(&b));
+    ws.add_param("extra", "2 mm");
+    // 手前は変更の無い文書
+    assert!(ws.open_in_tab(&c));
+    assert_eq!(ws.write_recovery_now(), Ok(2));
+    let mut originals: Vec<_> = kmb_session::recoveries(&d.join("data"))
+        .into_iter()
+        .filter_map(|r| r.original)
+        .collect();
+    originals.sort();
+    let mut want = vec![b.clone(), a.clone()];
+    want.sort();
+    assert_eq!(originals, want);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// 裏のタブの未保存の変更も自動保存する。手前のタブだけを見ると、変更して
 /// から別のタブへ移った時に、落ちるとその変更が消える。
 #[test]
