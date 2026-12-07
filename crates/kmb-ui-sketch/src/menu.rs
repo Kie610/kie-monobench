@@ -518,6 +518,11 @@ fn add_checked(
     k: ConstraintKind,
 ) -> Option<Sketch> {
     if let Some(v) = values
+        && editor.refuse_collapse(sketch, v, &k)
+    {
+        return None;
+    }
+    if let Some(v) = values
         && let Some(by) = kmb_sketch::redundant_with(sketch, v, &k)
     {
         let names: Vec<String> = by

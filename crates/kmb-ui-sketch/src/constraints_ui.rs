@@ -831,6 +831,9 @@ pub(crate) fn constraint_panel(
         // 寸法はほかの拘束で既に決まっていないかを調べ、決まっていれば参照寸法として置く
         // (寸法の道具と同じ)
         match (k.value().is_some(), values) {
+            (true, Some(values)) if let Some(why) = s.dimension_refusal(&k, values) => {
+                editor.dim_error = Some(editor.say(&why));
+            }
             (true, Some(values)) => match s.add_dimension(k, values) {
                 Ok((id, preview)) => {
                     if editor.dim_choice.driven
@@ -968,6 +971,12 @@ fn dimension_tool(
     }
     let mut s = sketch.clone();
     s.adopt_solution(sol);
+    if !editor.dim_choice.driven
+        && let Some(why) = s.dimension_refusal(&k, values)
+    {
+        editor.dim_error = Some(editor.say(&why));
+        return None;
+    }
     match s.add_dimension(k, values) {
         Ok((id, _)) => {
             if editor.dim_choice.driven

@@ -69,7 +69,9 @@ fn tie(
     s.adopt_solution(sol);
     let mut n = 0;
     for k in kmb_sketch::tie_ends(sketch, sol, gap) {
-        if kmb_sketch::redundant_with(&s, values, &k).is_some() {
+        if kmb_sketch::redundant_with(&s, values, &k).is_some()
+            || kmb_sketch::refusal(&s, values, &k, None).is_some()
+        {
             continue;
         }
         let mut t = s.clone();

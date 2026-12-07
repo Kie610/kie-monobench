@@ -40,7 +40,7 @@ pub mod theme;
 pub mod themes;
 mod titlebar_ui;
 mod window_state;
-pub use named_parameter_text::named_parameter_error;
+pub use named_parameter_text::{Texts, named_parameter_error};
 use window_state::Tone;
 mod workspace;
 
