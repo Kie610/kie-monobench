@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 mod motion_tests;
 mod occurrence_tests;
+mod ring_tests;
 
 /// 長方形 `[x, y, w, h]` を高さ `t` に押し出し、`z` だけ上げた箱。最後の機能を返す。
 fn block(b: &mut DocBuilder, name: &str, [x, y, w, h]: [f64; 4], t: f64, z: f64) -> FeatureId {

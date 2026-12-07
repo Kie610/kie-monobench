@@ -2,9 +2,10 @@
 //!
 //! ソースはリポジトリの third_party にある(third_party/README.md)。環境変数で別の場所を指せる。
 //! - `USD_BREP_DIR`: usd-brep のチェックアウト(既定は third_party/usd-brep、1.0.0 の commit c9c5979)
-//! - `SMLIB_PATCH_DIR`: 不具合を直した写し(既定は third_party/smlibpy-patches)。上流 1.0.0 の
+//! - `SMLIB_PATCH_DIR`: smlibpy の不具合を直した写し(既定は third_party/smlibpy-patches)。上流 1.0.0 の
 //!   ブーリアンには解放済みメモリを使う不具合があるので、空にするとビルドを止める
 //!   (`SMLIB_ALLOW_UNPATCHED=1` で通す)
+//! - third_party/smlib-patches: このリポジトリで直した写し。環境変数によらず、いつも当てる
 //!
 //! OCCT・OpenUSD に依存する部分(OCCT_BREP_*、SM_API_USD など)は使わない。
 //!
@@ -54,25 +55,30 @@ fn main() {
     }
 
     let mut sources = cpp_files(&smlib.join("src"));
+    // 直した写しを、同じ名前の元のファイルの代わりに並べる
+    let mut apply = |dir: &Path| {
+        for p in cpp_files(dir) {
+            let name = p.file_name().unwrap().to_owned();
+            let before = sources.len();
+            sources.retain(|s| s.file_name().unwrap() != name);
+            assert_eq!(
+                before,
+                sources.len() + 1,
+                "修正 {} の元が見つかりません",
+                p.display()
+            );
+            println!("cargo:rerun-if-changed={}", p.display());
+            sources.push(p);
+        }
+    };
+    // このリポジトリで直した写し(third_party/smlib-patches)は、いつも当てる。どれも解放済みの
+    // メモリを読み書きする不具合の直しで、外すと Windows で落ちる
+    apply(&third_party.join("smlib-patches"));
     let patch_dir = env::var_os("SMLIB_PATCH_DIR")
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_else(|| third_party.join("smlibpy-patches").display().to_string());
     match patch_dir {
-        dir if !dir.is_empty() => {
-            for p in cpp_files(Path::new(&dir)) {
-                let name = p.file_name().unwrap().to_owned();
-                let before = sources.len();
-                sources.retain(|s| s.file_name().unwrap() != name);
-                assert_eq!(
-                    before,
-                    sources.len() + 1,
-                    "修正 {} の元が見つかりません",
-                    p.display()
-                );
-                println!("cargo:rerun-if-changed={}", p.display());
-                sources.push(p);
-            }
-        }
+        dir if !dir.is_empty() => apply(Path::new(&dir)),
         _ if env::var("SMLIB_ALLOW_UNPATCHED").as_deref() == Ok("1") => {
             println!(
                 "cargo:warning=SMLIB_PATCH_DIR が空です。上流 1.0.0 のブーリアンには解放済みメモリを使う不具合があります"

@@ -325,6 +325,7 @@ impl Workspace {
     /// 知らせがあればそれを先に出す(× で消す)。
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let l = theme::look(ui.ctx());
+        let editing = self.editing_presentation();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let info = self.selection_info();
@@ -372,6 +373,7 @@ impl Workspace {
                     if let Some(w) = wait {
                         ui.ctx().request_repaint_after(w);
                     }
+                    crate::cmdline::pressable_while_busy(ui.ctx(), None);
                     if show {
                         ui.spinner();
                         // 長くかかる時は経った秒数も出す(画面は止めずに計算している)
@@ -388,6 +390,33 @@ impl Workspace {
                                 .color(l.pal.ink2),
                         )
                         .on_hover_text(self.win.t("frame-status-recalculating-tip"));
+                        // 時間のかかる再計算を止める(計算できた所までの形を出し、文書は変えない)
+                        let stop = ui
+                            .add_enabled(
+                                !self.recompute_stopping(),
+                                egui::Button::new(self.win.t("frame-status-stop")).small(),
+                            )
+                            .on_hover_text(self.win.t("frame-status-stop-recalc-tip"));
+                        // コマンド欄は再計算の間は次を待つが、このボタンは人と同じく押せる
+                        crate::cmdline::pressable_while_busy(ui.ctx(), Some(stop.rect));
+                        if stop.clicked() {
+                            self.stop_recompute();
+                        }
+                        ui.add_space(12.0);
+                    } else if self.recompute_stopped() {
+                        ui.label(
+                            egui::RichText::new(self.win.t("frame-status-recalc-stopped"))
+                                .size(crate::theme::fs(11.5))
+                                .color(l.pal.warn),
+                        )
+                        .on_hover_text(self.win.t("frame-status-recalc-stopped-tip"));
+                        if ui
+                            .add(egui::Button::new(self.win.t("frame-status-recalc")).small())
+                            .on_hover_text(self.win.t("frame-status-recalc-tip"))
+                            .clicked()
+                        {
+                            self.recompute_again();
+                        }
                         ui.add_space(12.0);
                     }
                     if self.is_running() {
@@ -412,6 +441,27 @@ impl Workspace {
                                 .on_hover_text(self.win.t("frame-status-computing-tip"));
                             }
                         }
+                        ui.add_space(12.0);
+                    }
+                    // 手順と知らせを優先し、通常の編集中だけ機能の名前と状態を先に出す。
+                    if self.cur.gesture.is_none()
+                        && self.win.message.is_none()
+                        && let Some((text, mark)) = &editing
+                    {
+                        let color = mark.map_or(l.pal.ink2, |mark| mark.color(&l.pal));
+                        let label = mark.map_or_else(
+                            || text.clone(),
+                            |mark| format!("{} {text}", mark.symbol()),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(label)
+                                    .size(crate::theme::fs(11.5))
+                                    .color(color),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(text);
                         ui.add_space(12.0);
                     }
                     // 入りきらない案内は途中で切らず、そこから後ろを出さない(字が大きい時)

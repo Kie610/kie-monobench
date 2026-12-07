@@ -14,6 +14,7 @@ kmb-look.workspace = true
 kmb-core.workspace = true
 kmb-interchange.workspace = true
 kmb-cad.workspace = true
+kmb-sketch-solver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true

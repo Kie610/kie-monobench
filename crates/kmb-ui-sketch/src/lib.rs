@@ -19,6 +19,7 @@ mod marks;
 mod menu;
 mod more_tools;
 mod offset_tool;
+mod opening_settings;
 mod pattern_ui;
 mod snap;
 mod space3d;
@@ -32,12 +33,18 @@ use kmb_sketch::{SKETCH, Sketch, Solution};
 use kmb_ui::{EditorHost, EditorTool, FeatureEditor, ToolGroup};
 use std::collections::HashMap;
 
+mod constraint_status;
+#[cfg(test)]
+mod constraint_status_ui_tests;
+
 /// 面の輪郭を作り直す目安(ボディ、面、スケッチの平面。原点を替えると座標が変わる)
 type FaceKey = (kmb_core::ShapeHandle, String, kmb_core::Plane);
 
 /// スケッチの編集器の状態(表示の移動と倍率、描いている途中の道具)。
 #[derive(Default)]
 pub struct SketchEditor {
+    /// 開く時の PC 設定。カメラの途中の状態とは分け、文書のタブ間で共有する。
+    opening_settings: opening_settings::Store,
     /// PC 全体で共用する描画の推論設定。文書のタブ間だけで共有し、プロセス全体に置かない。
     inference_settings: inference_settings::Store,
     view: view::ViewState,
@@ -918,8 +925,39 @@ impl SketchEditor {
 }
 
 impl FeatureEditor for SketchEditor {
+    fn feature_presentation(
+        &self,
+        cx: &kmb_core::Context<'_>,
+        entry: &FeatureEntry,
+        editing: bool,
+        _summary: &str,
+        text: &dyn Fn(&str, usize) -> String,
+    ) -> Option<kmb_ui::FeaturePresentationState> {
+        if entry.type_id != SKETCH {
+            return None;
+        }
+        let Some(current) = cx
+            .output(entry.id, "sketch")
+            .and_then(kmb_sketch::solution_of)
+        else {
+            return Some(kmb_ui::FeaturePresentationState::Unavailable);
+        };
+        let solution = if editing && self.editor.feature == Some(entry.id) {
+            self.editor
+                .pattern_ghost
+                .as_ref()
+                .map_or(&current, |(_, _, solution)| solution)
+        } else {
+            &current
+        };
+        Some(kmb_ui::FeaturePresentationState::Ready(
+            constraint_status::presentation(solution, text),
+        ))
+    }
+
     fn fresh(&self) -> Box<dyn FeatureEditor> {
         Box::new(SketchEditor {
+            opening_settings: self.opening_settings.clone(),
             inference_settings: self.inference_settings.clone(),
             ..SketchEditor::new()
         })
@@ -927,10 +965,14 @@ impl FeatureEditor for SketchEditor {
 
     fn set_settings_dir(&mut self, dir: Option<&std::path::Path>) {
         self.inference_settings.set_data_dir(dir);
+        self.opening_settings.set_data_dir(dir);
     }
 
     fn settings(&self, text: &dyn Fn(&str) -> String) -> Vec<kmb_core::Settings> {
-        vec![self.inference_settings.settings(text)]
+        vec![
+            self.inference_settings.settings(text),
+            self.opening_settings.settings(text),
+        ]
     }
 
     fn change_settings(
@@ -939,7 +981,23 @@ impl FeatureEditor for SketchEditor {
         value: &serde_json::Value,
         persist: bool,
     ) -> Option<Result<(), String>> {
-        (id == inference_settings::ID).then(|| self.inference_settings.change(value, persist))
+        match id {
+            inference_settings::ID => Some(self.inference_settings.change(value, persist)),
+            opening_settings::ID => Some(self.opening_settings.change(value, persist)),
+            _ => None,
+        }
+    }
+
+    fn open_view(&mut self, camera: kmb_ui::view3d::Camera) {
+        self.view = if self.opening_settings.front() {
+            view::ViewState::default()
+        } else {
+            view::ViewState {
+                space: Some(camera),
+                ..view::ViewState::default()
+            }
+        };
+        self.editor.look_front = false;
     }
 
     fn handles(&self, type_id: &str) -> bool {
@@ -1808,6 +1866,7 @@ impl FeatureEditor for SketchEditor {
 
     fn reset(&mut self) {
         *self = Self {
+            opening_settings: self.opening_settings.clone(),
             inference_settings: self.inference_settings.clone(),
             ..Self::default()
         };
@@ -1885,3 +1944,6 @@ mod undo_line_tests;
 mod inference_settings_tests;
 #[cfg(test)]
 mod overlap_trim_tests;
+
+#[cfg(test)]
+mod opening_view_tests;

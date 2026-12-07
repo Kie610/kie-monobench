@@ -14,6 +14,7 @@
 pub mod canvas;
 pub mod components;
 pub mod crash;
+pub mod disk;
 pub mod doc_view;
 pub mod edit;
 pub mod filters;
@@ -28,7 +29,9 @@ pub use inspect::{MeasurePick, PictureSpec, body_material};
 pub mod logging;
 pub mod organize;
 pub mod param_batch;
+mod param_guard;
 pub mod param_io;
+pub use param_guard::ConfigurationIssue;
 pub mod params;
 pub mod projects;
 pub mod roots;
@@ -37,7 +40,7 @@ pub mod startup;
 pub mod tidy;
 pub use headless::{
     After, BodyMass, Handled, Headless, OpenedDesign, OpenedDocument, PackOptions, PackSkipped,
-    Packed, Picks, Polled, Ran, Recomputed, Settled, SheetFacts, load_design,
+    Packed, Picks, Polled, Ran, Recomputed, Settled, SheetFacts, Stopper, load_design,
 };
 
 use kmb_core::Document;
@@ -47,7 +50,9 @@ use std::time::{Duration, SystemTime};
 
 /// 文書を管理する共通の操作。
 pub fn module() -> kmb_core::Module {
-    kmb_core::Module::commands("kmb-session").with_extension(param_batch::Commands)
+    kmb_core::Module::commands("kmb-session")
+        .with_extension(param_batch::Commands)
+        .with_extension(kmb_measure::PointCommands)
 }
 
 /// 最近使ったファイルの数の上限。

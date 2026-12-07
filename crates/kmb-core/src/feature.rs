@@ -199,8 +199,9 @@ pub type Factory = fn(&serde_json::Value) -> Result<Box<dyn Feature>, EvalError>
 /// (形を作る機能は、形の番号の付く順を毎回同じにするため、1 つずつ順に計算する)。
 pub const CONCURRENT: &str = "concurrent";
 
-/// 機能の種類 ID(例: `"cad.extrude@1"`)と組み立て関数の対応表。
-#[derive(Default)]
+/// 機能の種類 ID(例: `"cad.extrude@1"`)と組み立て関数の対応表。写しは同じ組み立て関数と共有の値を
+/// 指す(操作の時間のかかる仕事が、別のスレッドで文書を計算するのに持って行く)。
+#[derive(Default, Clone)]
 pub struct Registry {
     factories: BTreeMap<String, Factory>,
     descriptors: BTreeMap<String, Descriptor>,
@@ -384,6 +385,10 @@ pub struct EvalCtx<'a> {
     pub(crate) registry: &'a Registry,
     /// 計算している文書。誤りの文でボディ・部品を名前で指すためだけに読む
     pub(crate) data: &'a crate::DocumentData,
+    /// 再計算をやめる・止める印([`EvalCtx::stopping`])
+    pub(crate) stops: crate::recompute::Stops<'a>,
+    /// 機能が印を見て、立っていた(途中でやめた結果かもしれないので、結果を残さない)
+    pub(crate) saw_stop: std::cell::Cell<bool>,
 }
 
 impl EvalCtx<'_> {
@@ -495,7 +500,29 @@ impl EvalCtx<'_> {
         &self,
         data: &crate::DocumentData,
     ) -> Result<crate::RecomputeReport, EvalError> {
-        crate::recompute::recompute_nested(data, self.registry, self.kernel)
+        let r = crate::recompute::nested_in(
+            data,
+            self.registry,
+            self.kernel,
+            self.stops,
+            &std::sync::atomic::AtomicUsize::new(0),
+        );
+        if r.is_err() {
+            // 中の計算を印でやめた時は、この機能の結果も残さない
+            self.stopping();
+        }
+        r
+    }
+
+    /// 再計算をやめるか止めるよう頼まれたか。長い計算をする機能は、区切りごとにこれを見て、
+    /// 真なら誤りを返して早く終える。真を見た機能の結果は(誤りでも形でも)使わず、残さない
+    /// (再計算は、その機能を止めた状態にする)。
+    pub fn stopping(&self) -> bool {
+        let s = self.stops.any();
+        if s {
+            self.saw_stop.set(true);
+        }
+        s
     }
 
     /// ボディ `body`(そのボディのどれかの機能)の名前: 付けた名前か「ボディN」

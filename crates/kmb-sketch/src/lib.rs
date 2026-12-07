@@ -550,3 +550,5 @@ mod plane_arg_help_tests;
 mod endpoint_trim_tests;
 #[cfg(test)]
 mod removal_connection_tests;
+#[cfg(test)]
+mod constraint_summary_tests;

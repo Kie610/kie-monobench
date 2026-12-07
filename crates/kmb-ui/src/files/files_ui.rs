@@ -705,15 +705,22 @@ impl Workspace {
         self.save_noted("");
     }
 
-    /// 説明 `note` を付けて保存する(版の履歴の説明。空なら「保存」)。
+    /// 説明 `note` を付けて保存する(版の履歴の説明。空なら「保存」)。開いた後にファイルがほかで
+    /// 書き換えられていたら保存せず、読み直すか上書きするかの札を出す(files::elsewhere_ui)。
     pub(crate) fn save_noted(&mut self, note: &str) {
+        self.save_checked(note, false);
+    }
+
+    /// 保存する。`over` が偽なら、ほかで書き換えられたファイルには書かない。
+    pub(crate) fn save_checked(&mut self, note: &str, over: bool) {
         let Some(path) = self.cur.work.path().map(std::path::Path::to_path_buf) else {
             self.save_as();
             return;
         };
         let snap = self.snapshot();
-        match kmb_session::save_with(&path, self.cur.work.doc(), &snap, note) {
-            Ok(()) => {
+        match self.cur.work.save_to(None, Some(&snap), note, over) {
+            Ok(_) => {
+                self.cur.elsewhere = false;
                 self.cur.modified = false;
                 self.cur.saved = self.cur.work.doc().data().clone();
                 if let Some(a) = &mut self.cur.autosave {
@@ -722,6 +729,15 @@ impl Workspace {
                 self.remember(&path);
                 self.cur.versions.list = None;
                 self.win.message = Some(format!("{} に保存しました", path.display()));
+            }
+            // 開いた後にほかで書き換えられていた: 書かずに、読み直すか上書きするかの札を出す
+            Err(_) if !over && self.cur.work.changed_elsewhere() => {
+                self.cur.elsewhere = true;
+                self.win.fail(format!(
+                    "{} はほかで書き換えられています。保存すると、その変更が消えます。\
+                     読み直すか、このまま保存するかを選んでください",
+                    path.display()
+                ));
             }
             Err(e) => self.win.fail(format!("保存できません: {e}")),
         }

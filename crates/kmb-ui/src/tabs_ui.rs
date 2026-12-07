@@ -132,6 +132,7 @@ impl Workspace {
             self.recompute();
         }
         log::info!("タブを替えた: {}", self.document_name());
+        self.check_elsewhere();
     }
 
     /// タブ `from` を `to` の位置へ動かす(タブを引いて並べ替える)。

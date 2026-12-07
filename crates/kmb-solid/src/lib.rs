@@ -15,6 +15,7 @@
 //! | `solid.linear_pattern@1` / `solid.circular_pattern@1` / `solid.mirror@1` | kmb-cad-pattern | 機能の道具(押し出しや穴の形)を動かして同じ演算をくり返す |
 //! | `solid.fillet@1` / `solid.chamfer@1` | kmb-cad-edge | 2 つの平面の境目のまっすぐな辺(出っ張りもへこみも)を丸める、面取りする |
 //! | `solid.import_step@1` | kmb-cad-import-step | STEP の形を読み込む(中身は文書に入れて持つ) |
+//! | `cad.wrap@1` | kmb-cad-wrap | 輪郭を円柱の外側・筒の内側に巻き付けて浮き彫り・彫り込みにする |
 //!
 //! 押し出し、回転、穴は、道具の作り方(kmb-cad の `Recipe`)を `recipe` にも出す。
 //! パターンとミラーはこれを動かして道具を作り直す。
@@ -60,6 +61,7 @@ pub fn register(reg: &mut Registry) {
     kmb_asm::register(reg);
     kmb_cad_edge::register(reg);
     kmb_cad_import_step::register(reg);
+    kmb_cad_wrap::register(reg);
 }
 
 mod adopted_failure_tests;
@@ -68,6 +70,7 @@ mod adopted_reference_tests;
 mod adopted_shape_tests;
 mod adopted_sketch_tests;
 mod asm_tests;
+mod curvature_tests;
 mod curve_extrude_tests;
 mod datum_tests;
 mod edge_tests;
@@ -87,6 +90,7 @@ mod link_tests;
 mod mesh_import_tests;
 mod modify_tests;
 mod move_point_tests;
+mod moved_reference_tests;
 mod multi_pick_tests;
 mod occurrence_tests;
 mod origin_tests;
@@ -100,6 +104,7 @@ mod tests;
 mod text_outline_tests;
 mod text_tests;
 mod thread_tests;
+mod wrap_tests;
 
 #[cfg(test)]
 mod duplicate_profile_tests;

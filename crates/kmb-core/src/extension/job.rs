@@ -9,6 +9,22 @@ pub struct JobReport {
     pub text: String,
     /// CLI・MCP 向けの詳しい結果(なければ `Null`)
     pub info: serde_json::Value,
+    /// 文書を変える仕事(部品の挿入など)の結果: 終わりに文書へ適用する変更か、変更を組めなかった
+    /// 種類つきの誤り(CLI・MCP は [`crate::Outcome::Change`] を返す操作と同じ誤りとして返す)。
+    /// 文書を変えない仕事と、中止した仕事は `None`(何も変えない)
+    pub change: Option<Result<JobChange, crate::Problem>>,
+}
+
+/// 時間のかかる仕事が終わりに返す文書の変更。[`crate::Outcome::Change`] と同じく 1 回の取り消し
+/// 単位で適用する。仕事の間に利用者が文書を変えられるので、組んだ時の文書の
+/// [`crate::DocumentData::next_id`] を持たせ、適用する側は今の文書と違えば適用せずに断る
+/// (足す機能・部品の番号を前もって数えた変更が、別の番号を指さないように)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobChange {
+    pub label: String,
+    pub edits: Vec<crate::Edit>,
+    /// 変更を組んだ時の文書の `next_id`
+    pub next_id: u64,
 }
 
 impl JobReport {
@@ -17,6 +33,7 @@ impl JobReport {
             ok: false,
             text,
             info: serde_json::Value::Null,
+            change: None,
         }
     }
 }
@@ -75,6 +92,11 @@ impl JobControl {
     /// 中止を頼まれたか。
     pub fn cancelled(&self) -> bool {
         self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 中止の印そのもの。仕事の中の計算([`crate::recompute_nested_watched`] など)に、やめる印として渡す。
+    pub fn cancel_flag(&self) -> &std::sync::atomic::AtomicBool {
+        &self.cancel
     }
 
     /// 今の所までで仕上げるよう頼む([`JobProgress::finish`] のある仕事)。

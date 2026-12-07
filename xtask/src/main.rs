@@ -145,7 +145,10 @@ fn classify(files: &[String], packages: &[Package]) -> Changes {
             continue;
         }
         // SMLib の C++ のソースは smlib-sys が作る
-        if f.starts_with("third_party/usd-brep/") || f.starts_with("third_party/smlibpy-patches/") {
+        if f.starts_with("third_party/usd-brep/")
+            || f.starts_with("third_party/smlibpy-patches/")
+            || f.starts_with("third_party/smlib-patches/")
+        {
             c.packages.insert("smlib-sys".into());
             continue;
         }
@@ -1443,6 +1446,7 @@ mod tests {
             "crates/kmb-cam-commands/src/entry.rs",
             "crates\\kmb-ui\\src\\ribbon.rs",
             "third_party/smlibpy-patches/SmBool.cpp",
+            "third_party/smlib-patches/SmOffsetExecutive.cpp",
             "docs/plan.md",
         ]
         .map(String::from)

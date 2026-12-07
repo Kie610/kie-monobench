@@ -127,9 +127,13 @@ impl Session {
         r.map(|()| self.status()).map_err(Into::into)
     }
 
-    /// 文書の要約: パラメータ、タイムライン(状態と理由)、セットアップ。
+    /// 文書の要約: パラメータ、タイムライン(状態と理由)、セットアップ。どの JC に効くか(`target`)と、
+    /// 開いた後に文書のファイルがほかで書き換えられたか(`changed_elsewhere`)も添える。
     pub fn status(&self) -> Json {
-        self.work.status_in(Some(&self.roots))
+        let mut v = self.work.status_in(Some(&self.roots));
+        v["target"] = kmb_session::live::headless_target(self.data_dir.as_deref());
+        v["changed_elsewhere"] = json!(self.work.changed_elsewhere());
+        v
     }
 
     pub fn open(&mut self, path: &str) -> Reply {
@@ -153,7 +157,8 @@ impl Session {
         Ok(self.status())
     }
 
-    /// 保存する。`path` を省くと開いた場所へ。既にあるファイルへの別名保存は `overwrite` が要る。
+    /// 保存する。`path` を省くと開いた場所へ。既にあるファイルへの別名保存と、開いた後にほかで
+    /// 書き換えられたファイルへの保存は `overwrite` が要る。
     pub fn save(&mut self, path: Option<&str>, overwrite: bool) -> Reply {
         let p = match path {
             Some(s) => {
@@ -169,7 +174,8 @@ impl Session {
             }
             None => None,
         };
-        let p = self.work.save(p.as_deref())?;
+        // overwrite は、開いた後にほかで書き換えられたファイルへの上書きも許す
+        let p = self.work.save_to(p.as_deref(), None, "", overwrite)?;
         Ok(json!({"saved": p.display().to_string()}))
     }
 
