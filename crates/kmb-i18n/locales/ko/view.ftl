@@ -2,9 +2,19 @@
 ### Translations for ko (view). Add entries with the same IDs as locales/en/view.ftl; missing IDs fall back to English.
 ### 3D のビュー(重ねる部品・下の帯・表示のメニュー)
 
+# view-part-hues = Color by Component
+# view-part-hues-tip = Distinguish bodies without appearances or materials with a color for each component. Remember this view per document.
 # view-keycast-drag = Drag
 # view-keycast-mouse3d-button = 3D mouse button { $number }
 
 # view-sketch-corner-cannot-fit = The selected corners cannot be processed. The maximum available length is { $maximum }. Nothing was changed.
 # view-sketch-corner-invalid = The selected corners cannot be processed. Select corners where two line segments meet at their endpoints. Nothing was changed.
 # view-sketch-corner-edge-limits = The selected corners cannot be processed. The available lengths along the two adjoining edges are { $first } and { $second }. Nothing was changed.
+# view-measure-job-running = Calculating body properties…
+# view-measure-job-cancel = Cancel calculation
+# view-measure-job-failed = The measurement could not finish. Select the geometry again.
+# view-candidate-edge = Edge ({ $faces })
+# view-candidate-vertex = Vertex ({ $position })
+
+# view-others = Select other… (or hold)
+# view-others-help = Select from overlapping faces, edges and vertices at this point. You can also hold the left mouse button to open the list.

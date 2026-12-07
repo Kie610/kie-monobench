@@ -5,6 +5,7 @@ use crate::*;
 impl Workspace {
     /// 機能を 1 つだけ選ぶ(一緒に選んでいたものは外す)。
     pub fn select(&mut self, id: FeatureId) {
+        self.cur.selected_component = None;
         self.cur.browser_bodies = false;
         self.cur.also.clear();
         self.cur.range_anchor = Some(id);
@@ -25,6 +26,19 @@ impl Workspace {
         self.cur.data_edit = None;
     }
 
+    /// 部品の行を選ぶ。作業先と文書は変えず、自動分解へ渡す対象を覚える。
+    pub(crate) fn select_component_row(&mut self, id: u64) {
+        if self.cur.work.doc().data().component(id).is_none() {
+            return;
+        }
+        self.clear_selection();
+        self.cur.picked = None;
+        self.cur.also_picked.clear();
+        self.cur.picked_edges.clear();
+        self.cur.picked_vertices.clear();
+        self.cur.selected_component = Some(id);
+    }
+
     /// ブラウザのボディの行を押した時に選ぶ(`add` なら一緒に選ぶ物へ足す)。
     pub fn select_body_row(&mut self, id: FeatureId, add: bool) {
         let more = add && (self.cur.browser_bodies || self.cur.selected.is_none());
@@ -39,6 +53,7 @@ impl Workspace {
 
     /// 何も選ばない。
     pub fn clear_selection(&mut self) {
+        self.cur.selected_component = None;
         self.cur.browser_bodies = false;
         self.cur.origin_pick = None;
         self.commit_creation();
@@ -63,9 +78,11 @@ impl Workspace {
         if self.cur.editing != Some(id) && self.hold_for_moved(joint_drag_ui::Held::Edit(id)) {
             return;
         }
+        let camera = self.current_editor_view_camera();
         self.select(id);
         if self.cur.editing != Some(id) {
             self.cur.editing = Some(id);
+            self.open_editor_view(id, camera);
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
             // 履歴の印より後の機能は計算されないので、直しても形に出ない。印をその機能の後ろまで
             // 進める。直し始めの後に入れるので、キャンセルで印も戻る
@@ -79,6 +96,35 @@ impl Workspace {
             {
                 log::info!("履歴の印を、直す機能 {id:?} の後ろまで進める");
                 self.apply(tx);
+            }
+        }
+    }
+
+    /// 最後に描いた専用ビューの視点。まだ 3D のフレームへ戻っていなくても今の見方を得る。
+    pub(crate) fn current_editor_view_camera(&self) -> view3d::Camera {
+        self.cur
+            .view_editor_was
+            .as_deref()
+            .and_then(|kind| {
+                self.cur
+                    .editors
+                    .iter()
+                    .find(|editor| editor.handles(kind) && editor.takes_view())
+            })
+            .and_then(|editor| editor.view_camera())
+            .map_or(self.cur.camera, |(camera, _)| camera)
+    }
+
+    /// 直し始める機能の専用ビューへカメラを渡す。機能の名前は外枠に持たない。
+    pub(crate) fn open_editor_view(&mut self, id: FeatureId, camera: view3d::Camera) {
+        let Some(entry) = self.cur.work.doc().data().feature(id) else {
+            return;
+        };
+        let type_id = entry.type_id.clone();
+        self.cur.camera = camera;
+        for editor in &mut self.cur.editors {
+            if editor.handles(&type_id) && editor.takes_view() {
+                editor.open_view(camera);
             }
         }
     }
@@ -181,6 +227,7 @@ impl Workspace {
 
     /// Ctrl: 選びに足す・外す。
     pub fn toggle_select(&mut self, id: FeatureId) {
+        self.cur.selected_component = None;
         self.cur.browser_bodies = false;
         self.commit_creation();
         self.cur.editing = None;
@@ -201,6 +248,7 @@ impl Workspace {
     /// Shift: 起点(最後に普通に押した物)から `id` までをタイムラインの順で選ぶ。
     /// 続けて Shift で押し直しても起点は動かず、範囲だけが替わる(ファイルの一覧などと同じ)。
     pub fn select_range(&mut self, id: FeatureId) {
+        self.cur.selected_component = None;
         self.cur.browser_bodies = false;
         self.commit_creation();
         self.cur.editing = None;

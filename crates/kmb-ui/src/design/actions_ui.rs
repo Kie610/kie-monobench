@@ -13,26 +13,14 @@ pub(crate) struct Ran {
 
 impl Workspace {
     fn show_output_warnings(&mut self, info: &serde_json::Value) {
-        if let Some(warnings) = info.get("warnings").and_then(|w| w.as_array()) {
-            let warnings = warnings
-                .iter()
-                .filter_map(|w| w.as_str())
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                );
-            if !warnings.is_empty() {
-                let current = self.win.message.take().unwrap_or_default();
-                self.win.message = Some(if current.is_empty() {
-                    warnings
-                } else {
-                    format!(
-                        "{current}
-{warnings}"
-                    )
-                });
-            }
+        let warnings = self.win.words().output_warnings(info).join("\n");
+        if !warnings.is_empty() {
+            let current = self.win.message.take().unwrap_or_default();
+            self.win.message = Some(if current.is_empty() {
+                warnings
+            } else {
+                format!("{current}\n{warnings}")
+            });
         }
     }
 
@@ -344,7 +332,10 @@ impl Workspace {
     /// 今使えるかどうかつきの、モジュールの操作。
     /// 今の言語の名前と説明にして返す(`WinState::localize_action`)。
     pub fn actions(&self) -> Vec<Action> {
-        let mut v = self.win.extensions.actions(&self.context());
+        let mut v = self
+            .measure_frozen_actions()
+            .unwrap_or_else(|| self.win.extensions.actions(&self.context()));
+        v.extend(kmb_session::doc_view::actions());
         v.iter_mut().for_each(|a| self.win.localize_action(a));
         v
     }
@@ -359,10 +350,11 @@ impl Workspace {
 
     /// 機能 `id` を選んだとした時の操作(右クリックのメニュー用)。
     pub(crate) fn actions_for(&self, id: FeatureId) -> Vec<Action> {
-        let mut v = self
-            .win
-            .extensions
-            .actions(&self.context_with(Some(id), None));
+        let mut v = self.measure_frozen_actions().unwrap_or_else(|| {
+            self.win
+                .extensions
+                .actions(&self.context_with(Some(id), None))
+        });
         v.iter_mut().for_each(|a| self.win.localize_action(a));
         v
     }
@@ -491,11 +483,17 @@ impl Workspace {
         } else {
             None
         };
-        // STEP の読み込みなら、読み込んだ後に立てるかを聞く(U12)
-        let import = self
-            .actions()
-            .iter()
-            .any(|a| a.id == id && a.role == Some(kmb_interchange::role::action::IMPORT_STEP));
+        // 読み込みの役割を持つ操作は、上向きの軸を変えるかを読み込んだ後に聞く。
+        let import = self.actions().iter().any(|a| {
+            a.id == id
+                && matches!(
+                    a.role,
+                    Some(
+                        kmb_interchange::role::action::IMPORT_STEP
+                            | kmb_interchange::role::action::IMPORT_IGES
+                    )
+                )
+        });
         let before = self.settings_values();
         let args = args.unwrap_or(serde_json::Value::Null);
         let r = self.run_through(id, self.cur.selected, file.as_deref(), &args);
@@ -550,6 +548,10 @@ impl Workspace {
         file: Option<&std::path::Path>,
         args: &serde_json::Value,
     ) -> Result<Ran, String> {
+        if kmb_session::doc_view::is_action(id) {
+            let view = self.doc_view();
+            self.cur.work.sync_doc_view(view);
+        }
         // 作る前の履歴の長さ(作っている途中をキャンセルした時に戻る所)
         let before = self.cur.work.doc().undo_labels().len();
         let doc = self.tab_uid();
@@ -571,6 +573,10 @@ impl Workspace {
             .work
             .run_with(id, &picks, file, args)
             .map_err(|p| p.to_string())?;
+        if kmb_session::doc_view::is_action(id) {
+            self.refresh_body_colors();
+            self.cur.view_saved = self.doc_view();
+        }
         Ok(Ran { handled, before })
     }
 
@@ -603,6 +609,7 @@ impl Workspace {
             .copied()
             .find(|id| !self.is_companion(*id));
         if let Some(id) = last {
+            let camera = self.current_editor_view_camera();
             self.select(id);
             // 足したものは「作っている途中」: 編集パネルで値を直し、OK で決める。
             // キャンセル・Esc なら作る前へ戻す(押しただけで形が決まらないように)
@@ -611,6 +618,7 @@ impl Workspace {
             self.cur.work.begin_creation(id);
             self.cur.focus_new.set(Some(id));
             self.cur.editing = Some(id);
+            self.open_editor_view(id, camera);
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
             if let Some(p) = file {
                 self.report_imported(id, &p);
@@ -667,7 +675,7 @@ impl Workspace {
                 None
             }
             Outcome::Job(job) => {
-                self.start_task(job);
+                self.start_task(job, file);
                 None
             }
         }
@@ -880,6 +888,25 @@ impl Workspace {
     /// 設定を変え、データフォルダがあれば書く。文書ごとに持つ設定(レンダリングのシーン)は今の
     /// 文書にも書く(取り消せる)。正しくない値なら何も変えずに知らせる。
     pub fn change_settings(&mut self, id: &str, value: &serde_json::Value) -> bool {
+        let handled = self
+            .cur
+            .editors
+            .iter_mut()
+            .find_map(|e| e.change_settings(id, value, !self.win.safe_mode));
+        if let Some(result) = handled {
+            return match result {
+                Ok(()) => {
+                    self.win.message = self.win.safe_mode.then(|| {
+                        "安全モードなので、設定は今回だけ使い、ファイルには書きません".into()
+                    });
+                    true
+                }
+                Err(error) => {
+                    self.win.fail(error);
+                    false
+                }
+            };
+        }
         // AI が画面の欄に打った値なら、ファイルの欄(ポストのプラグインなど)を AI に許したフォルダに限る
         let r = match self.ai_roots_now() {
             Some(roots) => self.cur.work.set_settings_in(id, value, &roots),
@@ -909,7 +936,7 @@ impl Workspace {
     /// 戻した設定の id を返す(画面の台本の試験が、台本ごとに初めの値から始めるのにも使う)。
     pub fn reset_module_settings(&mut self) -> Vec<String> {
         let mut reset = Vec::new();
-        for g in self.cur.work.settings() {
+        for g in self.all_settings() {
             if g.value != g.default && self.change_settings(&g.id, &g.default) {
                 reset.push(g.id);
             }
@@ -941,11 +968,13 @@ impl Workspace {
     }
 
     /// 時間のかかる仕事を、画面では別のスレッドで行う。終わると結果を知らせに出す。
-    fn start_task(&mut self, job: kmb_core::Job) {
+    /// `file` は操作で選んだファイル(文書を変える仕事の終わりに、読み込んだ物として知らせる)。
+    fn start_task(&mut self, job: kmb_core::Job, file: Option<PathBuf>) {
         if self.cur.task.is_some() {
             self.win.message = Some("前の計算の途中です".into());
             return;
         }
+        self.cur.task_file = file;
         let ctl = std::sync::Arc::new(kmb_core::JobControl::new());
         self.cur.task_doc = self
             .cur
@@ -954,6 +983,7 @@ impl Workspace {
             .map(std::path::Path::to_path_buf)
             .map(|p| (p, self.is_modified()));
         if !self.win.background {
+            self.cur.task_ctl = Some(ctl.clone());
             self.task_done(job(&ctl));
             return;
         }
@@ -1029,6 +1059,8 @@ impl Workspace {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.win.fail("計算が途中で止まりました");
                 self.cur.task = None;
+                // 仕事が途中で落ちたので、待っていた挿入も行わない
+                self.next_insert(true);
             }
         }
     }
@@ -1043,9 +1075,16 @@ impl Workspace {
         }
     }
 
+    /// 仕事を終えた: 結果を受け取り、待っている挿入があれば次を始める。
+    fn task_done(&mut self, r: kmb_core::JobReport) {
+        let stopped = self.cur.task_ctl.as_ref().is_some_and(|c| c.cancelled());
+        self.take_report(r);
+        self.next_insert(stopped);
+    }
+
     /// 仕事の結果を知らせる。知らせの履歴の「計算中…」は結果に置き換え、
     /// 詳しい結果(`info` の `report` の行)があれば、読むための窓に出す(下の帯の 1 行では切れるので)。
-    fn task_done(&mut self, r: kmb_core::JobReport) {
+    fn take_report(&mut self, r: kmb_core::JobReport) {
         // 「中止しています…」などの途中の知らせも、結果に置き換える
         while self.win.history.last().is_some_and(|m| {
             ["計算中…", "中止しています…", "仕上げています…"].contains(&m.as_str())
@@ -1090,6 +1129,27 @@ impl Workspace {
             }
         }
         self.cur.task_doc = None;
+        // 文書を変える仕事(部品の挿入など)は、終わった時にその変更を 1 回の取り消し単位で適用する
+        // (中止した仕事は変更を持たないので、文書も取り消しの履歴も変わらない)
+        if let Some(change) = r.change {
+            let before = self.cur.work.doc().undo_labels().len();
+            match change.and_then(|c| self.cur.work.apply_job_change(c)) {
+                Ok(added) => {
+                    self.after_change(Ok(()));
+                    let file = self.cur.task_file.take();
+                    let known = file.is_some();
+                    self.took_change(added, before, file);
+                    // 読み込んだファイルは、外形の大きさつきの知らせを出したので、仕事の文で上書きしない
+                    if known {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    self.win.fail(e.to_string());
+                    return;
+                }
+            }
+        }
         self.win.message = Some(text);
     }
 
@@ -1101,7 +1161,7 @@ impl Workspace {
     /// 機能の注意: 評価の警告と、モジュールの検査(セットアップならストックの大きさや機械の検査)。
     pub fn notes(&self, id: FeatureId) -> Vec<String> {
         let mut out = match self.cur.work.report().feature(id) {
-            Some(kmb_core::FeatureStatus::Ok { outputs, .. }) => kmb_core::warnings_of(outputs),
+            Some(kmb_core::FeatureStatus::Ok { outputs, .. }) => self.win.words().warnings(outputs),
             _ => Vec::new(),
         };
         out.extend(self.win.extensions.notes(&self.context(), id));
@@ -1110,7 +1170,60 @@ impl Workspace {
 
     /// 機能の設定欄に出す要約(加工なら経路の長さと時間)。
     pub fn summary(&self, id: FeatureId) -> Option<String> {
-        self.win.extensions.summary(&self.context(), id)
+        let summary = self.win.extensions.summary(&self.context(), id)?;
+        match self.presentation_from_summary(id, &summary) {
+            None => Some(summary),
+            Some(crate::FeaturePresentationState::Ready(presentation)) => Some(presentation.text),
+            Some(crate::FeaturePresentationState::Unavailable) => None,
+        }
+    }
+
+    /// 要約を持つ機能の、編集器が宣言した行の説明と印。
+    pub(crate) fn feature_presentation(&self, id: FeatureId) -> Option<crate::FeaturePresentation> {
+        let summary = self.win.extensions.summary(&self.context(), id)?;
+        match self.presentation_from_summary(id, &summary)? {
+            crate::FeaturePresentationState::Ready(presentation) => Some(presentation),
+            crate::FeaturePresentationState::Unavailable => None,
+        }
+    }
+
+    /// 開いて直している機能の名前と、編集器が出した今の状態。閉じた選びには出さない。
+    pub(crate) fn editing_presentation(&self) -> Option<(String, Option<crate::FeatureMark>)> {
+        let id = self.cur.editing?;
+        let entry = self.cur.work.doc().data().feature(id)?;
+        Some(match self.feature_presentation(id) {
+            Some(state) => (format!("{} · {}", entry.name, state.text), Some(state.mark)),
+            None => (entry.name.clone(), None),
+        })
+    }
+
+    fn presentation_from_summary(
+        &self,
+        id: FeatureId,
+        summary: &str,
+    ) -> Option<crate::FeaturePresentationState> {
+        let entry = self.cur.work.doc().data().feature(id)?;
+        let unavailable = self.cur.work.is_recomputing()
+            || !matches!(
+                self.cur.work.report().feature(id),
+                Some(kmb_core::FeatureStatus::Ok { .. })
+            );
+        let cx = self.context();
+        let text = |key: &str, dof: usize| self.win.t_with(key, &[("dof", (dof as f64).into())]);
+        self.cur
+            .editors
+            .iter()
+            .filter(|editor| editor.handles(&entry.type_id))
+            .find_map(|editor| {
+                editor.feature_presentation(&cx, entry, self.is_editing(id), summary, &text)
+            })
+            .map(|state| {
+                if unavailable {
+                    crate::FeaturePresentationState::Unavailable
+                } else {
+                    state
+                }
+            })
     }
 
     /// 実行ボタンで解く機能(解析の研究)の様子。
@@ -1187,18 +1300,35 @@ pub(crate) fn setting_field(
                 .iter()
                 .find(|c| c.value == cur)
                 .map_or(cur.clone(), |c| c.label.clone());
-            egui::ComboBox::from_id_salt(key)
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    for c in choices
-                        .iter()
-                        .filter(|c| !f.hidden.contains(&c.value) || c.value == cur)
-                    {
-                        if ui.selectable_label(c.value == cur, &c.label).clicked() {
-                            f.set(v, Some(serde_json::Value::String(c.value.clone())));
+            let icon = choices
+                .iter()
+                .find(|c| c.value == cur)
+                .map_or("", |c| c.icon.as_str());
+            // 絵のある選択肢は、選んでいる物の絵を一覧の前に並べる(表の欄の 1 つに収める)
+            let combo = |ui: &mut egui::Ui| {
+                egui::ComboBox::from_id_salt(key)
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for c in choices
+                            .iter()
+                            .filter(|c| !f.hidden.contains(&c.value) || c.value == cur)
+                        {
+                            if crate::design::feature_ui::choice_row(ui, c.value == cur, c)
+                                .clicked()
+                            {
+                                f.set(v, Some(serde_json::Value::String(c.value.clone())));
+                            }
                         }
-                    }
+                    });
+            };
+            if icon.is_empty() {
+                combo(ui);
+            } else {
+                ui.horizontal(|ui| {
+                    crate::design::feature_ui::choice_icon(ui, icon);
+                    combo(ui);
                 });
+            }
         }
         _ => {
             ui.weak("(設定の窓では変えられない欄)");

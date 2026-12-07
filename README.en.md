@@ -124,6 +124,7 @@ The product name "kieMonoBench" and the application icon are not covered by the 
 
 - `third_party/usd-brep/`: SMLib and SM_API from NVIDIA usd-brep 1.0.0 (Apache-2.0, Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES; full text in `third_party/usd-brep/LICENSE`).
 - `third_party/smlibpy-patches/`: two SMLib fixes from smlibpy (Copyright (c) 2026 AWV Informatik AG, MIT; full text in `third_party/smlibpy-patches/LICENSE`). The STEP writer in `crates/kmb-kernel-smlib/shim/jc_step.cpp` is also based on smlibpy's writer.
+- `third_party/smlib-patches/`: a patched copy of one SMLib file (a read of freed memory in shelling), under the same Apache-2.0 licence (`third_party/usd-brep/LICENSE`).
 - `third_party/truck-shapeops/`: a patched copy of truck-shapeops 0.4.0 (Apache-2.0, Copyright (c) RICOS Co. Ltd.; full text in `third_party/truck-shapeops/LICENSE`), used for booleans in the alternative truck kernel.
 - `futural.jhf` and `rowmans.jhf` in `crates/kmb-text/fonts/`: Hershey font data. The Hershey Fonts were originally created by Dr. A. V. Hershey while working at the U. S. National Bureau of Standards. The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc. Full licence text in `crates/kmb-text/fonts/HERSHEY-LICENSE.txt`.
 - Origins and update procedures: [third_party/README.md](third_party/README.md) (in Japanese).

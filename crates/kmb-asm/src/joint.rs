@@ -19,10 +19,11 @@ use crate::part::Part;
 use kmb_cad::{Exprs, angle, body_of, expr_refs, kernel_err, length, output, parse, rename};
 use kmb_core::kernel::{self as k, Matrix4, P3};
 use kmb_core::{
-    Descriptor, EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Registry, Value,
-    add_warnings, category, moved_slot,
+    Descriptor, EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Payload,
+    Registry, Value, add_warnings, category, moved_output_slot, moved_slot,
 };
 use kmb_interchange::animation::{self as anim, DRIVE_SLOT, Drive};
+use kmb_interchange::{DatumAxis, DatumPoint};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -97,6 +98,9 @@ pub enum DriveBy {
     Value,
     /// ほかのジョイントに連動する([`Joint::link_joint`])
     Link,
+    /// 輪になる機構の中で動かす側にせず、輪を閉じるジョイントが値を決める([`crate::ring`])。欄の値は
+    /// 解き始めの値になる。輪の外(閉じるジョイントを消した時など)では欄の値で動かす
+    Ring,
 }
 
 impl DriveBy {
@@ -105,8 +109,11 @@ impl DriveBy {
     }
 }
 
-pub const DRIVE_BYS: &[(&str, &str)] =
-    &[("value", "値で動かす"), ("link", "ほかのジョイントに連動")];
+pub const DRIVE_BYS: &[(&str, &str)] = &[
+    ("value", "値で動かす"),
+    ("link", "ほかのジョイントに連動"),
+    ("ring", "輪で決まる"),
+];
 
 /// 作り方。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +218,9 @@ pub struct Joint {
     pub base: Option<Part>,
     /// 一緒に動かすボディ(このジョイントの手前で受け継いだ機能)
     pub bodies: Vec<FeatureId>,
+    /// 一緒に動かす作業物とスケッチ(部品のボディから作った物。[`crate::part::attached_to`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<crate::part::Attached>,
     /// 作った時の軸の通る点(世界座標。土台を動かす前)
     pub origin: P3,
     /// 作った時の軸の向き(原点の Z)
@@ -310,9 +320,19 @@ pub struct Joint {
     /// このジョイントがこれだけ動く(例: `10 mm`)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub link_follow: String,
-    /// 連動する向きを逆にする
+    /// 連動する向きを逆にする(2 つ目の連動元の項も)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_flip: bool,
+    /// 2 つ目の連動元のジョイント(遊星歯車・差動のように 2 つの動きから決まる時)。値は
+    /// 1 つ目の項と、2 つ目の連動元の値 × `link_follow2` ÷ `link_lead2` の和
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_joint2: Option<FeatureId>,
+    /// 2 つ目の連動元がこれだけ動く時に(空なら 360 deg か 10 mm)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link_lead2: String,
+    /// このジョイントがこれだけ動く(2 つ目の連動元の分。空なら 360 deg か 10 mm)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link_follow2: String,
 }
 
 impl Exprs for Joint {
@@ -350,6 +370,8 @@ impl Exprs for Joint {
             &mut self.twist_rest,
             &mut self.link_lead,
             &mut self.link_follow,
+            &mut self.link_lead2,
+            &mut self.link_follow2,
         ] {
             if !e.trim().is_empty() {
                 v.push(e);
@@ -362,12 +384,14 @@ impl Exprs for Joint {
 /// 行列の積 `a × b`(`b` を先に掛ける)。アニメーションの動きと同じ式を使う。
 pub(crate) use kmb_interchange::animation::mul;
 
-/// 動かす機能(ジョイント・拘束・位置)の出力: `bodies` を `m` で動かした形と、動き(`transform`)。
-/// 動かない時(`m` が単位行列)は形を出さない。面の名前はそのまま(後の機能と加工が、動かす前と同じ
-/// 名前で指せる)。
+/// 動かす機能(ジョイント・拘束・位置)の出力: `bodies` を `m` で動かした形と、一緒に動かす作業物と
+/// スケッチ `attached` の出力を動かした値と、動き(`transform`)。動かない時(`m` が単位行列)は形も値も
+/// 出さない。面の名前はそのまま(後の機能と加工が、動かす前と同じ名前で指せる)。作業物とスケッチは、
+/// 後の機能が読む値と画面に出す値が動いた先になる(部品の中身として一緒に動く。読む側の機能は変えない)。
 pub(crate) fn moved_outputs(
     ctx: &mut EvalCtx<'_>,
     bodies: &[FeatureId],
+    attached: &[crate::part::Attached],
     m: &Matrix4,
     out: &mut Outputs,
 ) -> Result<(), EvalError> {
@@ -376,6 +400,13 @@ pub(crate) fn moved_outputs(
             let src = body_of(ctx, *b)?;
             let h = ctx.kernel().transform(src, m, "").map_err(kernel_err)?;
             out.insert(moved_slot(*b), Value::Shape(h));
+        }
+        for a in attached {
+            for slot in &a.slots {
+                if let Some(v) = moved_value(ctx.output(a.feature, slot)?, m) {
+                    out.insert(moved_output_slot(a.feature, slot), v);
+                }
+            }
         }
     }
     out.insert(
@@ -386,6 +417,44 @@ pub(crate) fn moved_outputs(
         },
     );
     Ok(())
+}
+
+/// 一緒に動かす作業物とスケッチの出力を読む入力。
+pub(crate) fn attached_inputs(
+    attached: &[crate::part::Attached],
+) -> impl Iterator<Item = InputRef> + '_ {
+    attached
+        .iter()
+        .flat_map(|a| a.slots.iter().map(|s| output(a.feature, s)))
+}
+
+/// 部品と一緒に動かせる値を `m` で動かした値(動かせない値なら `None`)。動かせるのは、作業軸・作業点と、
+/// 平面の上の値(`plane` の欄に平面を持つ値。作業平面と、スケッチの出す輪郭・線・点・要素)。平面の上の
+/// 値は平面の座標で中身を持つので、平面だけを動かす。
+pub(crate) fn moved_value(v: &Value, m: &Matrix4) -> Option<Value> {
+    if let Value::Custom { type_key, data } = v
+        && let Some(plane) = data.get("plane")
+        && let Ok(mut p) = serde_json::from_value::<kmb_core::Plane>(plane.clone())
+    {
+        p.origin = k::transform_point(m, p.origin);
+        p.x_axis = apply_dir(m, p.x_axis);
+        p.y_axis = apply_dir(m, p.y_axis);
+        let mut data = data.clone();
+        data["plane"] = json!(p);
+        return Some(Value::Custom {
+            type_key: type_key.clone(),
+            data,
+        });
+    }
+    if let Some(mut d) = DatumAxis::from_value(v) {
+        d.at = k::transform_point(m, d.at);
+        d.dir = apply_dir(m, d.dir);
+        return Some(d.to_value());
+    }
+    DatumPoint::from_value(v).map(|mut d| {
+        d.at = k::transform_point(m, d.at);
+        d.to_value()
+    })
 }
 
 /// 回して動かすだけの行列の逆。
@@ -418,6 +487,70 @@ pub fn transform_of(v: &Value) -> Option<Matrix4> {
             serde_json::from_value(data.clone()).ok()
         }
         _ => None,
+    }
+}
+
+/// 前の機能(ジョイント・剛性グループ・輪を閉じるジョイント)の出力 `transform` `v` のうち、`follows`
+/// を土台の動きとして掛ける部品に効く動き。輪を閉じるジョイントは部品ごとに動きが違うので、`follows`
+/// に入っている輪のジョイントの組で選ぶ([`crate::ring::RingMoves::pick`])。
+pub fn pose_part(v: &Value, follows: &[FeatureId]) -> Option<Matrix4> {
+    transform_of(v).or_else(|| crate::ring::RingMoves::from_value(v)?.pick(follows))
+}
+
+/// 前の機能 `follows`(タイムラインの順)の動きを順に掛けた物(土台の今の置き場所)。`read` は機能の
+/// 出力 `transform` を読む。読めない機能があればその番号を返す。
+pub fn follows_pose<'v>(
+    follows: &[FeatureId],
+    read: impl Fn(FeatureId) -> Option<&'v Value>,
+) -> Result<Matrix4, FeatureId> {
+    let mut pose = k::IDENTITY;
+    for j in follows {
+        let m = read(*j).and_then(|v| pose_part(v, follows)).ok_or(*j)?;
+        pose = mul(&m, &pose);
+    }
+    Ok(pose)
+}
+
+/// ジョイントの動きを作った位置(値が全部 0)の座標で並べた出力の名前と型。輪を閉じるジョイントが読む。
+pub const AXES_SLOT: &str = "axes";
+pub const AXES_TYPE: &str = "asm.joint_axes@1";
+
+/// ジョイント 1 つの動き([`AXES_SLOT`])。動く部品の置き場所は、土台の置き場所に
+/// `axes` の動き(根の側から順に、それぞれの値だけ)と `place` を掛けた物。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JointAxes {
+    /// 動き(作った位置の座標。根の側から: 軸・X・Y の向きの移動、軸のまわりの角度、傾き、ひねり)
+    pub axes: Vec<crate::closing::Axis>,
+    /// `axes` ごとの今の値(範囲に収めた物。連動するなら連動元から決めた物)
+    pub values: Vec<f64>,
+    /// 合わせる動き(作った位置の座標。合わせなければ単位行列)
+    pub place: Matrix4,
+    /// 今の様子(出力 `drive`)で値を出す動きの番号。固定は無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<usize>,
+    /// 今の様子(出力 `drive` と同じ物。輪を閉じるジョイントが解いた値で置き換える元)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<Drive>,
+    /// 値の決め方が「輪で決まる」([`DriveBy::Ring`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_ring: bool,
+}
+
+impl JointAxes {
+    pub fn to_value(&self) -> Value {
+        Value::Custom {
+            type_key: AXES_TYPE.into(),
+            data: json!(self),
+        }
+    }
+
+    pub fn from_value(v: &Value) -> Option<JointAxes> {
+        match v {
+            Value::Custom { type_key, data } if type_key == AXES_TYPE => {
+                serde_json::from_value(data.clone()).ok()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -522,7 +655,7 @@ impl Joint {
         let (l, h) = (one(d.min, "下限")?, one(d.max, "上限")?);
         let tag = d.tag;
         let mut v = match self.lead(ctx)? {
-            Some(l) if key == self.main_key() => self.leader_value(ctx, l)? * l.ratio,
+            Some(l) if key == self.main_key() => self.leader_value(ctx, l)?,
             _ => (d.read)(ctx, d.value, d.what)?,
         };
         if let Some(l) = l
@@ -568,7 +701,13 @@ impl Joint {
         self.link_joint.filter(|_| self.drive_by == DriveBy::Link)
     }
 
-    /// 連動元と比(この値 = 連動元の値 × 比、どちらも内部の単位)。連動しなければ `None`。
+    /// 2 つ目の連動元(連動する時だけ)。
+    pub fn linked2(&self) -> Option<FeatureId> {
+        self.link_joint2.filter(|_| self.linked().is_some())
+    }
+
+    /// 連動元と比(この値 = 連動元の値 × 比 + 2 つ目の連動元の値 × 比、どれも内部の単位)。
+    /// 連動しなければ `None`。
     fn lead(&self, ctx: &EvalCtx<'_>) -> Result<Option<anim::Lead>, EvalError> {
         let Some(joint) = self.linked() else {
             return Ok(None);
@@ -593,27 +732,55 @@ impl Joint {
                 angle(ctx, e, what)
             }
         };
-        let lead_default = if leader.slide { "10 mm" } else { "360 deg" };
         let follow_default = if self.kind.turns() {
             "360 deg"
         } else {
             "10 mm"
         };
-        let a = read(
-            leader.slide,
-            &or(&self.link_lead, lead_default),
-            "連動元の動き",
-        )?;
-        let b = read(
-            !self.kind.turns(),
-            &or(&self.link_follow, follow_default),
-            "連動する動き",
-        )?;
-        if a.abs() < 1e-12 {
-            return Err(EvalError::InvalidData("連動元の動きが 0 です".into()));
-        }
-        let ratio = if self.link_flip { -b / a } else { b / a };
-        Ok(Some(anim::Lead { joint, ratio }))
+        let sign = if self.link_flip { -1.0 } else { 1.0 };
+        let ratio = |leader: &Drive, lead: &str, follow: &str, what: &str| {
+            let lead_default = if leader.slide { "10 mm" } else { "360 deg" };
+            let a = read(
+                leader.slide,
+                &or(lead, lead_default),
+                &format!("{what}の動き"),
+            )?;
+            let b = read(
+                !self.kind.turns(),
+                &or(follow, follow_default),
+                "連動する動き",
+            )?;
+            if a.abs() < 1e-12 {
+                return Err(EvalError::InvalidData(format!("{what}の動きが 0 です")));
+            }
+            Ok(sign * b / a)
+        };
+        let first = ratio(&leader, &self.link_lead, &self.link_follow, "連動元")?;
+        let second = match self.linked2() {
+            None => None,
+            Some(j2) if j2 == joint => {
+                return Err(EvalError::InvalidData(
+                    "2 つ目の連動元が 1 つ目と同じジョイントです".into(),
+                ));
+            }
+            Some(j2) => {
+                let leader2 = self.leader(ctx, j2)?;
+                Some(anim::LeadTerm {
+                    joint: j2,
+                    ratio: ratio(
+                        &leader2,
+                        &self.link_lead2,
+                        &self.link_follow2,
+                        "2 つ目の連動元",
+                    )?,
+                })
+            }
+        };
+        Ok(Some(anim::Lead {
+            joint,
+            ratio: first,
+            second,
+        }))
     }
 
     /// 連動元のジョイントの今の様子。
@@ -629,19 +796,84 @@ impl Joint {
         }
     }
 
+    /// 連動元の今の値から決まるこの値(内部の単位)。
     fn leader_value(&self, ctx: &EvalCtx<'_>, l: anim::Lead) -> Result<f64, EvalError> {
-        Ok(self.leader(ctx, l.joint)?.value)
+        let mut v = self.leader(ctx, l.joint)?.value * l.ratio;
+        if let Some(t) = l.second {
+            v += self.leader(ctx, t.joint)?.value * t.ratio;
+        }
+        Ok(v)
     }
 
     /// 土台の今の置き場所(前のジョイントの動きを順に掛けた物)。
     fn base_pose(&self, ctx: &EvalCtx<'_>) -> Result<Matrix4, EvalError> {
-        let mut pose = k::IDENTITY;
         for j in &self.follows {
-            let m = transform_of(ctx.output(*j, "transform")?)
-                .ok_or_else(|| EvalError::InvalidData(format!("{j} はジョイントではありません")))?;
-            pose = mul(&m, &pose);
+            ctx.output(*j, "transform")?;
         }
-        Ok(pose)
+        follows_pose(&self.follows, |j| ctx.output(j, "transform").ok())
+            .map_err(|j| EvalError::InvalidData(format!("{j} はジョイントではありません")))
+    }
+
+    /// 作った位置の座標での動き全部と今の値、合わせる動き([`JointAxes`])。
+    /// [`Joint::motion_and_drive`] の行列は、これを土台の置き場所で運んだ物と同じ順に掛けている。
+    pub fn axes(&self, ctx: &EvalCtx<'_>, drive: Option<Drive>) -> Result<JointAxes, EvalError> {
+        use crate::closing::Axis;
+        let place = self.placement(ctx)?;
+        let mut out = JointAxes {
+            axes: Vec::new(),
+            values: Vec::new(),
+            place,
+            main: None,
+            drive,
+            by_ring: self.drive_by == DriveBy::Ring,
+        };
+        let kind = self.kind;
+        if kind == JointKind::Rigid {
+            return Ok(out);
+        }
+        // X を決めていない時は、motion_and_drive と同じく土台で運んだ軸に垂直な向きを採り、作った位置の
+        // 座標へ戻す(軸に垂直な向きの選び方は、軸を回しても一緒には回らない)
+        let x = match self.x_dir {
+            Some(x) => x,
+            None => {
+                let pose = self.base_pose(ctx)?;
+                apply_dir(
+                    &rigid_inverse(&pose),
+                    perpendicular(apply_dir(&pose, self.axis)),
+                )
+            }
+        };
+        let (mut z, x, _) = basis(self.axis, Some(x));
+        if self.flip {
+            z = k::scale(z, -1.0);
+        }
+        let (y, o) = (k::cross(z, x), self.origin);
+        // 警告は motion_and_drive が出すので、ここでは捨てる
+        let mut quiet = Vec::new();
+        let mut push = |out: &mut JointAxes, a: Axis, key: &str| -> Result<(), EvalError> {
+            out.axes.push(a);
+            out.values.push(self.value_of(ctx, key, &mut quiet)?.0);
+            Ok(())
+        };
+        if kind.slides() {
+            out.main = Some(0);
+            push(&mut out, Axis::slide(z), "distance")?;
+        }
+        if kind.slides_x() {
+            push(&mut out, Axis::slide(x), "slide_x")?;
+        }
+        if kind.slides_y() {
+            push(&mut out, Axis::slide(y), "slide_y")?;
+        }
+        if kind.turns() {
+            out.main = Some(out.axes.len());
+            push(&mut out, Axis::turn(o, z), "angle")?;
+        }
+        if kind.tilts() {
+            push(&mut out, Axis::turn(o, x), "tilt")?;
+            push(&mut out, Axis::turn(o, z), "twist")?;
+        }
+        Ok(out)
     }
 
     /// 作った時の部品 2 の原点(土台を動かす前)。
@@ -812,11 +1044,14 @@ impl Joint {
 impl Feature for Joint {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v: Vec<InputRef> = self.bodies.iter().map(|b| output(*b, "body")).collect();
+        v.extend(attached_inputs(&self.attached));
         if self.kind != JointKind::Rigid || self.how == How::Snap {
             v.extend(self.follows.iter().map(|j| output(*j, "transform")));
         }
-        if let Some(j) = self.linked().filter(|_| self.kind != JointKind::Rigid) {
-            v.push(output(j, DRIVE_SLOT));
+        if self.kind != JointKind::Rigid {
+            for j in self.linked().into_iter().chain(self.linked2()) {
+                v.push(output(j, DRIVE_SLOT));
+            }
         }
         for i in expr_refs(self)? {
             if !v.contains(&i) {
@@ -832,10 +1067,11 @@ impl Feature for Joint {
         }
         let (m, warnings, drive) = self.motion_and_drive(ctx)?;
         let mut out = Outputs::new();
-        if let Some(d) = drive {
+        if let Some(d) = &drive {
             out.insert(DRIVE_SLOT.into(), d.to_value());
         }
-        moved_outputs(ctx, &self.bodies, &m, &mut out)?;
+        out.insert(AXES_SLOT.into(), self.axes(ctx, drive)?.to_value());
+        moved_outputs(ctx, &self.bodies, &self.attached, &m, &mut out)?;
         add_warnings(&mut out, warnings);
         Ok(out)
     }
@@ -970,12 +1206,15 @@ pub fn descriptor() -> Descriptor {
     .field(
         Field::choice("drive_by", "値の決め方", DRIVE_BYS)
             .unless("kind", "rigid")
-            .help("ほかのジョイントに連動すると、回る種類は角度、スライダは距離が、連動元の値から決まる"),
+            .help("ほかのジョイントに連動すると、回る種類は角度、スライダは距離が、連動元の値から決まる。輪で決まるにすると、輪になる機構の中で動かす側にせず、輪を閉じる値に決まる"),
     )
     .field(link(Field::opt_output("link_joint", "連動元のジョイント", DRIVE_SLOT)).help("タイムラインで前にある、回転かスライダのジョイント"))
     .field(link(Field::opt_expr("link_lead", "連動元の動き").formula()).help("連動元がこれだけ動く時に(回転なら角度、スライダなら距離。空なら 360 deg か 10 mm)"))
     .field(link(Field::opt_expr("link_follow", "この動き").formula()).help("このジョイントがこれだけ動く(空なら 360 deg か 10 mm)"))
     .field(link(Field::bool("link_flip", "連動する向きを反転")).help("連動元と逆の向きに動かす"))
+    .field(link(Field::opt_output("link_joint2", "2 つ目の連動元", DRIVE_SLOT)).help("遊星歯車・差動のように 2 つの動きから決まる時の、タイムラインで前にあるもう 1 つのジョイント。値は 2 つの連動元から決まる分の和"))
+    .field(link(Field::opt_expr("link_lead2", "2 つ目の連動元の動き").formula()).help("2 つ目の連動元がこれだけ動く時に(空なら 360 deg か 10 mm)"))
+    .field(link(Field::opt_expr("link_follow2", "2 つ目の分の動き").formula()).help("2 つ目の連動元の分で、このジョイントがこれだけ動く(逆向きは負の値。空なら 360 deg か 10 mm)"))
     .no_raw_editor()
 }
 
@@ -999,6 +1238,7 @@ pub fn new_joint(moving: Part, base: Option<Part>, bodies: Vec<FeatureId>, o: &O
         moving,
         base,
         bodies,
+        attached: Vec::new(),
         origin: o.point,
         axis: k::normalize(o.axis),
         x_dir: None,
@@ -1040,6 +1280,9 @@ pub fn new_joint(moving: Part, base: Option<Part>, bodies: Vec<FeatureId>, o: &O
         link_lead: String::new(),
         link_follow: String::new(),
         link_flip: false,
+        link_joint2: None,
+        link_lead2: String::new(),
+        link_follow2: String::new(),
     }
 }
 
@@ -1089,7 +1332,8 @@ pub fn touching_alignment(from: &Frame, to: &Frame) -> Option<(f64, bool)> {
 
 /// 面 `at` を 3D のビューで引いた時に動かすジョイント(ジョイントの自由度の中で部品を
 /// 引いて動かす操作)。そのボディを動かす、固定でないジョイントのうち、動かすボディがいちばん
-/// 少ない物(部品のすぐ外のジョイント。腕の先の手を引けば手首が回る)。回転は角度、スライダは
+/// 少ない物(部品のすぐ外のジョイント。腕の先の手を引けば手首が回る)。値が輪で決まるジョイントは
+/// 引かない(輪の部品は、動かす側のジョイントで動かす。引くと輪全体が閉じたまま付いて動く)。回転は角度、スライダは
 /// 距離を動かす(軸は今の位置)。動きが 2 つ以上の種類(円柱・ピンスロット・平面・ボール)は、動き
 /// 全部でカーソルに付いてくる([`kmb_core::DragMotion::Follow`]。平面は回さない)。
 pub fn drag(cx: &kmb_core::Context<'_>, at: &kmb_core::FacePick) -> Option<kmb_core::Drag> {
@@ -1112,6 +1356,7 @@ pub fn drag(cx: &kmb_core::Context<'_>, at: &kmb_core::FacePick) -> Option<kmb_c
             // 動きに乗せた部品を引いても、そのジョイントが動く
             j.kind != JointKind::Rigid
                 && j.linked().is_none()
+                && !crate::ring::by_ring(cx, *id)
                 && anim::moved_bodies(cx.data, cx.report, *id, d)
                     .iter()
                     .any(|b| kmb_core::body_root(cx.data, cx.registry, *b) == root)

@@ -74,6 +74,10 @@ enum Command {
         /// 結果を JSON で出力する
         #[arg(long)]
         json: bool,
+        /// 再計算がこの秒数で終わらなければ止める。止めた機能から後ろは計算していない状態で出し、
+        /// 終了の番号は 2(文書は変えない)
+        #[arg(long, value_name = "秒")]
+        stop_after: Option<f64>,
     },
     /// STEP ファイルを読み、タイムラインの最後に足す(形だけのボディになる)
     Import {
@@ -123,6 +127,17 @@ enum Command {
         /// ボディごとに別のファイルにする(out の名前の後ろに -<ボディの名前> を付ける)
         #[arg(long)]
         each: bool,
+    },
+    /// 設計・G-code・段取り表をzipにまとめて渡す
+    Pack {
+        file: PathBuf,
+        out: PathBuf,
+        #[arg(long, default_value_t = kmb_session::PackOptions::default().gcode, action = clap::ArgAction::Set)]
+        gcode: bool,
+        #[arg(long, default_value_t = kmb_session::PackOptions::default().sheet, action = clap::ArgAction::Set)]
+        sheet: bool,
+        #[arg(long)]
+        models: bool,
     },
     /// 文書を作らずに形式を変換する(STEP → STL・3MF・OBJ など、DXF → SVG など)
     Convert {
@@ -486,10 +501,8 @@ fn json_arg(s: &str) -> Result<serde_json::Value, String> {
 }
 
 fn show_output_warnings(info: &serde_json::Value) {
-    if let Some(warnings) = info.get("warnings").and_then(|w| w.as_array()) {
-        for warning in warnings.iter().filter_map(|w| w.as_str()) {
-            eprintln!("警告: {warning}");
-        }
+    for warning in kmb_core::warnings_from_info_with(info, |_| None) {
+        eprintln!("警告: {warning}");
     }
 }
 
@@ -764,8 +777,25 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             w.run(&id, None, None, &json!({ "position": position }))?;
             w.save(None)?;
         }
-        Command::Recompute { file, json } => {
-            let w = open(&file)?;
+        Command::Recompute {
+            file,
+            json,
+            stop_after,
+        } => {
+            let w = match stop_after {
+                None => open(&file)?,
+                Some(s) => {
+                    let limit = std::time::Duration::try_from_secs_f64(s).map_err(|_| {
+                        Problem::new(
+                            ProblemKind::Input,
+                            format!("--stop-after は 0 以上の秒数です: {s}"),
+                        )
+                    })?;
+                    let modules = kmb_bundle::modules();
+                    kmb_session::apply_user_settings(&modules);
+                    Headless::open_within(modules, &file, limit)?
+                }
+            };
             if json {
                 println!(
                     "{}",
@@ -774,7 +804,10 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             } else {
                 print!("{}", w.report_text());
             }
-            if w.report().error_count() > 0 {
+            if w.report().stopped() {
+                eprintln!("再計算を {}秒で止めました", stop_after.unwrap_or(0.0));
+            }
+            if w.report().error_count() > 0 || w.report().stopped() {
                 return Ok(ExitCode::from(ProblemKind::Compute.exit_code()));
             }
         }
@@ -873,6 +906,31 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 }
             }
         }
+        Command::Pack {
+            file,
+            out,
+            gcode,
+            sheet,
+            models,
+        } => {
+            let mut work = open(&file)?;
+            let packed = work.pack(
+                kmb_session::PackOptions {
+                    gcode,
+                    sheet,
+                    models,
+                },
+                None,
+            )?;
+            write(&out, &packed.contents)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &json!({"written":out,"included":packed.included,"skipped":packed.skipped})
+                )
+                .unwrap()
+            );
+        }
         Command::Export {
             file,
             out,
@@ -959,6 +1017,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             else {
                 return Err("G-code を作れませんでした".into());
             };
+            show_output_warnings(&info);
             match out {
                 Some(o) => {
                     write(&o, &contents)?;

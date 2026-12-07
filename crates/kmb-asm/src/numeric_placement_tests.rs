@@ -33,6 +33,7 @@ impl Feature for BoxShape {
                 outer: k::ProfileLoop {
                     edges: (0..4)
                         .map(|i| k::ProfileEdge {
+                            curve: None,
                             name: format!("e{i}"),
                             segment: k::Segment::Line {
                                 a: points[i],
@@ -149,8 +150,16 @@ impl Bench {
                 ..self.cx()
             },
         )?;
-        let Outcome::Change { label, edits } = outcome else {
-            panic!("文書を変える操作")
+        let (label, edits) = match outcome {
+            Outcome::Change { label, edits } => (label, edits),
+            // リンクで挿入は時間のかかる仕事で、終わりに変更を返す
+            Outcome::Job(job) => {
+                let c = job(&kmb_core::JobControl::new())
+                    .change
+                    .expect("文書を変える仕事")?;
+                (c.label, c.edits)
+            }
+            _ => panic!("文書を変える操作"),
         };
         let ids = self.doc.apply_edits(&label, edits).unwrap();
         self.recompute();
@@ -173,8 +182,16 @@ impl Bench {
                 ..self.cx()
             },
         )?;
-        let Outcome::Change { label, edits } = outcome else {
-            panic!("文書を変える操作")
+        let (label, edits) = match outcome {
+            Outcome::Change { label, edits } => (label, edits),
+            // リンクで挿入は時間のかかる仕事で、終わりに変更を返す
+            Outcome::Job(job) => {
+                let c = job(&kmb_core::JobControl::new())
+                    .change
+                    .expect("文書を変える仕事")?;
+                (c.label, c.edits)
+            }
+            _ => panic!("文書を変える操作"),
         };
         let ids = self.doc.apply_edits(&label, edits).unwrap();
         self.recompute();

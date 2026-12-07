@@ -7,27 +7,32 @@
 //!   置いた位置のまま結ぶ作り方(`asm.joint`)がある。値を変えると動く。
 //! - ジョイントの無い部品を引いて動かした位置(`asm.position@1`。[`position`])。
 //! - 干渉の確認(`asm.interference`。表と、重なった所を 3D に色で。引数 `coincident` で面で接する組も)と部品表(`asm.bom`・`asm.bom_csv`。[`inspect`])。
+//! - 質量特性(`asm.mass_props`。組立全体・部品の配置ごと・剛性グループごとの質量・重心・慣性。[`mass`])。
 //! - 別ファイルの部品をリンクで組み込む(`asm.link@1`。[`link`])。
 //! - アニメーションの段を足す操作(`anim.explode`・`anim.drive`。[`anim`])。作業空間「アニメーション」に出す。
 //! - 規格部品(ねじ・ナット・座金・玉軸受)を穴に挿す(`asm.fastener@1`。[`fastener`])。
 //! - 選んだ面の組から位置を解く拘束(`asm.constraint@1`。[`constraint`])、部品を 1 つの塊にする
 //!   剛性グループ(`asm.rigid_group@1`。[`rigid`])、2 つのジョイントを比でつなぐモーション リンク
-//!   ([`motion_link`])。
+//!   ([`motion_link`])、遊星歯車・差動の 3 つの回転を歯数の 1 次式で結ぶ([`planetary`])。
 //! - モーション スタディ([`motion`])と接触セット([`contact`])。中身は文書の区画に持つ(形は変えない)。
 
 pub mod anim;
+pub mod closing;
 pub mod constraint;
 pub mod contact;
 pub mod fastener;
 pub mod inspect;
 pub mod joint;
 pub mod link;
+pub mod mass;
 pub mod motion;
 pub mod motion_link;
 pub mod occurrence;
 pub mod part;
+pub mod planetary;
 pub mod position;
 pub mod rigid;
+pub mod ring;
 pub mod snap;
 
 pub use fastener::{FASTENER, FASTENER_BODY, Fastener, FastenerBody};
@@ -37,6 +42,7 @@ pub use inspect::{
 };
 pub use joint::{Frame, How, JOINT, Joint, JointKind, Origin, Snap, TRANSFORM_TYPE};
 pub use link::{LINK, LINK_BODY, Link, LinkBody, LinkCommands};
+pub use mass::{Mass, MassRow, combine, mass_rows, mass_table};
 pub use occurrence::{
     DETACH_OCCURRENCE, OCCURRENCE, Occurrence, PLACE_OCCURRENCE, SYNC_OCCURRENCE,
 };
@@ -65,6 +71,8 @@ pub const JOINTS: &str = "asm.joints";
 pub const BOM: &str = "asm.bom";
 /// 部品表を CSV に書き出す操作。
 pub const BOM_CSV: &str = "asm.bom_csv";
+/// 組立全体・部品の配置ごと・剛性グループごとの質量・重心・慣性を窓に出す操作。
+pub const MASS_PROPS: &str = "asm.mass_props";
 /// 規格部品を穴に挿す操作(穴の口の面 → 穴の口の円)。
 pub const NEW_FASTENER: &str = "asm.fastener";
 
@@ -79,6 +87,7 @@ pub fn register(reg: &mut Registry) {
     fastener::register(reg);
     position::register(reg);
     rigid::register(reg);
+    ring::register(reg);
     constraint::register(reg);
 }
 
@@ -453,135 +462,210 @@ pub fn joint_table(cx: &Context<'_>) -> kmb_core::Table {
     };
     let xyz = |v: k::P3| format!("{:.3}, {:.3}, {:.3}", v[0], v[1], v[2]);
     // 止めたジョイントも出す(AI が組立の決まりを読む時に抜けないように)
+    // 輪で決まるジョイント(輪を閉じるジョイントの輪の中で、値を決めていない物)
+    let by_ring = |id: FeatureId| ring::by_ring(cx, id);
+    let joint_row = |id: FeatureId, suppressed: bool, j: Joint| {
+        let name = cx
+            .data
+            .feature(id)
+            .map_or_else(String::new, |f| f.name.clone());
+        let kind = joint::KINDS
+            .iter()
+            .find(|(k, _)| serde_json::to_value(j.kind).ok() == Some(json!(k)))
+            .map_or("?", |(_, l)| l);
+        let bodies: Vec<String> = moved_roots(cx, &j).into_iter().map(body).collect();
+        let k = j.kind;
+        // 動きごとに (使う, 名前, 値, 下限, 上限, 戻る位置)。値はどれも打った式のまま出す
+        let moves = [
+            (
+                k.turns(),
+                "角度",
+                &j.angle,
+                &j.angle_min,
+                &j.angle_max,
+                &j.angle_rest,
+            ),
+            (
+                k.slides(),
+                "距離",
+                &j.distance,
+                &j.distance_min,
+                &j.distance_max,
+                &j.distance_rest,
+            ),
+            (
+                k.slides_x(),
+                "X",
+                &j.slide_x,
+                &j.slide_x_min,
+                &j.slide_x_max,
+                &j.slide_x_rest,
+            ),
+            (
+                k.slides_y(),
+                "Y",
+                &j.slide_y,
+                &j.slide_y_min,
+                &j.slide_y_max,
+                &j.slide_y_rest,
+            ),
+            (
+                k.tilts(),
+                "傾き",
+                &j.tilt,
+                &j.tilt_min,
+                &j.tilt_max,
+                &j.tilt_rest,
+            ),
+            (
+                k.tilts(),
+                "ひねり",
+                &j.twist,
+                &j.twist_min,
+                &j.twist_max,
+                &j.twist_rest,
+            ),
+        ];
+        let moves: Vec<_> = moves.into_iter().filter(|m| m.0).collect();
+        let mut value: Vec<String> = moves.iter().map(|m| format!("{} {}", m.1, m.2)).collect();
+        if by_ring(id) && !suppressed {
+            // 打った式は解き始めの値。今の値は輪を閉じた値
+            let now =
+                kmb_interchange::animation::drive_of(cx.report, id).map_or_else(String::new, |d| {
+                    if d.slide {
+                        format!("。今 {:.3} mm", d.value)
+                    } else {
+                        format!("。今 {:.3} deg", d.value.to_degrees())
+                    }
+                });
+            value = vec![format!("輪で決まる(式 {}{now})", value.join("・"))];
+        }
+        let limits: Vec<String> = moves
+            .iter()
+            .filter(|m| !m.3.is_empty() || !m.4.is_empty())
+            .map(|m| {
+                let end = |v: &String| {
+                    if v.is_empty() {
+                        "制限なし".to_string()
+                    } else {
+                        v.clone()
+                    }
+                };
+                format!("{} {}〜{}", m.1, end(m.3), end(m.4))
+            })
+            .collect();
+        let rest: Vec<String> = moves
+            .iter()
+            .filter(|m| !m.5.is_empty())
+            .map(|m| format!("{} {}", m.1, m.5))
+            .collect();
+        let link = match (j.drive_by, j.link_joint) {
+            (joint::DriveBy::Link, Some(from)) => {
+                let from_name = |f: FeatureId| cx.data.feature(f).map_or("", |f| f.name.as_str());
+                let second = j.link_joint2.map_or(String::new(), |f2| {
+                    format!(
+                        "、「{}」#{} が {} 動く時に {} を足す",
+                        from_name(f2),
+                        f2.0,
+                        j.link_lead2,
+                        j.link_follow2
+                    )
+                });
+                format!(
+                    "「{}」#{} が {} 動く時に {}{second}{}",
+                    from_name(from),
+                    from.0,
+                    j.link_lead,
+                    j.link_follow,
+                    if j.link_flip { "(逆向き)" } else { "" }
+                )
+            }
+            _ => String::new(),
+        };
+        vec![
+            id.0.to_string(),
+            name,
+            kind.to_string(),
+            label(&j.moving),
+            j.base
+                .as_ref()
+                .map_or_else(|| "地面(動かない)".into(), label),
+            bodies.join("、"),
+            xyz(j.origin),
+            xyz(if j.flip {
+                [-j.axis[0], -j.axis[1], -j.axis[2]]
+            } else {
+                j.axis
+            }),
+            value.join("・"),
+            limits.join("・"),
+            rest.join("・"),
+            link,
+            if suppressed { "止めている" } else { "" }.into(),
+        ]
+    };
+    let closing_row = |id: FeatureId, suppressed: bool, c: ring::ClosingJoint| {
+        let name = cx
+            .data
+            .feature(id)
+            .map_or_else(String::new, |f| f.name.clone());
+        let kind = joint::KINDS
+            .iter()
+            .find(|(k, _)| serde_json::to_value(c.kind).ok() == Some(json!(k)))
+            .map_or("?", |(_, l)| l);
+        let bodies: Vec<String> = c
+            .riders
+            .iter()
+            .map(|r| body(body_root(cx.data, cx.registry, r.body)))
+            .collect();
+        let from_name = |f: FeatureId| {
+            format!(
+                "「{}」#{}",
+                cx.data.feature(f).map_or("", |f| f.name.as_str()),
+                f.0
+            )
+        };
+        let drivers: Vec<String> = c.drivers.iter().map(|d| from_name(*d)).collect();
+        let ring: Vec<String> = c
+            .side_b
+            .iter()
+            .chain(&c.side_c)
+            .map(|d| from_name(*d))
+            .collect();
+        vec![
+            id.0.to_string(),
+            name,
+            format!("輪を閉じる({kind})"),
+            label(&c.moving),
+            c.base
+                .as_ref()
+                .map_or_else(|| "地面(動かない)".into(), label),
+            bodies.join("、"),
+            xyz(c.frame.origin),
+            xyz(c.frame.z),
+            format!("輪のジョイント {}", ring.join("・")),
+            String::new(),
+            String::new(),
+            format!("値を決める側 {}", drivers.join("・")),
+            if suppressed { "止めている" } else { "" }.into(),
+        ]
+    };
     let rows = cx
         .data
         .features
         .iter()
-        .filter(|f| f.type_id == JOINT)
-        .filter_map(|f| {
-            Some((
+        .filter_map(|f| match f.type_id.as_str() {
+            JOINT => Some(joint_row(
                 f.id,
                 f.suppressed,
                 serde_json::from_value::<Joint>(f.data.clone()).ok()?,
-            ))
-        })
-        .map(|(id, suppressed, j)| {
-            let name = cx
-                .data
-                .feature(id)
-                .map_or_else(String::new, |f| f.name.clone());
-            let kind = joint::KINDS
-                .iter()
-                .find(|(k, _)| serde_json::to_value(j.kind).ok() == Some(json!(k)))
-                .map_or("?", |(_, l)| l);
-            let bodies: Vec<String> = moved_roots(cx, &j).into_iter().map(body).collect();
-            let k = j.kind;
-            // 動きごとに (使う, 名前, 値, 下限, 上限, 戻る位置)。値はどれも打った式のまま出す
-            let moves = [
-                (
-                    k.turns(),
-                    "角度",
-                    &j.angle,
-                    &j.angle_min,
-                    &j.angle_max,
-                    &j.angle_rest,
-                ),
-                (
-                    k.slides(),
-                    "距離",
-                    &j.distance,
-                    &j.distance_min,
-                    &j.distance_max,
-                    &j.distance_rest,
-                ),
-                (
-                    k.slides_x(),
-                    "X",
-                    &j.slide_x,
-                    &j.slide_x_min,
-                    &j.slide_x_max,
-                    &j.slide_x_rest,
-                ),
-                (
-                    k.slides_y(),
-                    "Y",
-                    &j.slide_y,
-                    &j.slide_y_min,
-                    &j.slide_y_max,
-                    &j.slide_y_rest,
-                ),
-                (
-                    k.tilts(),
-                    "傾き",
-                    &j.tilt,
-                    &j.tilt_min,
-                    &j.tilt_max,
-                    &j.tilt_rest,
-                ),
-                (
-                    k.tilts(),
-                    "ひねり",
-                    &j.twist,
-                    &j.twist_min,
-                    &j.twist_max,
-                    &j.twist_rest,
-                ),
-            ];
-            let moves: Vec<_> = moves.into_iter().filter(|m| m.0).collect();
-            let value: Vec<String> = moves.iter().map(|m| format!("{} {}", m.1, m.2)).collect();
-            let limits: Vec<String> = moves
-                .iter()
-                .filter(|m| !m.3.is_empty() || !m.4.is_empty())
-                .map(|m| {
-                    let end = |v: &String| {
-                        if v.is_empty() {
-                            "制限なし".to_string()
-                        } else {
-                            v.clone()
-                        }
-                    };
-                    format!("{} {}〜{}", m.1, end(m.3), end(m.4))
-                })
-                .collect();
-            let rest: Vec<String> = moves
-                .iter()
-                .filter(|m| !m.5.is_empty())
-                .map(|m| format!("{} {}", m.1, m.5))
-                .collect();
-            let link = match (j.drive_by, j.link_joint) {
-                (joint::DriveBy::Link, Some(from)) => {
-                    let from_name = cx.data.feature(from).map_or("", |f| f.name.as_str());
-                    format!(
-                        "「{from_name}」#{} が {} 動く時に {}{}",
-                        from.0,
-                        j.link_lead,
-                        j.link_follow,
-                        if j.link_flip { "(逆向き)" } else { "" }
-                    )
-                }
-                _ => String::new(),
-            };
-            vec![
-                id.0.to_string(),
-                name,
-                kind.to_string(),
-                label(&j.moving),
-                j.base
-                    .as_ref()
-                    .map_or_else(|| "地面(動かない)".into(), label),
-                bodies.join("、"),
-                xyz(j.origin),
-                xyz(if j.flip {
-                    [-j.axis[0], -j.axis[1], -j.axis[2]]
-                } else {
-                    j.axis
-                }),
-                value.join("・"),
-                limits.join("・"),
-                rest.join("・"),
-                link,
-                if suppressed { "止めている" } else { "" }.into(),
-            ]
+            )),
+            ring::CLOSING_JOINT => Some(closing_row(
+                f.id,
+                f.suppressed,
+                serde_json::from_value::<ring::ClosingJoint>(f.data.clone()).ok()?,
+            )),
+            _ => None,
         })
         .collect();
     Table {
@@ -627,11 +711,14 @@ struct Links {
 }
 
 impl Links {
-    /// 前のジョイントの動きを順に掛けた物(`ids` の中の、タイムラインの順)。
-    fn pose(cx: &Context<'_>, ids: impl Iterator<Item = FeatureId>) -> k::Matrix4 {
+    /// 前のジョイントの動きを順に掛けた物(`ids` の中の、タイムラインの順)。読めない物は飛ばす。
+    fn pose(cx: &Context<'_>, ids: &[FeatureId]) -> k::Matrix4 {
         let mut pose = k::IDENTITY;
         for id in ids {
-            if let Some(m) = cx.output(id, "transform").and_then(joint::transform_of) {
+            if let Some(m) = cx
+                .output(*id, "transform")
+                .and_then(|v| joint::pose_part(v, ids))
+            {
                 pose = joint::mul(&m, &pose);
             }
         }
@@ -706,6 +793,43 @@ fn links(cx: &Context<'_>, moving: &Part, base: Option<&Part>) -> Result<Links, 
             });
         }
     }
+    // 土台を動かす輪を閉じるジョイントも、新しく一緒に動く物を、土台と同じ輪のジョイントの組で動かす
+    for (id, c) in ring::closing_data(cx) {
+        if !follows.contains(&id) {
+            continue;
+        }
+        let at = data.index_of(id).unwrap_or(usize::MAX);
+        let riding: Vec<FeatureId> = c
+            .riders
+            .iter()
+            .map(|r| body_root(data, cx.registry, r.body))
+            .collect();
+        let with: Vec<FeatureId> = c
+            .side_b
+            .iter()
+            .chain(&c.side_c)
+            .filter(|j| follows.contains(j))
+            .copied()
+            .collect();
+        let mut c2 = c.clone();
+        for r in &set {
+            if riding.contains(r) || data.index_of(*r).is_none_or(|i| i > at) {
+                continue;
+            }
+            let body = heir_before(data, cx.registry, cx.report, *r, Some(id));
+            c2.riders.push(ring::Rider {
+                body,
+                with: with.clone(),
+                attached: part::attached_to(data, cx.registry, cx.report, &[body]),
+            });
+        }
+        if c2 != c {
+            edits.push(Edit::SetData {
+                id,
+                data: serde_json::to_value(&c2).map_err(|e| e.to_string())?,
+            });
+        }
+    }
     let bodies = set
         .iter()
         .map(|r| heir_before(data, cx.registry, cx.report, *r, None))
@@ -717,13 +841,24 @@ fn links(cx: &Context<'_>, moving: &Part, base: Option<&Part>) -> Result<Links, 
     })
 }
 
+/// 新しいジョイントの名前(ジョイントと輪を閉じるジョイントを通して数える)。
+fn joint_name(cx: &Context<'_>) -> String {
+    format!(
+        "ジョイント{}",
+        cx.count_of(JOINT) + cx.count_of(ring::CLOSING_JOINT) + 1
+    )
+}
+
 /// ジョイント `j` を足す変更(前のジョイントの直し `edits` も一緒に)。
 fn insert_joint(
     cx: &Context<'_>,
     j: &Joint,
     mut edits: Vec<Edit>,
 ) -> Result<Outcome, kmb_core::Problem> {
-    let name = format!("ジョイント{}", cx.count_of(JOINT) + 1);
+    let name = joint_name(cx);
+    let mut j = j.clone();
+    j.attached = part::attached_to(cx.data, cx.registry, cx.report, &j.bodies);
+    let j = &j;
     log::info!(
         "{name} を作る({:?}・{:?}、動かすボディ {} 個、前のジョイント {} 個を直す)",
         j.how,
@@ -768,10 +903,14 @@ fn new_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         }
         _ => None,
     };
+    // 動かす部品がもう別のジョイントで動いている(輪になる)時は、輪を閉じるジョイントにする
+    if let Some(c) = ring::find(cx, &moving, base.as_ref(), (origin.point, origin.axis))? {
+        return ring::insert(cx, &c);
+    }
     let l = links(cx, &moving, base.as_ref())?;
     // クリックした軸は、動かす部品の今の位置にある: その部品を動かしている前のジョイントの動きを
     // 戻して、作った位置の軸にする(動いていなければそのまま。土台の動きは `follows` で掛け直す)
-    let pose = Links::pose(cx, rigid::movers(cx, &[moving_root]).into_iter());
+    let pose = Links::pose(cx, &rigid::movers(cx, &[moving_root]));
     let back = joint::rigid_inverse(&pose);
     let origin = Origin {
         point: k::transform_point(&back, origin.point),
@@ -849,7 +988,7 @@ fn new_snap_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     }
     let l = links(cx, &moving, Some(&base))?;
     // 部品 2 の原点は今の位置にある: 土台を動かしている前のジョイントの動きを戻す
-    let back = joint::rigid_inverse(&Links::pose(cx, l.follows.iter().copied()));
+    let back = joint::rigid_inverse(&Links::pose(cx, &l.follows));
     let to_frame = Frame {
         origin: k::transform_point(&back, to.frame.origin),
         z: joint::apply_dir(&back, to.frame.z),
@@ -1037,6 +1176,27 @@ impl Extension for AsmCommands {
                         && kmb_interchange::animation::drive_of(cx.report, f.id).is_some()).count() < 2)
                     .then_some("回転かスライダのジョイントが 2 つ以上いります"),
                 ),
+            Action::new(planetary::PLANETARY_LINK, "遊星の組をつなぐ", "cad")
+                .args([
+                    Arg::feature("sun", "太陽歯車の回転のジョイントの機能の番号(差動は 1 つ目の横の歯車)").required(),
+                    Arg::feature("carrier", "腕(キャリア)の回転のジョイントの機能の番号(差動は箱)").required(),
+                    Arg::feature("ring", "外輪の回転のジョイントの機能の番号(差動は 2 つ目の横の歯車)").required(),
+                    Arg::feature("planet", "遊星の自転(腕に対して回る)の回転のジョイントの機能の番号(省くとつながない)"),
+                    Arg::integer("sun_teeth", "太陽の歯数").required(),
+                    Arg::integer("ring_teeth", "外輪の歯数(省くと太陽と同じ = 差動)"),
+                    Arg::integer("planet_teeth", "遊星の歯数(遊星をつなぐ時)"),
+                ])
+                // 「組立 ▾」の一覧だけに出す(前には出さない)。歯数を画面で打つ欄はまだ無いので、
+                // 歯数はコマンド欄・CLI・MCP で渡す(歯車の諸元から読むのは歯車の土台の後)
+                .menu("組立")
+                .icon("joint")
+                .aliases("ゆうせい 遊星 はぐるま 歯車 ぎや ギヤ ぷらねたり planetary たいよう 太陽 きゃりあ キャリア うで 腕 がいりん 外輪 さどう 差動 differential でふ デフ れんどう 連動")
+                .hint("遊星歯車の太陽・腕・外輪(と遊星の自転)の回転を、歯数から決まる式でつなぐ。タイムラインでいちばん後ろのジョイントが前の 2 つに連動する。差動は外輪の歯数を太陽と同じにする")
+                .disabled_if(
+                    (cx.data.features.iter().filter(|f| f.type_id == JOINT
+                        && kmb_interchange::animation::drive_of(cx.report, f.id).is_some_and(|d| !d.slide)).count() < 3)
+                    .then_some("回転のジョイントが 3 つ以上いります"),
+                ),
             Action::new(contact::NEW_CONTACT_SET, "新しい接触セット", "cad")
                 .args([
                     Arg::list("bodies", "ぶつかり合うボディの機能の番号の並び(省くと選んでいるボディ。2 つ以上)"),
@@ -1087,6 +1247,12 @@ impl Extension for AsmCommands {
                 .aliases("ぶひんひょう 部品表 bom かっとりすと カットリスト cutlist")
                 .hint("部品ごとの数・材料・寸法(長さ×幅×厚さ)・体積・質量の表。出す列は表の「列」で選ぶ。同じ寸法と材料の物はまとめて数える")
                 .disabled_if(none),
+            Action::new(MASS_PROPS, "質量特性", "cad")
+                .menu("組立")
+                .icon("table")
+                .aliases("しつりょう 質量 おもさ 重さ じゅうしん 重心 かんせい 慣性 もーめんと モーメント しゅじく 主軸 mass inertia centroid")
+                .hint("組立全体・部品ごと・剛性グループごとの質量・重心・慣性モーメント(主慣性)の表。慣性は各行の重心のまわり")
+                .disabled_if(none),
             Action::new(BOM_CSV, "部品表の書き出し…", "cad")
                 .menu("組立")
                 .icon("export")
@@ -1115,6 +1281,7 @@ impl Extension for AsmCommands {
                 .disabled_if(none),
             Action::new(anim::AUTO_EXPLODE_ONE, "自動分解: 1 レベル", "anim")
                 .args([
+                    Arg::integer("component", "対象の部品の番号(省くと設計の全体)"),
                     Arg::flag("sequential", "順次(部品ごとに 1 秒)。偽ならワンステップ").default(false),
                     Arg::flag("trail", "トレイルラインを出す").default(true),
                     Arg::number("scale", "分解の目盛(0 より大きい倍率)", kmb_core::FieldUnit::Unitless).default(1.0),
@@ -1123,12 +1290,13 @@ impl Extension for AsmCommands {
                 .menu("変換")
                 .icon("explode")
                 .aliases("じどうぶんかい 自動分解 ぶんかい 分解 分解図 auto explode one level 1れべる いちれべる")
-                .hint("部品を組立の中心から自動で離す(直下の部品だけ。部品の中は動かさない)。ワンステップ(全部同時)か順次(部品ごとに 1 秒)、トレイルライン、分解の目盛を選んで OK")
+                .hint("選んだ部品の直下を、前の段の後の位置から自動で離す(未選択なら設計の全体)。ワンステップか順次、トレイルライン、分解の目盛を選んで OK")
                 .at(&[Place::Toolbar])
                 .role(kmb_interchange::role::action::AUTO_EXPLODE)
                 .disabled_if(few),
             Action::new(anim::AUTO_EXPLODE_ALL, "自動分解: すべてのレベル", "anim")
                 .args([
+                    Arg::integer("component", "対象の部品の番号(省くと設計の全体)"),
                     Arg::flag("sequential", "順次(部品ごとに 1 秒)。偽ならワンステップ").default(false),
                     Arg::flag("trail", "トレイルラインを出す").default(true),
                     Arg::number("scale", "分解の目盛(0 より大きい倍率)", kmb_core::FieldUnit::Unitless).default(1.0),
@@ -1137,7 +1305,7 @@ impl Extension for AsmCommands {
                 .menu("変換")
                 .icon("explode")
                 .aliases("じどうぶんかい 自動分解 ぶんかい 分解 分解図 auto explode all levels すべて")
-                .hint("部品を組立の中心から自動で離し、部品の中の部品もその部品の中心から離す。ワンステップか順次、トレイルライン、分解の目盛を選んで OK")
+                .hint("選んだ部品の中を、前の段の後の位置から自動で離し、中の部品も順に分ける(未選択なら設計の全体)。ワンステップか順次、トレイルライン、分解の目盛を選んで OK")
                 .role(kmb_interchange::role::action::AUTO_EXPLODE)
                 .disabled_if(few),
             Action::new(anim::VISIBILITY, "表示/非表示", "anim")
@@ -1206,6 +1374,7 @@ impl Extension for AsmCommands {
             anim::EXPLODE => Some(anim::explode_handles(cx)),
             anim::DRIVE => Some(anim::drive_handles(cx)),
             motion_link::MOTION_LINK => Some(motion_link::handles(cx)),
+            planetary::PLANETARY_LINK => Some(planetary::handles(cx)),
             anim::VISIBILITY | anim::APPEARANCE => Some(anim::part_handles(cx)),
             _ => None,
         }
@@ -1237,6 +1406,7 @@ impl Extension for AsmCommands {
             contact::CONTACTS => contact::toggle(cx),
             contact::REACH => contact::reach(cx),
             motion_link::MOTION_LINK => motion_link::run(cx),
+            planetary::PLANETARY_LINK => planetary::run(cx),
             rigid::NEW_RIGID_GROUP => rigid::new_group(cx, &picked_roots(cx)),
             constraint::NEW_CONSTRAINT => constraint::new_constraint(cx),
             anim::VIEW => anim::view(cx),
@@ -1256,6 +1426,10 @@ impl Extension for AsmCommands {
             BOM => Ok(Outcome::Table {
                 title: "部品表".into(),
                 table: bom_table(&bom_rows(cx)),
+            }),
+            MASS_PROPS => Ok(Outcome::Table {
+                title: "質量特性".into(),
+                table: mass_table(&mass_rows(cx)),
             }),
             BOM_CSV => {
                 let rows = bom_rows(cx);
@@ -1283,6 +1457,11 @@ impl Extension for AsmCommands {
                 fastener::name_of(cx, gid, &f),
                 f.places.len()
             ));
+        }
+        if e.type_id == JOINT
+            && let Some(text) = ring::summary(cx, id)
+        {
+            return Some(text);
         }
         if e.type_id == constraint::CONSTRAINT {
             let c: constraint::Constraint = serde_json::from_value(e.data.clone()).ok()?;
@@ -1380,6 +1559,12 @@ pub fn module() -> kmb_core::Module {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod auto_explode_tests;
+
+#[cfg(test)]
+mod snap_tests;
 
 #[cfg(test)]
 mod numeric_placement_tests;

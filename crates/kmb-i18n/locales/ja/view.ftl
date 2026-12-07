@@ -112,9 +112,23 @@ view-mark-leftover = 紫の点: 削り残し { $count } か所(大きいほど�
 
 view-candidates = 重なっているもの(手前から)
 
+view-part-hues = 部品ごとに色を変える
+view-part-hues-tip = 外観や材料の無いボディを、部品ごとの色で見分ける。文書ごとに見え方を覚える
 view-keycast-drag = ドラッグ
 view-keycast-mouse3d-button = 3D マウス ボタン { $number }
 
 view-sketch-corner-cannot-fit = 選んだ角を処理できません。使える最大の長さは { $maximum } です(変更はしていません)
 view-sketch-corner-invalid = 選んだ角を処理できません。端でつながった2本の線分の角を選んでください(変更はしていません)
 view-sketch-corner-edge-limits = 選んだ角を処理できません。両側の辺で使える最大の長さは { $first } と { $second } です(変更はしていません)
+view-measure-job-running = 体積などを計算中…
+view-measure-job-cancel = 計算を中止
+view-measure-job-failed = 測定の仕事を続けられません。選び直してください
+view-candidate-edge = 辺({ $faces })
+view-candidate-vertex = 頂点({ $position })
+
+view-others = ほかを選ぶ…(長押しでも)
+view-others-help = 右クリックした所に重なっている面・辺・頂点の一覧から選びます。左ボタンの長押しでも開けます。
+
+# Names for the existing visible sketch input markers.
+view-sketch-input-point = スケッチの入力点
+view-sketch-guide-intersection = スケッチの補助線交点
