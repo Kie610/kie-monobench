@@ -2074,6 +2074,10 @@ impl Kernel for SmlibKernel {
     }
 
     fn import_step(&self, step: &str) -> Result<ShapeHandle, KernelError> {
+        // 参照が輪になった STEP は、自前の読み手も網の読み手もたどり続けて落ちるので、先に断る
+        if let Some(why) = kmb_format::step::reference_loop(step) {
+            return Err(KernelError::Failed(why));
+        }
         let why = match self.import_step_solid(step) {
             Ok(h) => return Ok(h),
             Err(e) => e,

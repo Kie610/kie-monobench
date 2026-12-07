@@ -788,6 +788,47 @@ pub fn broken_step_is_an_error_not_a_panic<K: Kernel>(k: &K, _: &KernelQuirks<K>
     assert!(k.import_step("").is_err());
 }
 
+/// 壊れた STEP: 辺の曲線が自分自身を指す・2 つの曲線が互いを指す。読み手が参照をたどり続けて
+/// アプリごと落ちず、どの実体が輪になっているかを誤りで返す。
+pub fn a_step_whose_curves_refer_to_themselves_is_an_error_not_a_crash<K: Kernel>(
+    k: &K,
+    _: &KernelQuirks<K>,
+) {
+    let a = k.extrude(&plate_profile(), 0.0, 10.0, "f1").unwrap();
+    let step = k.export_step(&[a]).unwrap();
+    // 最初の辺の曲線(4 つ目の引数)を、足した曲線 #999001 に付け替える
+    let at = step.find("EDGE_CURVE(").unwrap();
+    let close_at = at + step[at..].find(')').unwrap();
+    let args: Vec<&str> = step[at + "EDGE_CURVE(".len()..close_at]
+        .split(',')
+        .collect();
+    let edge = format!(
+        "EDGE_CURVE({},{},{},#999001,{})",
+        args[0], args[1], args[2], args[4]
+    );
+    let end = step.rfind("ENDSEC;").unwrap();
+    let broken = |curves: &str| {
+        format!(
+            "{}{edge}{}{curves}\n{}",
+            &step[..at],
+            &step[close_at + 1..end],
+            &step[end..]
+        )
+    };
+    let own = broken("#999001=SURFACE_CURVE('',#999001,(),.CURVE_3D.);");
+    let err = k.import_step(&own).unwrap_err().to_string();
+    assert!(err.contains("#999001 SURFACE_CURVE"), "{err}");
+    assert!(err.contains("自分自身"), "{err}");
+    let pair = broken(
+        "#999001=TRIMMED_CURVE('',#999002,(),(),.T.,.UNSPECIFIED.);\n\
+         #999002=SURFACE_CURVE('',#999001,(),.CURVE_3D.);",
+    );
+    let err = k.import_step(&pair).unwrap_err().to_string();
+    assert!(err.contains("#999001 TRIMMED_CURVE"), "{err}");
+    assert!(err.contains("#999002 SURFACE_CURVE"), "{err}");
+    assert!(err.contains("輪"), "{err}");
+}
+
 pub fn step_files_from_another_cad_read_with_the_same_volume<K: Kernel>(
     k: &K,
     _: &KernelQuirks<K>,
@@ -1149,6 +1190,7 @@ macro_rules! kernel_contract_tests {
             edges_know_whether_they_are_corners_or_smooth_seams,
             a_step_written_by_us_reads_back_as_a_mesh_body,
             broken_step_is_an_error_not_a_panic,
+            a_step_whose_curves_refer_to_themselves_is_an_error_not_a_crash,
             a_step_in_inch_or_metre_reads_at_its_true_size,
             a_step_with_surface_bodies_reads_only_its_solid,
             step_files_from_another_cad_read_with_the_same_volume,
