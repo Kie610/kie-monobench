@@ -163,6 +163,11 @@ struct App {
     minimized: bool,
     /// 最小化する前の窓の位置と大きさ(最小化を解除すると戻る状態)
     placement: Option<Placement>,
+    /// 描画の装置を失った印(surface)
+    loss: surface::DeviceLoss,
+    /// ソフトウェア描画で動いているか・安全モードか(装置を失った後の開き直し方を決める)
+    cpu: bool,
+    safe_mode: bool,
 }
 
 /// eframe が窓の位置と大きさを保存する鍵
@@ -304,6 +309,14 @@ impl Bench {
 impl eframe::App for App {
     // 最小化中の eframe は ui を呼ばず logic だけを呼ぶので、最小化はここで見る
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 描画の装置を失った: 同じ装置では描けないので、変更を写しに残して開き直す
+        if self.loss.take() {
+            let shared = self.workspace.clone();
+            let mut workspace = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            restart_after_device_loss(&mut workspace, self.cpu, self.safe_mode);
+        }
         self.minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         if !self.minimized {
             self.placement = Placement::of(ctx).or(self.placement);
@@ -461,6 +474,18 @@ fn main() -> Result<(), String> {
             )
         });
     }
+    // 描画の装置を失って開き直した時は、そのことと変更の戻し方を知らせる
+    if surface::lost_before(std::env::var(surface::LOST_ENV).ok().as_deref()) > 0 {
+        notes.push(format!(
+            "描画の装置を失ったので、開き直しました。変更のあった文書は開始画面の自動保存の写しから、\
+             ほかの文書は最近使ったファイルから開けます{}",
+            if cpu {
+                "(ソフトウェア描画で動いています。次に普通に起動すると GPU に戻ります)"
+            } else {
+                ""
+            }
+        ));
+    }
     if safe_mode {
         notes.push(
             "安全モード: 既定の設定と画面の配置で、ソフトウェア描画で動いています。\
@@ -574,6 +599,7 @@ fn main() -> Result<(), String> {
     win_start::before_window();
     let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let created_in_app = created.clone();
+    let loss = surface::DeviceLoss::default();
     let result = eframe::run_native(
         "kie-monobench",
         options,
@@ -589,7 +615,7 @@ fn main() -> Result<(), String> {
             let choice = std::env::var("JC_VIEW3D").unwrap_or_default();
             if let Some(rs) = &cc.wgpu_render_state {
                 // 描画の誤りで落ちず、次の回に描き直す
-                surface::install_device_handlers(&cc.egui_ctx, &rs.device);
+                surface::install_device_handlers(&cc.egui_ctx, &rs.device, &loss);
                 if safe_mode || choice == "cpu" {
                     log::info!("3D のビューは CPU で描く");
                 } else {
@@ -630,6 +656,9 @@ fn main() -> Result<(), String> {
                 frames: 0,
                 minimized: false,
                 placement: None,
+                loss,
+                cpu,
+                safe_mode,
             }))
         }),
     );
@@ -640,6 +669,57 @@ fn main() -> Result<(), String> {
         Err(e) => fail("kieMonoBench が止まりました", &e.to_string()),
         Ok(()) => Ok(()),
     }
+}
+
+/// 描画の装置を失った(surface)。同じ装置では二度と描けず、窓の描き手は装置を作り直せないので、
+/// 変更のある文書を自動保存の写しに残してから、作り直した装置で開き直す(開始画面から写しを戻せる)。
+/// 開き直しても失えばソフトウェア描画で開き直し、それでも失えば写しを残したことを窓で知らせて終える。
+/// 描けない窓で未保存の確かめを出しても答えられないので、窓を閉じる手順は通らずにこの起動を終える。
+fn restart_after_device_loss(workspace: &mut Workspace, cpu: bool, safe_mode: bool) -> ! {
+    let saved = workspace.write_recovery_now();
+    match &saved {
+        Ok(n) => log::info!("描画装置を失ったので、変更のある文書 {n} 件を写しに残した"),
+        Err(e) => log::error!("描画装置を失った後、変更を写しに残せない: {e}"),
+    }
+    let before = surface::lost_before(std::env::var(surface::LOST_ENV).ok().as_deref());
+    let plan = surface::restart_plan(cpu, before);
+    log::warn!("描画装置を失ったので開き直す: {plan:?}(これまでに {before} 回)");
+    if plan != surface::Restart::Stop
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let mut child = std::process::Command::new(exe);
+        child
+            .arg(startup::NEW_WINDOW_ARG)
+            .env(surface::LOST_ENV, (before + 1).to_string());
+        if safe_mode {
+            child.arg("--safe-mode");
+        }
+        if plan == surface::Restart::Software {
+            child.env(startup::RENDERER_ENV, "cpu");
+        }
+        match child.spawn() {
+            Ok(_) => {
+                log::logger().flush();
+                std::process::exit(0);
+            }
+            Err(e) => log::error!("開き直せません: {e}"),
+        }
+    }
+    let detail = match saved {
+        Ok(n) => format!(
+            "変更のあった文書 {n} 件は自動保存の写しに残しました。起動し直すと開始画面から戻せます。"
+        ),
+        Err(e) => format!("変更を写しに残せませんでした: {e}"),
+    };
+    let _ = fail(
+        "描画の装置を失いました",
+        &format!(
+            "画面を描けなくなり、描き直せませんでした。{detail}\n\n\
+             グラフィックのドライバを確かめてから起動し直してください。"
+        ),
+    );
+    log::logger().flush();
+    std::process::exit(1)
 }
 
 /// 窓のアイコン。読めなければ付けない(OS の既定の絵になる)。

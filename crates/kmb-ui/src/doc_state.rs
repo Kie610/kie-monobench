@@ -348,6 +348,18 @@ impl DocState {
         }
     }
 
+    /// 変更があれば、時を待たずに今すぐ写しを書く(書いたら真)。
+    pub(crate) fn write_recovery_now(
+        &mut self,
+        now: std::time::SystemTime,
+    ) -> Result<bool, String> {
+        let Some(a) = self.modified.then_some(()).and(self.autosave.as_mut()) else {
+            return Ok(false);
+        };
+        a.write(self.work.doc(), self.work.path(), now)?;
+        Ok(true)
+    }
+
     /// この文書(手前のタブか、しまってあるタブ)の写しを、時なら書く。
     pub(crate) fn autosave_own(
         &mut self,
