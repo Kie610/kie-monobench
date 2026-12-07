@@ -7,18 +7,19 @@
 # - リポジトリの変数 AUTO_MERGE が on の時だけ動く。止める時は変数を off にする。
 name: 自動の取り込み
 
-# pull_request_target で動かす。pull_request は PR と main を合わせたコミットにあるワークフローを使うので、
-# この仕組みより前に main から分かれた PR では、下書きを外しても回が起きなかった。pull_request_target は
-# main のワークフローを main の鍵で動かす。PR のコードは取り出さず、動かすのは main の scripts/ だけにする。
+# pull_request で動かす。GitHub は公開リポジトリの pull_request_target を 2026-12-02 から既定で止めたので
+# (回が起動に失敗する)、pull_request に移した。pull_request は PR と main を合わせたコミットのワークフローを
+# 使い、このリポジトリ自身のブランチの PR には下の permissions の書き込める鍵を渡す。fork の PR の鍵は
+# 読むだけになるので、下の条件と合わせて外の PR からは何も起きない。動かすスクリプトは main から取り出す。
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
 
 permissions: {}
 
 jobs:
   arm:
-    # fork からの PR と外の人の PR はここで外す。pull_request_target の鍵は書き込めるので、この条件が守りになる
+    # fork からの PR と外の人の PR はここで外す
     if: >-
       vars.AUTO_MERGE == 'on' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -33,9 +34,10 @@ jobs:
       group: auto-merge-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      # main を取り出す(pull_request_target の既定)。PR の先頭は取り出さない
+      # main を取り出す。PR の先頭は取り出さない
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: scripts/取り込み
           persist-credentials: false
       - name: 自動の取り込みを入れる・外す
