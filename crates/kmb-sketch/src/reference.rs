@@ -106,11 +106,117 @@ pub fn body_edge_refs(
     shape: ShapeHandle,
     plane: &Plane,
 ) -> Vec<RefItem> {
-    refs_of(kernel, feature, shape, plane, false)
+    let mut out: Vec<RefItem> = refs_of(kernel, feature, shape, plane, false)
         .into_iter()
         .filter(|r| !matches!(r.source, ProjectionSource::Vertex { .. }))
-        .collect()
+        .collect();
+    // ロフトの端の面などは、まっすぐな辺や円の辺も曲がった辺として来る(両側が平面と、それに垂直な円筒の
+    // 面でないため)。折れ線が直線か平面に平行な円に乗る物だけを線と円弧に戻し、ほかは今まで通り写さない
+    for e in kernel.curve_edges(shape).unwrap_or_default() {
+        out.extend(curve_refs(&e, feature, plane));
+    }
+    out
 }
+
+/// 曲がった辺の折れ線がまっすぐなら線、平面に平行な円に乗れば円弧(と中心)に写す。どちらでもなければ空。
+/// 乗っているかの許容は辺の大きさに [`CURVE_FIT`] を掛けた値(寸法に比例させ、大きさで外れ方が変わらない)。
+pub(crate) fn curve_refs(
+    e: &kmb_core::EdgeInfo,
+    feature: FeatureId,
+    plane: &Plane,
+) -> Vec<RefItem> {
+    let pts = &e.curve;
+    if pts.len() < 2 {
+        return vec![];
+    }
+    let size = pts
+        .iter()
+        .map(|p| {
+            let d = sub(*p, pts[0]);
+            dot(d, d).sqrt()
+        })
+        .fold(0.0, f64::max);
+    if size < 1e-9 {
+        return vec![];
+    }
+    let tol = size * CURVE_FIT;
+    let source = || ProjectionSource::Edge {
+        feature,
+        faces: e.faces.clone(),
+    };
+    let (a3, b3) = (pts[0], pts[pts.len() - 1]);
+    // まっすぐか: どの点も両端を結ぶ線から tol 以内
+    let chord = sub(b3, a3);
+    let len = dot(chord, chord).sqrt();
+    if len > tol
+        && pts.iter().all(|p| {
+            let d = sub(*p, a3);
+            let t = dot(d, chord) / len;
+            (dot(d, d) - t * t).max(0.0).sqrt() <= tol
+        })
+    {
+        let (a, b) = (plane.to_local(a3), plane.to_local(b3));
+        if (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6 {
+            return vec![];
+        }
+        return vec![RefItem {
+            source: source(),
+            shape: RefShape::Line(a, b),
+        }];
+    }
+    // 円か: どの点も平面から同じ高さで、平面の上で 1 つの円に乗る(斜めの円は楕円になるので写さない)
+    let n = plane.normal();
+    let h0 = dot(sub(a3, plane.origin), n);
+    if pts
+        .iter()
+        .any(|p| (dot(sub(*p, plane.origin), n) - h0).abs() > tol)
+    {
+        return vec![];
+    }
+    let local: Vec<P2> = pts.iter().map(|p| plane.to_local(*p)).collect();
+    let k = local.len();
+    if k < 3 {
+        return vec![];
+    }
+    let (p0, p1, p2) = (local[0], local[k / 3], local[(2 * k) / 3]);
+    let Some(center) = crate::draw::circumcenter(p0, p1, p2) else {
+        return vec![];
+    };
+    let r = |p: P2| (p[0] - center[0]).hypot(p[1] - center[1]);
+    let radius = r(p0);
+    if local.iter().any(|p| (r(*p) - radius).abs() > tol) {
+        return vec![];
+    }
+    let (a, b) = (local[0], local[k - 1]);
+    let arc = if (a[0] - b[0]).hypot(a[1] - b[1]) <= tol {
+        None
+    } else {
+        // 折れ線の曲がる向きが反時計回りなら a から b へ
+        let turn = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
+        Some(if turn > 0.0 { (a, b) } else { (b, a) })
+    };
+    vec![
+        RefItem {
+            source: source(),
+            shape: RefShape::Circle {
+                center,
+                radius,
+                arc,
+            },
+        },
+        RefItem {
+            source: ProjectionSource::Center {
+                feature,
+                faces: e.faces.clone(),
+            },
+            shape: RefShape::Point(center),
+        },
+    ]
+}
+
+/// 曲がった辺の折れ線が直線・円に乗っているとみなす外れの、辺の大きさに対する比。カーネルの折れ線は
+/// 曲線の上の点なので、丸めの誤差より大きく、作図の寸法の桁より十分小さい値にする。
+const CURVE_FIT: f64 = 1e-7;
 
 fn refs_of(
     kernel: &dyn Kernel,
