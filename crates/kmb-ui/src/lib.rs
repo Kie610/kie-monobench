@@ -287,6 +287,7 @@ impl Workspace {
                 registry,
                 message: None,
                 message_tone: Tone::Info,
+                kept_settings: Default::default(),
                 extensions,
                 background,
                 repaint: None,

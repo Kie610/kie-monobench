@@ -246,6 +246,25 @@ pub fn write_output(path: &Path, contents: &[u8]) -> Result<(), kmb_core::Proble
     r
 }
 
+/// 文書を保存する名前。拡張子が文書の物(`kmb_core::DOCUMENT_EXTENSIONS`、大文字も同じ)でなければ、
+/// 後ろに文書の拡張子を足す(`部品.step` → `部品.step.kmb`、`部品` → `部品.kmb`)。別の形式の拡張子の
+/// 名前に文書を書くと、次に開く時にその形式として読まれたり、開く窓やフォルダの一覧に出なかったり
+/// して、保存した設計を開けなくなるため。別の形式に黙って書き出すこともしない(それは書き出し)。
+pub fn document_path(path: &Path) -> PathBuf {
+    let ours = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        kmb_core::DOCUMENT_EXTENSIONS
+            .iter()
+            .any(|d| e.eq_ignore_ascii_case(d))
+    });
+    if ours {
+        return path.to_path_buf();
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(kmb_core::DOCUMENT_EXTENSION);
+    PathBuf::from(name)
+}
+
 /// 文書を保存する(壊れない書き込み、直前の版を `.bak` に残す)。版の履歴にも残す(縮小図なし)。
 pub fn save(path: &Path, doc: &Document) -> Result<(), String> {
     save_with(path, doc, &history::Snapshot::default(), "")
@@ -526,40 +545,84 @@ impl Autosave {
 /// PC 全体の設定のファイル(データフォルダの中。設定の名前ごとの値)。
 pub const SETTINGS_FILE: &str = "settings.json";
 
-/// データフォルダの設定を読み、モジュールに当てる。当てられない設定は飛ばし、理由を返す。
-/// ファイルがなければ何もしない。
-pub fn load_settings(ext: &kmb_core::Extensions, data_dir: &Path) -> Vec<String> {
+/// 設定のファイルにあったが、モジュールが断った値(型の違い・範囲の外・新しい版の形など)。
+/// 次に設定を書く時、その設定を読んだ後に変えていなければ、断った元の値をそのまま書き戻す
+/// (既定の値で上書きすると、新しい版のアプリで決めた値や手で直した値が黙って消えるため)。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KeptSettings(std::collections::BTreeMap<String, KeptSetting>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct KeptSetting {
+    /// ファイルにあった元の値
+    original: serde_json::Value,
+    /// 断った後にモジュールが持っていた値(これと違えば、読んだ後に変えた)
+    loaded: serde_json::Value,
+}
+
+impl KeptSettings {
+    /// 残している設定の名前。
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+}
+
+/// データフォルダの設定を読み、モジュールに当てる。当てられない設定は飛ばし、理由と、断った値の
+/// 控え([`KeptSettings`]。[`save_settings`] に渡す)を返す。ファイルがなければ何もしない。
+pub fn load_settings(ext: &kmb_core::Extensions, data_dir: &Path) -> (Vec<String>, KeptSettings) {
     let path = data_dir.join(SETTINGS_FILE);
+    let mut kept = KeptSettings::default();
     let Ok(s) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+        return (Vec::new(), kept);
     };
     let v: serde_json::Value = match serde_json::from_str(&s) {
         Ok(v) => v,
-        Err(e) => return vec![format!("{} を読めません: {e}", path.display())],
+        Err(e) => return (vec![format!("{} を読めません: {e}", path.display())], kept),
     };
     let Some(map) = v.as_object() else {
-        return vec![format!("{} の形が違います", path.display())];
+        return (vec![format!("{} の形が違います", path.display())], kept);
     };
     let errors: Vec<String> = map
         .iter()
         .filter_map(|(id, value)| {
-            ext.set_settings(id, value)
-                .err()
-                .map(|e| format!("設定「{id}」を使えません: {e}"))
+            let e = ext.set_settings(id, value).err()?;
+            // モジュールが知っている設定なら、元の値を控えて書き戻す(知らない設定は書く時に
+            // ファイルの値をそのまま残すので控えは要らない)
+            let now = ext.settings().into_iter().find(|s| &s.id == id);
+            Some(match now {
+                Some(now) => {
+                    kept.0.insert(
+                        id.clone(),
+                        KeptSetting {
+                            original: value.clone(),
+                            loaded: now.value,
+                        },
+                    );
+                    format!(
+                        "設定「{id}」を使えません: {e}(今回は初めの値で動きます。ファイルの値は\
+                         変えずに残します)"
+                    )
+                }
+                None => format!("設定「{id}」を使えません: {e}"),
+            })
         })
         .collect();
     log::info!("設定を読んだ: {} (項目 {} 個)", path.display(), map.len());
     for e in &errors {
         log::warn!("{e}");
     }
-    errors
+    (errors, kept)
 }
 
 /// 今の設定をデータフォルダに書く。このアプリの知らない設定(外したモジュールのもの)は残し、
 /// 直前の中身を `.bak` に残す。読めないファイル(壊れた JSON・表でない)は上書きせず、
 /// `settings.json.broken-<時刻>` に移してから今の設定で作る(黙って既定で上書きすると、ほかの
-/// モジュールの設定ごと消える)。
-pub fn save_settings(ext: &kmb_core::Extensions, data_dir: &Path) -> Result<(), String> {
+/// モジュールの設定ごと消える)。読んだ時に断った設定(`kept`)は、その後に変えていなければ元の値を
+/// 書き、変えていれば変えた値を書いて控えから外す。
+pub fn save_settings(
+    ext: &kmb_core::Extensions,
+    data_dir: &Path,
+    kept: &mut KeptSettings,
+) -> Result<(), String> {
     let path = data_dir.join(SETTINGS_FILE);
     let mut map = match std::fs::read_to_string(&path) {
         Ok(s) => match serde_json::from_str::<serde_json::Value>(&s) {
@@ -583,7 +646,15 @@ pub fn save_settings(ext: &kmb_core::Extensions, data_dir: &Path) -> Result<(), 
         Err(_) => serde_json::Map::new(),
     };
     for s in ext.settings() {
-        map.insert(s.id, s.value);
+        match kept.0.get(&s.id) {
+            Some(k) if k.loaded == s.value => {
+                map.insert(s.id, k.original.clone());
+            }
+            _ => {
+                kept.0.remove(&s.id);
+                map.insert(s.id, s.value);
+            }
+        }
     }
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("{} を作れません: {e}", data_dir.display()))?;
@@ -597,7 +668,7 @@ pub fn save_settings(ext: &kmb_core::Extensions, data_dir: &Path) -> Result<(), 
 pub fn apply_user_settings(m: &kmb_core::Modules) {
     if let Some(d) = default_data_dir() {
         m.extensions.set_data_dir(Some(&d));
-        for p in load_settings(&m.extensions, &d) {
+        for p in load_settings(&m.extensions, &d).0 {
             eprintln!("{p}");
         }
     }

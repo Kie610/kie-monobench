@@ -1930,6 +1930,50 @@ fn unknown_top_level_fields_survive_a_load_and_save() {
     );
 }
 
+/// 確かめること: 入れ子の型(属性・パラメータ・機能の行・部品の木の行など)に新しいアプリが足した
+/// 知らない項目も、読んで保存し直すと残る。行は `id` で見分け、消した行の項目はほかの行に付けない。
+#[test]
+fn unknown_nested_fields_survive_a_load_and_save() {
+    let newer = r#"{"format_version": 7, "next_id": 6,
+        "params": [{"id": 1, "name": "a", "expr": "2 mm", "later": "p"},
+                   {"id": 2, "name": "b", "expr": "3 mm", "later": "q"}],
+        "features": [{"id": 3, "type_id": "test.value@1", "name": "V", "data": {"expr": "1"},
+                      "later": {"x": 1}}],
+        "components": [{"id": 5, "name": "脚", "later": true}],
+        "properties": {"title": "板", "later": ["新しい項目"]}}"#;
+    let mut doc = Document::from_json(newer).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert_eq!(
+        saved["properties"]["later"],
+        json!(["新しい項目"]),
+        "{saved}"
+    );
+    assert_eq!(saved["params"][0]["later"], "p");
+    assert_eq!(saved["params"][1]["later"], "q");
+    assert_eq!(saved["features"][0]["later"], json!({"x": 1}));
+    assert_eq!(saved["components"][0]["later"], true);
+    // 編集してからの保存でも残り、消した行の項目はほかの行に付かない
+    add_param(&mut doc, "c", "1 mm");
+    doc.apply(Transaction::new(
+        "パラメータを消す",
+        vec![Op::RemoveParam { id: ParamId(1) }],
+    ))
+    .unwrap();
+    let again: serde_json::Value = serde_json::from_str(&doc.to_json()).unwrap();
+    let params = again["params"].as_array().unwrap();
+    let b = params.iter().find(|p| p["name"] == "b").unwrap();
+    let c = params.iter().find(|p| p["name"] == "c").unwrap();
+    assert_eq!(b["later"], "q", "{again}");
+    assert!(c.get("later").is_none(), "{again}");
+    assert_eq!(again["properties"]["later"], json!(["新しい項目"]));
+    // 読み直しても同じ
+    let back = Document::from_json(&doc.to_json()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&back.to_json()).unwrap(),
+        again
+    );
+}
+
 /// 引数を宣言した操作の試験用のモジュール(`test.size` は `size` を宣言して読み、`test.sloppy` は
 /// 宣言しない `extra` を読み、`test.hidden` は一覧に出さない)。
 struct ArgModule;

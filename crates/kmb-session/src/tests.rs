@@ -119,19 +119,92 @@ fn settings_of_unknown_modules_are_reported_and_kept() {
     let d = temp("settings");
     let ext = kmb_core::Extensions::default();
     // 設定のファイルがなければ何もしない
-    assert!(load_settings(&ext, &d).is_empty());
+    assert!(load_settings(&ext, &d).0.is_empty());
     std::fs::write(d.join(SETTINGS_FILE), r#"{"other.module": {"a": 1}}"#).unwrap();
-    let problems = load_settings(&ext, &d);
+    let (problems, mut kept) = load_settings(&ext, &d);
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("other.module"), "{problems:?}");
     // 書く時も、知らない設定は消さない
-    save_settings(&ext, &d).unwrap();
+    assert_eq!(
+        kept.ids().count(),
+        0,
+        "知らない設定は控えずにファイルの値を残す"
+    );
+    save_settings(&ext, &d, &mut kept).unwrap();
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(d.join(SETTINGS_FILE)).unwrap()).unwrap();
     assert_eq!(v["other.module"]["a"], 1);
     // 壊れたファイルは理由を返す
     std::fs::write(d.join(SETTINGS_FILE), "{").unwrap();
-    assert_eq!(load_settings(&ext, &d).len(), 1);
+    assert_eq!(load_settings(&ext, &d).0.len(), 1);
+}
+
+/// 設定を 1 つ持つ試験用のモジュール(`test.size` は数だけを受ける。既定は 5)。
+struct SizeSetting(std::sync::Mutex<f64>);
+
+impl kmb_core::Extension for SizeSetting {
+    fn actions(&self, _: &kmb_core::Context<'_>) -> Vec<kmb_core::Action> {
+        Vec::new()
+    }
+
+    fn run(
+        &self,
+        _: &str,
+        _: &kmb_core::Context<'_>,
+    ) -> Option<Result<kmb_core::Outcome, kmb_core::Problem>> {
+        None
+    }
+
+    fn settings(&self) -> Vec<kmb_core::Settings> {
+        let v = *self.0.lock().unwrap();
+        vec![kmb_core::Settings {
+            id: "test.size".into(),
+            label: "大きさ".into(),
+            group: "design".into(),
+            notes: Vec::new(),
+            fields: Vec::new(),
+            value: serde_json::json!(v),
+            default: serde_json::json!(5.0),
+            role: None,
+        }]
+    }
+
+    fn set_settings(&self, id: &str, value: &serde_json::Value) -> Option<Result<(), String>> {
+        (id == "test.size").then(|| {
+            let v = value.as_f64().ok_or("数ではありません")?;
+            *self.0.lock().unwrap() = v;
+            Ok(())
+        })
+    }
+}
+
+/// 確かめること: 設定のファイルの中でモジュールが断った値(型の違いなど)は、次に設定を書いても
+/// 既定の値で上書きせず、元の値のまま残る。読んだ後にその設定を変えたら、変えた値を書く。
+#[test]
+fn a_refused_setting_is_kept_until_it_is_changed() {
+    let d = temp("refused-setting");
+    let ext = kmb_core::Extensions(vec![std::sync::Arc::new(SizeSetting(
+        std::sync::Mutex::new(5.0),
+    ))]);
+    std::fs::write(d.join(SETTINGS_FILE), r#"{"test.size": "大きい"}"#).unwrap();
+    let read = |d: &std::path::Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(d.join(SETTINGS_FILE)).unwrap()).unwrap()
+    };
+    let (problems, mut kept) = load_settings(&ext, &d);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("test.size"), "{problems:?}");
+    // ほかの設定を書いても、断った値は既定の 5 で上書きしない
+    save_settings(&ext, &d, &mut kept).unwrap();
+    assert_eq!(read(&d)["test.size"], "大きい");
+    save_settings(&ext, &d, &mut kept).unwrap();
+    assert_eq!(read(&d)["test.size"], "大きい", "2 回目も残る");
+    // 読んだ後に変えたら、変えた値を書き、控えから外す
+    ext.set_settings("test.size", &serde_json::json!(7.0))
+        .unwrap();
+    save_settings(&ext, &d, &mut kept).unwrap();
+    assert_eq!(read(&d)["test.size"], 7.0);
+    assert_eq!(kept.ids().count(), 0);
+    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
@@ -478,7 +551,7 @@ fn a_broken_settings_file_is_kept_aside_before_it_is_replaced() {
     let ext = kmb_core::Extensions::default();
     let broken = r#"{"cam.machine": {"id": "carvera-air", "#;
     std::fs::write(d.join(SETTINGS_FILE), broken).unwrap();
-    save_settings(&ext, &d).unwrap();
+    save_settings(&ext, &d, &mut Default::default()).unwrap();
     let kept: Vec<_> = std::fs::read_dir(&d)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -495,7 +568,7 @@ fn a_broken_settings_file_is_kept_aside_before_it_is_replaced() {
     serde_json::from_str::<serde_json::Value>(&text).unwrap();
     // 読める設定を書き直す時は、直前の中身を .bak に残す
     std::fs::write(d.join(SETTINGS_FILE), r#"{"other.module": {"a": 1}}"#).unwrap();
-    save_settings(&ext, &d).unwrap();
+    save_settings(&ext, &d, &mut Default::default()).unwrap();
     let bak = std::fs::read_to_string(backup_path(&d.join(SETTINGS_FILE))).unwrap();
     assert_eq!(bak, r#"{"other.module": {"a": 1}}"#);
     std::fs::remove_dir_all(&d).ok();

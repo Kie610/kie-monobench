@@ -148,7 +148,8 @@ impl Workspace {
         // 加工のテンプレートなど、モジュールが PC 全体のファイルを置く所
         self.win.extensions.set_data_dir(Some(&dir));
         if !self.win.safe_mode {
-            let problems = kmb_session::load_settings(&self.win.extensions, &dir);
+            let (problems, kept) = kmb_session::load_settings(&self.win.extensions, &dir);
+            self.win.kept_settings = kept;
             if !problems.is_empty() {
                 self.win.fail(problems.join("\n"));
             }
@@ -713,22 +714,40 @@ impl Workspace {
 
     /// 保存する。`over` が偽なら、ほかで書き換えられたファイルには書かない。
     pub(crate) fn save_checked(&mut self, note: &str, over: bool) {
+        self.save_checked_as(note, over, None);
+    }
+
+    /// 保存する。`asked` は名前を付けて保存で打った名前(文書の拡張子を足す前)。足して保存した時は
+    /// そう知らせる。
+    fn save_checked_as(&mut self, note: &str, over: bool, asked: Option<PathBuf>) {
         let Some(path) = self.cur.work.path().map(std::path::Path::to_path_buf) else {
             self.save_as();
             return;
         };
         let snap = self.snapshot();
         match self.cur.work.save_to(None, Some(&snap), note, over) {
-            Ok(_) => {
+            Ok(saved) => {
                 self.cur.elsewhere = false;
                 self.cur.modified = false;
                 self.cur.saved = self.cur.work.doc().data().clone();
                 if let Some(a) = &mut self.cur.autosave {
                     a.clear();
                 }
-                self.remember(&path);
+                self.remember(&saved);
                 self.cur.versions.list = None;
-                self.win.message = Some(format!("{} に保存しました", path.display()));
+                // 別の形式の拡張子の名前だった時は、文書の拡張子を足して保存した(次に開けるように)
+                let asked = asked.unwrap_or(path);
+                let other = (saved != asked)
+                    .then(|| asked.extension().and_then(|e| e.to_str()))
+                    .flatten();
+                self.win.message = Some(match other {
+                    Some(e) => format!(
+                        "{} に設計の文書として保存しました(.{e} の形式が欲しい時は書き出しを\
+                         使ってください)",
+                        saved.display()
+                    ),
+                    None => format!("{} に保存しました", saved.display()),
+                });
             }
             // 開いた後にほかで書き換えられていた: 書かずに、読み直すか上書きするかの札を出す
             Err(_) if !over && self.cur.work.changed_elsewhere() => {
@@ -753,14 +772,12 @@ impl Workspace {
             .find_map(|e| name.strip_suffix(e).and_then(|s| s.strip_suffix('.')))
             .unwrap_or(&name);
         let name = format!("{stem}.{ext}");
-        let Some(mut p) = self.win.dialogs.save_document(&name) else {
+        let Some(p) = self.win.dialogs.save_document(&name) else {
             return;
         };
-        if p.extension().is_none() {
-            p.set_extension(ext);
-        }
-        self.cur.work.set_path(Some(p));
-        self.save();
+        // 拡張子の無い名前と別の形式の拡張子の名前は、文書の拡張子を足して保存する(次に開けるように)
+        self.cur.work.set_path(Some(kmb_session::document_path(&p)));
+        self.save_checked_as("", false, Some(p));
     }
 
     /// 自動保存の時なら写しを書く。毎フレーム呼ぶ。

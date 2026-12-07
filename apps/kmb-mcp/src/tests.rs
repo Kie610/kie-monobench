@@ -23,8 +23,20 @@ fn a_session_edits_the_part_and_rebuilds_the_program() {
     assert!(root.join("part.nc").exists(), "{g}");
     assert!(g["tools"] == json!([1, 2]), "{g}");
     s.save(Some("part.json"), false).unwrap();
+    // 別の形式の拡張子の名前には文書の拡張子を足して書き、G-code は書き換えない
+    let gcode = std::fs::read(root.join("part.nc")).unwrap();
+    let saved = s.save(Some("part.nc"), false).unwrap();
     assert!(
-        s.save(Some("part.nc"), false).is_err(),
+        saved["saved"].as_str().unwrap().ends_with("part.nc.kmb"),
+        "{saved}"
+    );
+    assert!(
+        saved["note"].as_str().unwrap().contains("書き出し"),
+        "{saved}"
+    );
+    assert_eq!(std::fs::read(root.join("part.nc")).unwrap(), gcode);
+    assert!(
+        s.save(Some("part.json"), false).is_err(),
         "既にあるファイルは上書きしない"
     );
     let mut t = Session::new(root.clone());

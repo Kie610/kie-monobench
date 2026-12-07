@@ -655,6 +655,85 @@ pub struct Document {
     /// 読んだファイルの上の階にあった、このアプリの知らない項目(新しいアプリが足した物)。
     /// 保存の時に読んだまま書き戻す(少し古いアプリで保存しても消えないように)
     extra: serde_json::Map<String, serde_json::Value>,
+    /// 入れ子の表(属性・パラメータの行・機能の行など)の中にあった、このアプリの知らない項目。
+    /// 保存の時に同じ場所が残っていれば書き戻す
+    nested: Vec<NestedExtra>,
+}
+
+/// 入れ子の表の中の知らない項目 1 つ(読んだ時の場所、鍵、値)。
+#[derive(Debug, Clone)]
+struct NestedExtra {
+    path: Vec<Step>,
+    key: String,
+    value: serde_json::Value,
+}
+
+/// 入れ子の場所の 1 段。行の並び(配列)は、並べ替えや消去で番号がずれるので `id` で見分ける。
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Key(String),
+    Id(serde_json::Value),
+}
+
+/// 読んだ JSON `raw` と、読んだデータを書き直した `known` を比べ、`raw` にだけある入れ子の項目を
+/// `out` に集める。上の階(`path` が空)の知らない項目は [`Document`] の `extra` が持つので集めない。
+/// 行の並びは `id` の同じ行どうしを比べ、`id` の無い並び(文字の並びなど)は中を見ない。
+fn collect_nested(
+    raw: &serde_json::Value,
+    known: &serde_json::Value,
+    path: &mut Vec<Step>,
+    out: &mut Vec<NestedExtra>,
+) {
+    use serde_json::Value;
+    match (raw, known) {
+        (Value::Object(r), Value::Object(k)) => {
+            for (key, rv) in r {
+                match k.get(key) {
+                    Some(kv) => {
+                        path.push(Step::Key(key.clone()));
+                        collect_nested(rv, kv, path, out);
+                        path.pop();
+                    }
+                    // 書き直すと無くなる鍵: 知らない項目か、既定の値なので書かない知っている項目。
+                    // 後者を書き戻しても既定の値のままなので、見分けずに残す
+                    None if !path.is_empty() => out.push(NestedExtra {
+                        path: path.clone(),
+                        key: key.clone(),
+                        value: rv.clone(),
+                    }),
+                    None => {}
+                }
+            }
+        }
+        (Value::Array(r), Value::Array(k)) => {
+            for rv in r {
+                let Some(id) = rv.get("id") else { continue };
+                if let Some(kv) = k.iter().find(|kv| kv.get("id") == Some(id)) {
+                    path.push(Step::Id(id.clone()));
+                    collect_nested(rv, kv, path, out);
+                    path.pop();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 書き出す JSON `v` に、入れ子の知らない項目を書き戻す。場所が無くなった物(消した行の項目)は
+/// 書かない。同じ鍵が既にあれば(このアプリが書いた値)そちらを使う。
+fn put_nested(v: &mut serde_json::Value, nested: &[NestedExtra]) {
+    for n in nested {
+        let place = n.path.iter().try_fold(&mut *v, |v, step| match step {
+            Step::Key(k) => v.get_mut(k),
+            Step::Id(id) => v
+                .as_array_mut()?
+                .iter_mut()
+                .find(|e| e.get("id") == Some(id)),
+        });
+        if let Some(serde_json::Value::Object(m)) = place {
+            m.entry(n.key.clone()).or_insert_with(|| n.value.clone());
+        }
+    }
 }
 
 impl Document {
@@ -1266,7 +1345,7 @@ impl Document {
     }
 
     pub fn to_json(&self) -> String {
-        if self.extra.is_empty() {
+        if self.extra.is_empty() && self.nested.is_empty() {
             return serde_json::to_string_pretty(&self.data)
                 .expect("文書のデータは必ず JSON にできる");
         }
@@ -1275,6 +1354,7 @@ impl Document {
         for (k, x) in &self.extra {
             map.entry(k.clone()).or_insert_with(|| x.clone());
         }
+        put_nested(&mut v, &self.nested);
         serde_json::to_string_pretty(&v).expect("JSON の値は文字にできる")
     }
 
@@ -1305,11 +1385,16 @@ impl Document {
                     .collect()
             })
             .unwrap_or_default();
-        let data: DocumentData = serde_json::from_value(raw).map_err(LoadError::Json)?;
+        let data: DocumentData = serde_json::from_value(raw.clone()).map_err(LoadError::Json)?;
         transaction::validate(&data).map_err(LoadError::Invalid)?;
+        // 入れ子の知らない項目は、読んだデータを書き直した物と比べて見つける
+        let mut nested = Vec::new();
+        let known = serde_json::to_value(&data).expect("文書のデータは必ず JSON にできる");
+        collect_nested(&raw, &known, &mut Vec::new(), &mut nested);
         Ok(Document {
             data,
             extra,
+            nested,
             ..Self::default()
         })
     }
