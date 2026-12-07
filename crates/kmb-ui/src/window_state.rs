@@ -90,6 +90,8 @@ pub(crate) struct WinState {
     pub(crate) message: Option<String>,
     /// 今の知らせの強さ(知らせを出す所が [`WinState::fail`]・[`WinState::warn`] で決める。履歴に残すと普通に戻る)
     pub(crate) message_tone: Tone,
+    /// 設定のファイルでモジュールが断った値の控え(設定を書く時に元の値を書き戻す。PC 全体の設定なので窓ごと)
+    pub(crate) kept_settings: kmb_session::KeptSettings,
     /// モジュールの操作(追加のボタン、右クリック、書き出し、重ね描き)
     pub(crate) extensions: Extensions,
     /// 再計算を別のスレッドで行うか(画面では真、テストでは偽)

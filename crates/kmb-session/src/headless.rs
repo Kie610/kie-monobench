@@ -115,6 +115,8 @@ mod named_parameter_tests;
 mod open;
 mod pack;
 mod params;
+#[cfg(test)]
+mod save_name_tests;
 mod status;
 #[cfg(test)]
 mod unitless_number_tests;
@@ -400,6 +402,10 @@ impl Headless {
         note: &str,
         over: bool,
     ) -> Result<PathBuf, String> {
+        // 別の形式の拡張子の名前には、文書の拡張子を足して書く([`crate::document_path`])
+        let asked = path;
+        let path = path.map(crate::document_path);
+        let path = path.as_deref();
         let same = path.is_none_or(|p| Some(p) == self.path.as_deref());
         if !over && same && self.changed_elsewhere() {
             let p = self
@@ -415,11 +421,15 @@ impl Headless {
         }
         let p = match path {
             Some(p) => p.to_path_buf(),
-            None => self
-                .path
-                .clone()
-                .ok_or("保存先がありません(path を指定してください)")?,
+            None => crate::document_path(
+                self.path
+                    .as_deref()
+                    .ok_or("保存先がありません(path を指定してください)")?,
+            ),
         };
+        if asked.or(self.path.as_deref()) != Some(p.as_path()) {
+            log::info!("文書の拡張子を足して保存する: {}", p.display());
+        }
         // 版の履歴に縮小図も残す(形が無ければ絵なし)
         let made;
         let snap = match snap {

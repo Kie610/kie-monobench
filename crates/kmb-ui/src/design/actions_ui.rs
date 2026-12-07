@@ -878,7 +878,8 @@ impl Workspace {
             return;
         }
         if let Some(d) = &self.win.data_dir
-            && let Err(e) = kmb_session::save_settings(&self.win.extensions, d)
+            && let Err(e) =
+                kmb_session::save_settings(&self.win.extensions, d, &mut self.win.kept_settings)
         {
             log::warn!("設定を書けない: {e}");
             self.win.fail(e);
@@ -926,7 +927,10 @@ impl Workspace {
             _ if self.win.safe_mode => {
                 Some("安全モードなので、設定は今回だけ使い、ファイルには書きません".into())
             }
-            Some(d) => kmb_session::save_settings(&self.win.extensions, d).err(),
+            Some(d) => {
+                kmb_session::save_settings(&self.win.extensions, d, &mut self.win.kept_settings)
+                    .err()
+            }
             None => None,
         };
         true

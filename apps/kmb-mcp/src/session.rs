@@ -160,9 +160,13 @@ impl Session {
     /// 保存する。`path` を省くと開いた場所へ。既にあるファイルへの別名保存と、開いた後にほかで
     /// 書き換えられたファイルへの保存は `overwrite` が要る。
     pub fn save(&mut self, path: Option<&str>, overwrite: bool) -> Reply {
+        let mut asked = None;
         let p = match path {
             Some(s) => {
-                let p = self.resolve(s)?;
+                let named = self.resolve(s)?;
+                // 別の形式の拡張子の名前には文書の拡張子を足して書くので、足した名前で確かめる
+                let p = kmb_session::document_path(&named);
+                asked = Some(named);
                 if p.exists() && Some(p.as_path()) != self.work.path() && !overwrite {
                     return Err(format!(
                         "{} は既にあります(上書きするなら overwrite)",
@@ -176,7 +180,17 @@ impl Session {
         };
         // overwrite は、開いた後にほかで書き換えられたファイルへの上書きも許す
         let p = self.work.save_to(p.as_deref(), None, "", overwrite)?;
-        Ok(json!({"saved": p.display().to_string()}))
+        match asked.filter(|a| *a != p) {
+            Some(a) => Ok(json!({
+                "saved": p.display().to_string(),
+                "note": format!(
+                    "{} は文書の拡張子ではないので、文書の拡張子を足して設計の文書として保存した。\
+                     別の形式が要る時は書き出し(export)を使う",
+                    a.display()
+                ),
+            })),
+            None => Ok(json!({"saved": p.display().to_string()})),
+        }
     }
 
     /// パラメータの式を変える。なければ足す。
