@@ -371,6 +371,7 @@ async fn the_server_speaks_mcp() {
         "topology",
         "measure",
         "export",
+        "pack",
         "crash_reports",
     ] {
         assert!(names.contains(&n), "{n} がない: {names:?}");
@@ -745,6 +746,74 @@ fn settings_and_the_undo_history_are_reachable() {
     );
     s.undo().unwrap();
     assert_eq!(s.history()["undone"], json!(["width を 70 mm に変更"]));
+}
+
+// 基準部品(60×40×10 の板、中央に径 8 の穴、上面に中心 (47, 20)・径 10・高さ 5 のボス、四隅に穴)で確かめる:
+// - 2 つの円柱の面の最短は、形そのもので詰めた値(穴の壁とボスの壁は z = 10 で 17 − 4 − 5 = 8)
+// - 点の内外を聞く操作が、穴の中・材料の中・ボスの中・面の上・外を答える
+#[test]
+fn the_shortest_distance_uses_the_true_shape_and_a_point_can_be_classified() {
+    let mut s = Session::new(temp_root("exact"));
+    s.sample(false, false).unwrap();
+    let topo = s.topology(None).unwrap();
+    let body = &topo["bodies"][0];
+    let id = body["id"].as_u64().unwrap();
+    let cylinder = |r: f64| {
+        body["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["shape"]["type"] == "cylinder"
+                    && (f["shape"]["value"]["radius"].as_f64().unwrap() - r).abs() < 1e-3
+            })
+            .unwrap_or_else(|| panic!("半径 {r} の円柱が無い: {body}"))["name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let face = |name: String| MeasureTarget {
+        body: Some(id),
+        face: Some(name),
+        edge: None,
+        center: None,
+        point: None,
+    };
+    let r = s
+        .measure(&[face(cylinder(4.0)), face(cylinder(5.0))], Some("min"))
+        .unwrap();
+    let line = &r["line"];
+    let p = |i: usize| -> [f64; 3] { serde_json::from_value(line[i].clone()).unwrap() };
+    let d = (0..3)
+        .map(|i| (p(1)[i] - p(0)[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    // 網から求め直した円柱では 1e-7 ほどずれる
+    assert!((d - 8.0).abs() < 1e-9, "{d} {r}");
+
+    let mut side = |at: [f64; 3]| -> String {
+        let r = s
+            .run_action("inspect.point_side", None, None, &json!({"at": at}), None)
+            .unwrap();
+        let text = r["message"].as_str().unwrap().to_string();
+        let row = text.lines().nth(2).unwrap_or_else(|| panic!("{text}"));
+        ["面の上", "内", "外"]
+            .into_iter()
+            .find(|w| row.split_whitespace().any(|c| c == *w))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_string()
+    };
+    assert_eq!(side([30.0, 20.0, 5.0]), "外", "中央の穴の中");
+    assert_eq!(side([4.0, 4.0, 5.0]), "外", "四隅の穴の中");
+    assert_eq!(side([50.0, 10.0, 5.0]), "内");
+    assert_eq!(side([47.0, 20.0, 12.0]), "内", "ボスの中");
+    assert_eq!(side([50.0, 10.0, 10.0]), "面の上");
+    assert_eq!(side([100.0, 0.0, 0.0]), "外");
+    // 点を数で指さないと断る
+    let e = s
+        .run_action("inspect.point_side", None, None, &json!({}), None)
+        .unwrap_err();
+    assert!(e.message.contains("at"), "{e}");
 }
 
 // 同じ見本と面の一覧で確かめる(文書を変える穴は最後):
@@ -1320,6 +1389,56 @@ fn the_app_tool_reaches_a_running_screen_and_returns_its_picture() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 確かめること: 人が画面で開いた文書のフォルダへは、許しの外でも保存できる(その回だけ自動で
+/// 許す)。ほかのフォルダは今までどおり断る。画面が無ければ許しは増えない。
+#[test]
+fn saving_next_to_the_document_open_on_the_screen_is_allowed() {
+    let base = temp_root("screen-folder");
+    let (work, doc, other, data) = (
+        base.join("work"),
+        base.join("doc"),
+        base.join("other"),
+        base.join("data"),
+    );
+    for d in [&work, &doc, &other, &data] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let next_to = doc.join("b.kmb").display().to_string();
+    let mut s = Session::new(work.clone()).with_data_dir(data.clone());
+    s.sample(false, false).unwrap();
+    // 画面が無い間は断る
+    let e = s.save(Some(&next_to), false).unwrap_err();
+    assert!(e.message.contains("外"), "{}", e.message);
+    // 画面の代わり: 今のタブで doc/a.kmb を開いている
+    let (tx, rx) = std::sync::mpsc::channel::<kmb_session::live::Request>();
+    let l = kmb_session::live::Listener::start(&data, tx, || {}).unwrap();
+    let opened = doc.join("a.kmb").display().to_string();
+    let screen = std::thread::spawn(move || {
+        while let Ok(r) = rx.recv() {
+            assert_eq!(r.tool, "status");
+            r.reply.send(Ok(json!({ "file": opened }))).unwrap();
+        }
+    });
+    let saved = s.save(Some(&next_to), false).unwrap();
+    assert!(doc.join("b.kmb").is_file(), "{saved}");
+    let doc_dir = doc.canonicalize().unwrap();
+    assert!(s.roots().dirs().contains(&doc_dir));
+    // 許したフォルダの中なら、続けて書き出しても画面に聞き直さずに通る
+    s.save(Some(&doc.join("c.kmb").display().to_string()), false)
+        .unwrap();
+    // 画面で開いていないフォルダは断り、許しも増えない
+    let n = s.roots().dirs().len();
+    let e = s
+        .save(Some(&other.join("d.kmb").display().to_string()), false)
+        .unwrap_err();
+    assert!(e.message.contains("外"), "{}", e.message);
+    assert_eq!(s.roots().dirs().len(), n);
+    assert!(!other.join("d.kmb").exists());
+    drop(l);
+    screen.join().unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// `cell` を省けば操作の既定(設定の格子と荒削りの格子)に任せ、画面の無い同じ道で走らせた結果と
 /// 同じになる。
 #[test]
@@ -1678,15 +1797,19 @@ fn a_parameter_gets_its_comment_and_unit_from_the_ai() {
     let p = |s: &Session| s.work.doc().data().param_by_name("pitch").cloned().unwrap();
     assert_eq!(p(&s).comment, "穴の間隔");
     assert_eq!(p(&s).unit, kmb_core::ParamUnit::Length);
-    // 式とコメントを変えるのは 1 回で取り消せる。省いた単位は今のまま
+    // 式とコメントを変えるのは 1 回で取り消せる。省いた単位は今のまま。長さのパラメータに数だけを
+    // 打つと、画面のパラメータの表と同じく文書の単位を付ける
     let depth = s.work.doc().undo_depth();
     s.set_param_info("pitch", "4", Some("間隔"), None).unwrap();
     assert_eq!(s.work.doc().undo_depth(), depth + 1);
-    assert_eq!((p(&s).expr.as_str(), p(&s).comment.as_str()), ("4", "間隔"));
+    assert_eq!(
+        (p(&s).expr.as_str(), p(&s).comment.as_str()),
+        ("4 mm", "間隔")
+    );
     assert_eq!(p(&s).unit, kmb_core::ParamUnit::Length);
     // 知らない単位は断り、文書を変えない
     assert!(s.set_param_info("pitch", "5", None, Some("feet")).is_err());
-    assert_eq!(p(&s).expr, "4");
+    assert_eq!(p(&s).expr, "4 mm");
 }
 
 #[test]
@@ -2062,4 +2185,56 @@ fn sketch_entities_are_found_by_conditions() {
         .is_err()
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pack_shares_the_session_and_enforces_the_allowed_output_folder() {
+    assert!(
+        serde_json::from_value::<crate::server::PackArg>(
+            json!({"path":"delivery.zip","shet":false})
+        )
+        .is_err()
+    );
+    let root = temp_root("pack");
+    let mut s = Session::new(root.clone());
+    s.sample(false, false).unwrap();
+    let before = s.document().to_json();
+    let r = s
+        .pack("delivery.zip", kmb_session::PackOptions::default())
+        .unwrap();
+    assert!(r["included"].as_array().unwrap().len() >= 2);
+    assert!(r["skipped"].as_array().unwrap().len() == 2);
+    assert!(
+        s.pack("../outside.zip", kmb_session::PackOptions::default())
+            .is_err()
+    );
+    s.open("delivery.zip").unwrap();
+    assert!(s.status()["file"].is_null());
+    assert_eq!(s.document().to_json(), before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Claude 011-2: AI も質量の慣性と主軸を読め、組立全体の質量特性の表を操作で出せる。
+/// 表の組立全体の質量は、ボディごとの質量の和と合う。
+#[test]
+fn the_ai_reads_inertia_and_the_mass_properties_table() {
+    let mut s = Session::new(temp_root("inertia"));
+    s.sample(true, false).unwrap();
+    let bodies = s.mass().unwrap();
+    let b = &bodies[0];
+    let m = b["principal_moments"].as_array().expect("主慣性").clone();
+    assert!(m.iter().all(|v| v.as_f64().unwrap() > 0.0), "{b}");
+    assert!(b["mass_inertia"][0][0].as_f64().unwrap() > 0.0, "{b}");
+    let total: f64 = bodies
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["mass"].as_f64())
+        .sum();
+    let r = s
+        .run_action("asm.mass_props", None, None, &Value::Null, None)
+        .unwrap();
+    let text = r.to_string();
+    assert!(text.contains("組立全体"), "{r}");
+    assert!(text.contains(&format!("{total:.1}")), "{total} {r}");
 }

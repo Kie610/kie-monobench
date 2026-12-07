@@ -41,7 +41,7 @@ pub(crate) enum Sec {
     Keys,
     Keycast,
     Autosave,
-    /// 読み込み(STEP を立てるか聞く)
+    /// 読み込み(上向きの軸を変えるか聞く)
     Import,
     /// 描画(3D のビューの描き方・細かさ。U26)
     Render,
@@ -90,7 +90,10 @@ fn sec_words(s: &Sec) -> (&'static str, &'static str) {
             "操作の表示 押したキー キー マウス 3D マウス 録画 動画 解説 画面に出す",
         ),
         Sec::Autosave => ("自動保存", "保存 間隔 分 写し 落ちた 戻す"),
-        Sec::Import => ("読み込み", "STEP 読み込む 立てる Y が上 Z が上 向き"),
+        Sec::Import => (
+            "読み込み",
+            "STEP IGES 読み込む 立てる Y が上 Z が上 向き import upright",
+        ),
         Sec::Render => (
             "描画",
             "描画 グラフィックス 軽さ優先 標準 見た目優先 GPU CPU 細かさ アンチエイリアス \
@@ -291,7 +294,7 @@ impl Workspace {
             return;
         }
         // 文書ごとに持つ設定(レンダリングのシーン)は今の文書の値
-        let groups = self.cur.work.settings();
+        let groups = self.all_settings();
         let all = pages(
             &groups
                 .iter()
@@ -440,6 +443,18 @@ impl Workspace {
             self.settings.open = false;
             self.settings.key_capture = None;
         }
+    }
+
+    /// 計算の拡張と編集器が持つ設定を、同じ欄の描き方で並べる。
+    pub(crate) fn all_settings(&self) -> Vec<kmb_core::Settings> {
+        let mut groups = self.cur.work.settings();
+        groups.extend(
+            self.cur
+                .editors
+                .iter()
+                .flat_map(|e| e.settings(&|id| self.win.t(id))),
+        );
+        groups
     }
 
     /// 節が検索に当たるか。

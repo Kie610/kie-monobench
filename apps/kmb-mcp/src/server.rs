@@ -16,7 +16,7 @@ pub struct Server {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ImportArg {
-    /// 作業フォルダからの相対パス(作業フォルダと --allow で許したフォルダの外は不可)
+    /// 作業フォルダからの相対パス(作業フォルダと --allow で許したフォルダと、画面で開いている文書のフォルダの外は不可)
     pub path: String,
     /// 真なら、Y が上で作られた形を X 軸のまわりに 90 度回して Z が上に立てる(他の CAD の多くは Y が上)
     #[serde(default)]
@@ -68,7 +68,7 @@ pub struct MaterialArg {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct PathArg {
-    /// 作業フォルダからの相対パス(作業フォルダと --allow で許したフォルダの外は不可)
+    /// 作業フォルダからの相対パス(作業フォルダと --allow で許したフォルダと、画面で開いている文書のフォルダの外は不可)
     pub path: String,
 }
 
@@ -92,7 +92,7 @@ pub struct SampleArg {
 pub struct SaveArg {
     /// 保存先。省くと開いたファイルへ上書き
     pub path: Option<String>,
-    /// 別のファイルが既にあっても上書きする
+    /// 別のファイルが既にあっても、開いた後にほかで書き換えられていても上書きする
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -267,6 +267,19 @@ pub struct GroupArg {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PackArg {
+    /// 書き出すzipの場所
+    pub path: String,
+    /// G-codeを入れる(省くと真)
+    pub gcode: Option<bool>,
+    /// HTMLの段取り表を入れる(省くと真)
+    pub sheet: Option<bool>,
+    /// ボディごとのSTEPを入れる(省くと偽)
+    pub models: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct ExportArg {
     /// 書き出し先。拡張子で形式を決める(.stl・.step・.stp・.3mf・.glb・.dxf・.svg(今の視点の線)・
     /// .png・.mp4・.gif(レンダリング))
@@ -363,7 +376,8 @@ pub struct AppArg {
     /// 画面の道具: status(今のタブの文書の要約と選んでいる物)・screenshot・probe(screenshot の絵の
     /// 画素に見えている面・点・法線)・selection・
     /// set_param・add_param・set_value・undo・redo・actions(操作の一覧と引数の宣言)・run(操作を
-    /// ID で実行する。画面のボタンと同じ道)。画面の部品を名前で探し、人と同じマウスと
+    /// ID で実行する。画面のボタンと同じ道)。stop(走っている再計算を止める。計算できた所までの形を
+    /// 出し、文書は変えない)・recompute(止めた再計算をもう一度行う)。画面の部品を名前で探し、人と同じマウスと
     /// キーの入力で操作する道具: ui_tree・ui_find・ui_click・ui_type・ui_key・ui_select・ui_pick・
     /// ui_expect。コマンド欄のコマンドを流す: command(1 行)・script(何行も。途中で失敗したら
     /// 残りは流さない。コマンドの一覧はコマンド `help`)。running(受けてまだ答えていない頼みの一覧。
@@ -662,7 +676,7 @@ tools! {
     fn open(s, a: PathArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.open(&a.path);
     "基準部品の文書で始める(cam=true で加工も入れる)"
     fn sample(s, a: SampleArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.sample(a.cam, a.three_d);
-    "文書を JSON のファイルに保存し、保存先を saved で返す。path を省くと開いたファイル(または前に保存した場所)へ上書きし、どちらも無ければ失敗する。path に別の既存ファイルを指すと、overwrite が真の時だけ上書きする。直前の版は .bak に残る"
+    "文書を JSON のファイルに保存し、保存先を saved で返す。path を省くと開いたファイル(または前に保存した場所)へ上書きし、どちらも無ければ失敗する。path に別の既存ファイルを指すと、overwrite が真の時だけ上書きする。開いた後にファイルがほかで(画面・CLI など)書き換えられていたら保存せずに断り(status の changed_elsewhere)、overwrite が真の時だけその変更を消して上書きする。直前の版は .bak に残る"
     fn save(s, a: SaveArg) outside "保存は batch の外で(途中の形を保存しないため)" => s.save(a.path.as_deref(), a.overwrite);
     "パラメータの式を変える(なければ足す)。comment と unit を渡すと表のコメントと単位も入れる。スケッチの寸法の名前(d1 など。status の dimensions)なら、その寸法の式を変える。形状と加工の経路は作り直される"
     fn set_param(s, a: ParamArg) value => s.set_param_info(&a.name, &a.expr, a.comment.as_deref(), a.unit.as_deref());
@@ -734,7 +748,7 @@ tools! {
     fn actions(s, a: ActionsArg) edit => Ok(s.actions(a.selected));
     "モジュールの操作を実行する(actions の id)。文書を変える操作は status と added を返す"
     fn run_action(s, a: RunActionArg) edit => s.run_action_at(&a.id, a.selected, a.file.as_deref(), &a.args, a.out.as_deref());
-    "残ったボディの名前、体積(mm³)、表面積(mm²)、外形(mm)、重心(mm)。材料を付けたボディは材料・密度(g/cm³)・質量(g)も"
+    "残ったボディの名前、体積(mm³)、表面積(mm²)、外形(mm)、重心(mm)。材料を付けたボディは材料・密度(g/cm³)・質量(g)と、重心のまわりの慣性 mass_inertia(kg·mm²)・主慣性 principal_moments・主軸 principal_axes も。組立全体・部品ごと・剛性グループごとの合成は actions の「質量特性」の操作"
     fn mass(s) edit => s.mass();
     "ボディに物理材料を付ける(取り消せる)。質量(mass)と外観の既定の色に使い、加工のセットアップの材料の既定にもなる"
     fn set_material(s, a: MaterialArg) edit => s.set_material(a.body, &a.material);
@@ -744,6 +758,11 @@ tools! {
     fn measure(s, a: MeasureArg) edit => s.measure(&a.targets, a.basis.as_deref());
     "残ったボディの絵(PNG)。画面の 3D のビューの明るい見た目で、平行投影で全体が入るように描く(格子・寸法・スケッチは描かない)。view で向き、faces・edges で topology の面と辺を目立たせる。説明に 1 mm の画素数(px_per_mm)。out で PNG を書き出す"
     fn screenshot(s, a: ScreenshotArg) picture => s.screenshot(&a);
+    "文書・セットアップごとのG-code・HTMLの段取り表をzipにまとめて渡す。modelsが真ならボディごとのSTEPも入れる。入れられなかった物は理由の一覧で返す"
+    fn pack(s, a: PackArg) edit => {
+        let defaults = kmb_session::PackOptions::default();
+        s.pack(&a.path, kmb_session::PackOptions { gcode: a.gcode.unwrap_or(defaults.gcode), sheet: a.sheet.unwrap_or(defaults.sheet), models: a.models.unwrap_or(defaults.models) })
+    };
     "見えているボディを書き出す。拡張子で形式を決める(STL・STEP・3MF・OBJ の .obj・glTF の .glb・今の視点の DXF と SVG・レンダリングの .png と動画)。each が真ならボディごとに別のファイル(部品.stl → 部品-ボディ1.stl)。ほかの書き出し(隠れ線つきの DXF など)は action に操作の ID"
     fn export(s, a: ExportArg) edit => s.export(&a.path, a.action.as_deref(), a.view.as_ref(), a.tolerance, a.each);
     "セットアップの G-code を作る(既定は Carvera Air、post で WASM のポストのプラグインも使える)"
@@ -765,7 +784,9 @@ impl ServerHandler for Server {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "kieMonoBench の文書を操作する。まず status で状態を見る。status の値は単位つきで、長さは\
+                "kieMonoBench の文書を操作する。まず status で状態を見る。app 以外の道具は、この中の画面の無い\
+                 kieMonoBench の文書に効き、動いている画面で開いている文書とは別(どちらに効くかと、画面が待ち受けて\
+                 いるかは status の target)。動いている画面へは app の道具で頼む。status の値は単位つきで、長さは\
                  文書の単位(status の units。既定は mm)。式に数だけを書くと、その単位を補う。\
                  道具の数の引数(径・距離・座標・measure・mass など)はいつも mm。\
                  変更するとすぐ再計算され、止まった機能は status の reason に理由が出る。",

@@ -19,14 +19,19 @@ extern "C" {
 
 typedef struct JcBrep JcBrep;
 
-/* 輪郭の 1 区間。座標はスケッチの平面の 2D 座標。角度はラジアンで、円弧は start から end へ反時計回り。 */
-enum { JC_SEG_LINE = 0, JC_SEG_ARC = 1, JC_SEG_CIRCLE = 2 };
+/* 輪郭の 1 区間。座標はスケッチの平面の 2D 座標。角度はラジアンで、円弧は start から end へ反時計回り。
+ * JC_SEG_NURBS は平面の上の有理 B スプライン(楕円・スプライン・円錐曲線)。節点は端を含む全部
+ * (count + degree + 1 個)、points は x, y, 重み を count 組。指す配列は呼び出しの間だけ生きていればよい。 */
+enum { JC_SEG_LINE = 0, JC_SEG_ARC = 1, JC_SEG_CIRCLE = 2, JC_SEG_NURBS = 3 };
 typedef struct JcSegment {
     int32_t kind;
     double a[2], b[2];      /* 直線の両端 */
     double center[2];       /* 円弧・円 */
     double radius;
     double start, end;      /* 円弧 */
+    uint32_t degree, count; /* 有理 B スプライン */
+    const double* knots;
+    const double* points;
 } JcSegment;
 
 /* 平面: origin, x_axis, y_axis(法線は x × y)。 */
@@ -63,12 +68,17 @@ typedef struct JcArcEdge {
     int32_t convex;
 } JcArcEdge;
 
-/* has_centroid = 0 なら重心は求められなかった(閉じた立体でないなど)。 */
+/* has_centroid = 0 なら重心と慣性は求められなかった(閉じた立体でないなど)。
+   慣性は密度 1 で、点 inertia_origin を通り世界の軸に平行な軸のまわりの値。moments は
+   ∫(y²+z²)・∫(z²+x²)・∫(x²+y²)、products は ∫yz・∫zx・∫xy(正の積分のまま)。 */
 typedef struct JcMassProps {
     double volume, area;
     double min[3], max[3];
     double centroid[3];
     int32_t has_centroid;
+    double inertia_origin[3];
+    double moments[3];
+    double products[3];
 } JcMassProps;
 
 /* 三角形の網。tri_face は jc_faces の添字。edge_counts[i] 個ずつの点が edge_points に並ぶ。 */
@@ -82,6 +92,7 @@ typedef struct JcMesh {
     size_t edge_count;
     uint32_t* edge_counts;  /* edge_count */
     float* edge_points;     /* 合計点数 * 3 */
+    size_t failed_faces;    /* 網にできず抜いた面の数 */
 } JcMesh;
 
 const char* jc_last_error(void);
@@ -178,6 +189,8 @@ typedef struct JcStepFace {
 } JcStepFace;
 /* 面を辺の曲線で切り抜いて縫い、閉じた立体にする。失敗した面の添字を *failed に書く(面でなければ -1)。 */
 int jc_step_solid(const JcStepFace* faces, size_t count, double tolerance, int32_t* failed, JcBrep** out);
+int jc_iges_face(const JcStepFace* face, int32_t uv, double tolerance, JcBrep** out);
+int jc_iges_stitch(const JcBrep* const* faces, size_t count, double tolerance, int32_t mode, JcBrep** out);
 
 int jc_face_count(const JcBrep* brep, size_t* out);
 /* 面を out[0..cap] に書く。cap は jc_face_count 以上にすること。
@@ -192,8 +205,21 @@ int jc_set_face_tags(JcBrep* brep, const int64_t* tags, size_t count);
 /* 辺の一覧。*out は jc_free_buffer で消す。 */
 int jc_edges(const JcBrep* brep, JcEdge** out, size_t* count);
 void jc_free_buffer(void* p);
-/* 面 face(jc_faces の添字)から点 p までの距離。 */
+/* 面 face(jc_faces の添字)の、点 p にいちばん近い所での外向きの法線と、p までの距離。 */
+int jc_face_normal(const JcBrep* brep, size_t face, const double p[3], double out[3]);
 int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double* out);
+/* 面 face の境目の中で、点 p にいちばん近い点と距離。 */
+int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double out[3], double* dist);
+/* 点 at にいちばん近い辺の番号(形の辺の一覧の順。jc_edge_closest に渡す)。 */
+int jc_edge_near(const JcBrep* brep, const double at[3], size_t* out);
+/* 辺 edge(jc_edge_near の番号)の上で、点 p にいちばん近い点と距離。 */
+int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double out[3], double* dist);
+/* 面 f0 と f1 の境目の辺を、長さで等しい間隔の count 点(両端を含む)で評価する。out は 9×count 個で、
+   点ごとに位置・1 階・2 階の微分。向きは面 f0 の外から見て f0 が左になる向き。 */
+int jc_edge_jets(const JcBrep* brep, size_t f0, size_t f1, size_t count, double* out);
+/* 面 face の曲面の上で、点 points(3×count 個)のそれぞれにいちばん近い点を評価する。out は 21×count 個で、
+   点ごとに位置・su・sv・suu・suv・svv・外向きの単位の法線。 */
+int jc_face_jets(const JcBrep* brep, size_t face, const double* points, size_t count, double* out);
 /* 円の辺の一覧。*out は jc_free_buffer で消す。 */
 int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count);
 

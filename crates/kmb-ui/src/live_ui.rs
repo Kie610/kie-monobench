@@ -46,6 +46,10 @@ pub(crate) struct LiveLink {
     pub(crate) mark: Option<AiMark>,
     /// 待ち受けを立てられなかった理由(設定に出す)
     pub failed: Option<String>,
+    /// 文書を開く頼みの口(AI の設定に関わらず立てる。2 つ目の起動が開く文書を渡してくる)
+    open_port: Option<(Listener, mpsc::Receiver<Request>)>,
+    /// 開く頼みの口を立てられなかった(立て直さない。ログに残す)
+    open_failed: bool,
 }
 
 /// 「接続中」と見なす長さ(要求ごとにつなぐので、最後の要求からの時間で見る)。
@@ -55,6 +59,11 @@ const WROTE_FOR: Duration = Duration::from_secs(5);
 /// AI が変えた所を光らせる長さ。終わりの方で薄くする
 const MARK_FOR: Duration = Duration::from_millis(1800);
 const MARK_FADE: f32 = 0.6;
+
+/// 文書の変更と部品の押下に共通の、経過時間から決める光の強さ。
+pub(crate) fn mark_strength(age: Duration) -> Option<f32> {
+    (age < MARK_FOR).then(|| ((MARK_FOR - age).as_secs_f32() / MARK_FADE).min(1.0))
+}
 
 /// 文書を変えた要求の、変える前の機能(再計算が終わってから比べて印を付ける)。
 struct Pending {
@@ -112,8 +121,56 @@ impl Workspace {
         self.win.message = Some("Claude との接続を切りました".into());
     }
 
+    /// 文書を開く頼みの口: データフォルダがあれば立て、届いた頼みの文書をタブで開いて窓を前に出す。
+    /// 頼みのパスは 2 つ目の起動が人の操作(エクスプローラーで開く)で受けた物で、AI の頼みではない
+    /// ので、AI に許したフォルダでは限らない。
+    fn open_port_tick(&mut self) {
+        if self.live.open_port.is_none()
+            && !self.live.open_failed
+            && let Some(dir) = self.win.data_dir.clone()
+        {
+            let (tx, rx) = mpsc::channel();
+            let ctx = self.win.repaint.clone();
+            match Listener::start_open(&dir, tx, move || {
+                if let Some(c) = &ctx {
+                    c.request_repaint();
+                }
+            }) {
+                Ok(l) => self.live.open_port = Some((l, rx)),
+                Err(e) => {
+                    log::warn!("開く頼みの口を立てられません: {e}");
+                    self.live.open_failed = true;
+                }
+            }
+        }
+        let reqs: Vec<Request> = match &self.live.open_port {
+            Some((_, rx)) => rx.try_iter().collect(),
+            None => return,
+        };
+        for r in reqs {
+            let path = std::path::PathBuf::from(r.args["path"].as_str().unwrap_or_default());
+            log::info!("開く頼み: {}", path.display());
+            let answer = if r.tool != live::OPEN_TOOL {
+                Err(format!("{} は受けません", r.tool))
+            } else if !path.is_file() {
+                Err(format!("{} が見つかりません", path.display()))
+            } else if self.open_in_tab(&path) {
+                Ok(json!({ "opened": path.display().to_string() }))
+            } else {
+                Err(format!("{} を開けません", path.display()))
+            };
+            // 開く頼みは人がほかの所で文書を開いた時に来るので、窓を前に出す
+            if let Some(c) = &self.win.repaint {
+                c.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                c.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            let _ = r.reply.send(answer);
+        }
+    }
+
     /// 毎フレーム: 設定に合わせて待ち受けを立てる・止める。届いた要求を処理する。
     pub(crate) fn live_tick(&mut self) {
+        self.open_port_tick();
         let want = self.win.layout.ai_live && self.win.data_dir.is_some();
         if !want && self.live.listener.is_some() {
             self.live.listener = None;
@@ -319,12 +376,9 @@ impl Workspace {
     /// AI が変えた所の光の強さ(0〜1)。光らせ終えていれば `None`。
     fn mark_glow(&self, ctx: &egui::Context) -> Option<(&AiMark, f32)> {
         let m = self.live.mark.as_ref()?;
-        let t = m.at.elapsed();
-        if t >= MARK_FOR {
-            return None;
-        }
+        let strength = mark_strength(m.at.elapsed())?;
         ctx.request_repaint();
-        Some((m, ((MARK_FOR - t).as_secs_f32() / MARK_FADE).min(1.0)))
+        Some((m, strength))
     }
 
     /// 機能 `id`(ブラウザの行ならそのボディ `root` も)を、AI が変えたので今光らせる強さ。
@@ -417,7 +471,9 @@ impl Workspace {
             "ui_find" | "ui_tree" | "ui_click" | "ui_type" | "ui_key" | "ui_select" | "ui_pick"
             | "ui_expect" | "command" | "script" => {
                 let text = ui_tool_script(tool, a)?;
-                return self.run_script(&text).map(Answer::AfterScript);
+                return self
+                    .run_script_from(&text, crate::cmdline::InputOrigin::Mcp)
+                    .map(Answer::AfterScript);
             }
             "set_param" => {
                 let (name, expr) = (need("name")?, need("expr")?);
@@ -488,6 +544,13 @@ impl Workspace {
             }
             "undo" => self.undo(),
             "redo" => self.redo(),
+            // 走っている再計算を止める(下の帯の「中止」と同じ口)。止まるのを待たずに答える
+            "stop" => {
+                let stopped = self.stop_recompute();
+                return Ok(Answer::Now(json!({ "stopped": stopped })));
+            }
+            // 止めた再計算をもう一度行う(下の帯の「再計算」と同じ)。終わってから答える
+            "recompute" => self.recompute_again(),
             // 操作の一覧(引数の宣言つき)と、操作を ID で実行する(画面のボタンと同じ道。CLI の
             // `kmb actions`・`kmb run` と同じ引数の形)
             "actions" => return Ok(Answer::Now(json!({ "actions": self.actions() }))),
@@ -518,7 +581,9 @@ impl Workspace {
                 ));
             }
         }
-        if !matches!(tool, "undo" | "redo") && self.cur.work.doc().undo_depth() == before {
+        if !matches!(tool, "undo" | "redo" | "recompute")
+            && self.cur.work.doc().undo_depth() == before
+        {
             return Err("文書は変わりませんでした".into());
         }
         Ok(Answer::AfterRecompute)
@@ -578,6 +643,10 @@ impl Workspace {
                     }
                     Some(kmb_core::FeatureStatus::Suppressed) => ("suppressed", None),
                     Some(kmb_core::FeatureStatus::RolledBack) => ("rolled_back", None),
+                    Some(kmb_core::FeatureStatus::Stopped) => (
+                        "stopped",
+                        Some("再計算を止めたので計算していません".to_string()),
+                    ),
                     None => ("unknown", None),
                 };
                 o["status"] = json!(state);
@@ -607,9 +676,16 @@ impl Workspace {
             "values": values,
             "selection": self.live_selection(),
             "human_editing": self.human_editing(),
+            "ui_glow": self.win.repaint.as_ref().map_or_else(|| json!([]), |ctx| {
+                ctx.plugin_opt::<crate::drive::UiDriver>().map_or_else(|| json!([]), |driver| {
+                    driver.lock().glow_status(ctx.pixels_per_point(), ctx.content_rect(), Instant::now())
+                })
+            }),
             "can_undo": self.cur.work.doc().can_undo(),
             "can_redo": self.cur.work.doc().can_redo(),
             "running": kmb_session::live::running_json(&self.live_running()),
+            "target": kmb_session::live::screen_target(),
+            "changed_elsewhere": self.cur.work.changed_elsewhere(),
         })
     }
 

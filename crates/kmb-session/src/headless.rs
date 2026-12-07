@@ -10,6 +10,8 @@ use kmb_core::{
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// ボディごとの測定値。ソリッドには体積と質量、面のボディには面積と外形を返す。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -31,6 +33,15 @@ pub struct BodyMass {
     /// 質量(g)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mass: Option<f64>,
+    /// 重心のまわりの質量の慣性テンソル(kg·mm²。`inertia` は密度 1 の mm⁵)。密度と慣性があれば
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mass_inertia: Option<kmb_core::kernel::InertiaTensor>,
+    /// 主慣性モーメント(kg·mm²、小さい順)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal_moments: Option<[f64; 3]>,
+    /// 主軸(長さ 1。`principal_moments` と同じ並び)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal_axes: Option<[kmb_core::kernel::P3; 3]>,
 }
 
 /// 面のボディの測定値。体積と質量の項目を持たない。
@@ -97,16 +108,30 @@ pub enum Ran {
 mod actions;
 mod active;
 mod background;
+#[cfg(test)]
+mod disk_tests;
+#[cfg(test)]
+mod named_parameter_tests;
+mod open;
+mod pack;
 mod params;
 mod status;
+#[cfg(test)]
+mod unitless_number_tests;
+mod view;
 pub use active::Settled;
-pub use background::{After, Polled, Recomputed};
+pub use background::{After, Polled, Recomputed, Stopper};
+pub use open::OpenedDocument;
+pub use pack::{OpenedDesign, PackOptions, PackSkipped, Packed, load_design};
 
 /// 開いている文書。CLI・MCP は変更のたびにその場で再計算する。画面は裏で再計算する
 /// ([`Headless::in_background`])。
 pub struct Headless {
     doc: Document,
     path: Option<PathBuf>,
+    view: crate::doc_view::DocView,
+    /// None は CLI・MCP の自動選択、Some(None) は画面の保存なし。
+    view_directory: Option<Option<PathBuf>>,
     modules: Modules,
     report: RecomputeReport,
     /// 次の計算でも捨てずに残させる形(画面に出している形。計算が失敗しても出し続けるため、M27)
@@ -126,6 +151,11 @@ pub struct Headless {
     /// 開いた文書の参照に前の版の伸びた面の名前が残っているかもしれない(次の計算の結果で今の名前に
     /// 直す。[`Headless::rename_old_faces`])
     old_names: bool,
+    /// 利用者が再計算を止める印([`Headless::stop_recompute`]・[`Headless::stopper`])。計算を
+    /// 終えるたびに下ろす
+    halt: Arc<AtomicBool>,
+    /// 開いた時・保存した時の保存先のファイルの控え(ほかで書き換えられたかを見る。[`crate::disk`])
+    disk: Option<crate::disk::DiskStamp>,
 }
 
 /// 作り直しを後へ回す様子。
@@ -148,24 +178,55 @@ impl Headless {
         // 古い版の文書の、読むボディを固定する印のうち要らない物を外す(読む形は変わらない)
         doc.release_pins(&modules.registry);
         let report = doc.recompute(&modules.registry, modules.kernel.as_ref());
-        let mut h = Headless {
-            doc,
-            path,
-            modules,
-            report,
-            keep: vec![],
-            background: None,
-            active: Default::default(),
-            recomputes: 1,
-            hold: Hold::Off,
-            creating: None,
-            just_hidden: BTreeSet::new(),
-            old_names: true,
-        };
+        let mut h = Self::uncomputed(modules, doc, path);
+        h.report = report;
+        h.recomputes = 1;
         if h.rename_old_faces() {
             h.recompute();
         }
         h
+    }
+
+    /// 再計算前の状態。ファイルを読み取る準備では、今の文書の形を捨てないため計算しない。
+    fn uncomputed(modules: Modules, doc: Document, path: Option<PathBuf>) -> Self {
+        Self {
+            doc,
+            path,
+            view: Default::default(),
+            view_directory: None,
+            modules,
+            report: RecomputeReport::default(),
+            keep: vec![],
+            background: None,
+            active: Default::default(),
+            recomputes: 0,
+            hold: Hold::Off,
+            creating: None,
+            just_hidden: BTreeSet::new(),
+            old_names: true,
+            halt: Default::default(),
+            disk: None,
+        }
+        .stamped()
+    }
+
+    fn stamped(mut self) -> Self {
+        self.stamp_disk();
+        self
+    }
+
+    /// 保存先のファイルの今の控えを取る(開いた・保存した・保存先を変えた時)。
+    fn stamp_disk(&mut self) {
+        self.disk = self.path.as_deref().and_then(crate::disk::DiskStamp::read);
+    }
+
+    /// 開いた時か最後に保存した時の後で、保存先のファイルがほかで(別の画面・CLI・AI が)書き換え
+    /// られたか。保存先が無いか、開いた時にファイルが無かった時は `false`。
+    pub fn changed_elsewhere(&self) -> bool {
+        match (&self.path, &self.disk) {
+            (Some(p), Some(d)) => d.changed(p),
+            _ => false,
+        }
     }
 
     /// 開いた後の最初の計算の結果で、前の版の伸びた面の名前の参照を今の名前に直す
@@ -178,10 +239,37 @@ impl Headless {
                 > 0
     }
 
-    /// ファイルを開く。
+    /// ファイルを開く。DXF とzipは保存先の無い新しい設計、文書の形式は保存済みの設計として読む。
     pub fn open(modules: Modules, path: &Path) -> Result<Self, kmb_core::Problem> {
-        let doc = crate::load(path)?;
-        Ok(Self::with_document(modules, doc, Some(path.to_path_buf())))
+        let opened = Self::prepare_open(modules.clone(), path, Document::new())?;
+        Ok(Self::with_document(modules, opened.document, opened.path))
+    }
+
+    /// 開いて計算する。`limit` を過ぎても計算が終わらなければ止める([`Self::stop_recompute`] と
+    /// 同じ止め方。止めた機能から後ろは計算していない状態になる)。CLI の `recompute --stop-after`。
+    pub fn open_within(
+        modules: Modules,
+        path: &Path,
+        limit: std::time::Duration,
+    ) -> Result<Self, kmb_core::Problem> {
+        let opened = Self::prepare_open(modules.clone(), path, Document::new())?;
+        let mut doc = opened.document;
+        doc.release_pins(&modules.registry);
+        let mut h = Self::uncomputed(modules, doc, opened.path);
+        let stopper = h.stopper();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                log::info!(
+                    "再計算が {:.1} 秒で終わらないので止める",
+                    limit.as_secs_f64()
+                );
+                stopper.stop();
+            }
+        });
+        h.recompute();
+        drop(done);
+        Ok(h)
     }
 
     /// 文書を入れ替える(開く、見本)。裏で前の文書を計算している時は、その結果を使わない。
@@ -193,7 +281,9 @@ impl Headless {
         let old = std::mem::replace(&mut self.doc, doc);
         self.doc.release_pins(&self.modules.registry);
         self.path = path;
+        self.stamp_disk();
         self.active = Default::default();
+        self.restore_view();
         self.old_names = true;
         self.recompute();
         old
@@ -275,9 +365,13 @@ impl Headless {
         }
         self.doc.hold_shapes(self.keep.iter().copied());
         self.recomputes += 1;
-        self.report = self
-            .doc
-            .recompute(&self.modules.registry, self.modules.kernel.as_ref());
+        self.report = self.doc.recompute_stoppable(
+            &self.modules.registry,
+            self.modules.kernel.as_ref(),
+            &self.halt,
+        );
+        // 止める印は計算を終えてから下ろす(始める前に立てた印も、その計算を止める)
+        self.halt.store(false, Ordering::Relaxed);
         self.settle_active();
         if self.rename_old_faces() {
             self.recompute();
@@ -290,7 +384,35 @@ impl Headless {
     }
 
     /// 保存する(壊れない書き込み、直前の版を `.bak` に残す)。`path` を省くと開いた場所へ。
+    /// 開いた場所へ保存する時、そのファイルが開いた後にほかで書き換えられていたら、黙って上書き
+    /// せずに断る(ほかの変更が消えるため)。それでも上書きするなら [`Self::save_to`] の `over`。
     pub fn save(&mut self, path: Option<&Path>) -> Result<PathBuf, String> {
+        self.save_to(path, None, "", false)
+    }
+
+    /// 保存する。版の履歴に縮小図 `snap`(省くと今の形から作る)と説明 `note` を付けて残す。
+    /// `over` が偽なら、開いた後にほかで書き換えられたファイルへは書かずに断る([`Self::save`])。
+    /// 真ならその変更を消して上書きする。
+    pub fn save_to(
+        &mut self,
+        path: Option<&Path>,
+        snap: Option<&crate::history::Snapshot>,
+        note: &str,
+        over: bool,
+    ) -> Result<PathBuf, String> {
+        let same = path.is_none_or(|p| Some(p) == self.path.as_deref());
+        if !over && same && self.changed_elsewhere() {
+            let p = self
+                .path
+                .as_deref()
+                .expect("変わったと分かるのは保存先がある時だけ");
+            log::warn!("保存しない: {} はほかで書き換えられた", p.display());
+            return Err(format!(
+                "{} は開いた後にほかで書き換えられています。保存するとその変更が消えるので、\
+                 保存しませんでした(読み直すか、上書きしてよければ上書きを選んでください)",
+                p.display()
+            ));
+        }
         let p = match path {
             Some(p) => p.to_path_buf(),
             None => self
@@ -299,16 +421,23 @@ impl Headless {
                 .ok_or("保存先がありません(path を指定してください)")?,
         };
         // 版の履歴に縮小図も残す(形が無ければ絵なし)
-        let snap = self
-            .meshes()
-            .ok()
-            .map(|m| {
-                let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
-                crate::history::snapshot_of(&b)
-            })
-            .unwrap_or_default();
-        crate::save_with(&p, &self.doc, &snap, "")?;
-        self.path = Some(p.clone());
+        let made;
+        let snap = match snap {
+            Some(s) => s,
+            None => {
+                made = self
+                    .meshes()
+                    .ok()
+                    .map(|m| {
+                        let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
+                        crate::history::snapshot_of(&b)
+                    })
+                    .unwrap_or_default();
+                &made
+            }
+        };
+        crate::save_with(&p, &self.doc, snap, note)?;
+        self.set_path(Some(p.clone()));
         Ok(p)
     }
 
@@ -349,6 +478,7 @@ impl Headless {
             &snap,
             &format!("版 {} に戻した", v.number),
         )?;
+        self.stamp_disk();
         Ok(v)
     }
 
@@ -542,6 +672,15 @@ impl Headless {
 
     /// 組み立てた変更([`crate::edit`])を適用して再計算する。
     pub fn apply(&mut self, tx: Transaction) -> Result<(), String> {
+        self.check_param_transaction(&tx)
+            .map_err(|e| e.to_string())?;
+        let tx = crate::params::complete_named_parameter_change(
+            &mut self.doc,
+            &self.modules.registry,
+            &self.report,
+            tx,
+        )
+        .map_err(|e| e.to_string())?;
         let touched: Vec<FeatureId> = tx
             .ops
             .iter()
@@ -840,6 +979,7 @@ impl Headless {
         label: &str,
         edits: Vec<kmb_core::Edit>,
     ) -> Result<Vec<FeatureId>, String> {
+        self.check_param_edits(&edits).map_err(|e| e.to_string())?;
         let added = self.commit(Self::edited(&edits), |doc| doc.apply_edits(label, edits))?;
         self.recompute();
         Ok(added)
@@ -865,6 +1005,10 @@ impl Headless {
     /// 保存先を変える(名前を付けて保存した時など)。
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         self.path = path;
+        self.stamp_disk();
+        if let Err(why) = self.save_doc_view(self.view.clone()) {
+            log::warn!("文書の見え方を書けません: {why}");
+        }
     }
 
     /// 前の文書と、その時の計算の結果に戻す(開くのをやめた時)。走っている計算は入れ替える前の
@@ -875,6 +1019,8 @@ impl Headless {
         }
         self.doc = doc;
         self.path = path;
+        self.stamp_disk();
+        self.restore_view();
         self.report = report;
         self.recompute();
     }
@@ -960,3 +1106,6 @@ impl Headless {
         self.apply(tx)
     }
 }
+
+#[cfg(test)]
+mod hole_visibility_tests;

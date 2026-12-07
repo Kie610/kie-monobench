@@ -58,8 +58,17 @@ impl Dialogs for OsDialogs {
     }
 
     fn open_document(&self) -> Option<PathBuf> {
+        let extensions: Vec<&str> = kmb_core::DOCUMENT_EXTENSIONS
+            .iter()
+            .copied()
+            .chain(["dxf", "DXF"])
+            .collect();
+        let mut zip_extensions = kmb_core::DOCUMENT_EXTENSIONS.to_vec();
+        zip_extensions.push("zip");
         rfd::FileDialog::new()
             .set_title("文書を開く")
+            .add_filter("設計と DXF", &extensions)
+            .add_filter("設計とzip", &zip_extensions)
             .add_filter("kieMonoBench の文書", kmb_core::DOCUMENT_EXTENSIONS)
             .pick_file()
     }
@@ -386,6 +395,25 @@ fn main() -> Result<(), String> {
         args.remove(i);
         safe_mode = true;
     }
+    // JC を開いている時に文書を開いた(エクスプローラーなど): 動いている画面へ開く頼みを渡して終える。
+    // 窓が開く前に止まった起動に数えないよう、起動の記録より前で渡す
+    if let Some(i) = args.iter().position(|a| a == startup::NEW_WINDOW_ARG) {
+        args.remove(i);
+    } else if !safe_mode
+        && let Some(dir) = kmb_session::default_data_dir()
+        && let Some(file) = startup::file_to_pass(&args)
+    {
+        // 渡した先の画面が窓を前に出せるよう許す(Windows は前にいる起動だけが許せる)
+        #[cfg(windows)]
+        win_start::allow_other_to_come_forward();
+        match kmb_session::live::pass_open(&dir, &file) {
+            Ok(_) => {
+                log::info!("動いている画面へ開く頼みを渡した: {}", file.display());
+                return Ok(());
+            }
+            Err(e) => log::info!("動いている画面へ渡さず自分で開く: {e}"),
+        }
+    }
     // 読めない設定は退け、窓が開く前に止まった起動を数える
     let data_dir = kmb_session::default_data_dir();
     let mut notes: Vec<String> = Vec::new();
@@ -450,11 +478,16 @@ fn main() -> Result<(), String> {
     if sample {
         args.remove(0);
     }
-    let path = args.first().map(PathBuf::from);
+    let mut path = args.first().map(PathBuf::from);
+    let mut opened_label = None;
     let (doc, start) = match &path {
         _ if sample => (kmb_bundle::Sample::Cam.make()(), false),
-        Some(p) if p.exists() => match kmb_session::load(p) {
-            Ok(doc) => (doc, false),
+        Some(p) if p.exists() => match kmb_session::load_design(p) {
+            Ok(opened) => {
+                path = opened.path;
+                opened_label = opened.label;
+                (opened.document, false)
+            }
             Err(e) => {
                 return fail("文書を開けません", &format!("{}\n\n{e}", p.display()));
             }
@@ -465,6 +498,7 @@ fn main() -> Result<(), String> {
     timing.mark("設定を確かめ、文書を読む");
     // 専用の編集器(汎用の欄では表せない種類)はここで組み込む
     let mut workspace = Workspace::open(doc, path, true, kmb_bundle::modules())
+        .with_document_label(opened_label)
         // 文書のタブごとに形のカーネルを作る(分け合うと片方の計算でもう片方の形が消える)
         .with_kernel_factory(std::sync::Arc::new(kmb_bundle::kernel))
         .with_editor(kmb_ui_sketch::SketchEditor::new())

@@ -1,6 +1,8 @@
-//! 文書ファイル(JSON)を操作する CLI。1 回の実行が 1 つのトランザクションになる。
+//! 文書を操作し、ファイルの変換と文書の命令の一括実行を行う CLI。
 
 //! 文書の扱いとモジュールの操作は、MCP と同じ [`kmb_session::Headless`] に任せる。
+
+mod batch;
 
 use clap::{Parser, Subcommand};
 use kmb_bundle::Sample;
@@ -72,6 +74,10 @@ enum Command {
         /// 結果を JSON で出力する
         #[arg(long)]
         json: bool,
+        /// 再計算がこの秒数で終わらなければ止める。止めた機能から後ろは計算していない状態で出し、
+        /// 終了の番号は 2(文書は変えない)
+        #[arg(long, value_name = "秒")]
+        stop_after: Option<f64>,
     },
     /// STEP ファイルを読み、タイムラインの最後に足す(形だけのボディになる)
     Import {
@@ -122,6 +128,25 @@ enum Command {
         #[arg(long)]
         each: bool,
     },
+    /// 設計・G-code・段取り表をzipにまとめて渡す
+    Pack {
+        file: PathBuf,
+        out: PathBuf,
+        #[arg(long, default_value_t = kmb_session::PackOptions::default().gcode, action = clap::ArgAction::Set)]
+        gcode: bool,
+        #[arg(long, default_value_t = kmb_session::PackOptions::default().sheet, action = clap::ArgAction::Set)]
+        sheet: bool,
+        #[arg(long)]
+        models: bool,
+    },
+    /// 文書を作らずに形式を変換する(STEP → STL・3MF・OBJ など、DXF → SVG など)
+    Convert {
+        input: PathBuf,
+        out: PathBuf,
+        /// 書き出しの操作に渡す引数。宣言に無い鍵は誤り
+        #[arg(long = "arg", value_name = "鍵=値")]
+        args: Vec<String>,
+    },
     /// 基準部品の文書を作る
     Sample {
         file: PathBuf,
@@ -169,10 +194,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// 操作を ID で実行する(`kmb actions` の一覧の ID)。文書を変える操作は保存し、書き出しは `--out` へ書く
+    /// 操作を ID で実行する。ID を省くと file を台本として順に流す(文書の命令のみ)。
+    /// 台本は空の文書から始める。--document で始めの文書、--save で保存先、--export で書き出し先を指定する
     Run {
         file: PathBuf,
-        id: String,
+        id: Option<String>,
+        /// 台本を流す前の文書(省くと空の文書)。操作の ID と同時には使わない
+        #[arg(long, conflicts_with = "id")]
+        document: Option<PathBuf>,
+        /// 台本がすべて成功したら文書を保存する
+        #[arg(long, conflicts_with = "id")]
+        save: Option<PathBuf>,
+        /// 台本がすべて成功したら拡張子で形式を選んで書き出す
+        #[arg(long, conflicts_with = "id")]
+        export: Option<PathBuf>,
         /// 引数 `鍵=値`(いくつでも)。値は JSON として読めなければ文字。長さは `5 mm`・`0.2 in` とも書ける。
         /// 操作が宣言しない鍵や型の違いは誤り
         #[arg(long = "arg", value_name = "鍵=値")]
@@ -466,10 +501,8 @@ fn json_arg(s: &str) -> Result<serde_json::Value, String> {
 }
 
 fn show_output_warnings(info: &serde_json::Value) {
-    if let Some(warnings) = info.get("warnings").and_then(|w| w.as_array()) {
-        for warning in warnings.iter().filter_map(|w| w.as_str()) {
-            eprintln!("警告: {warning}");
-        }
+    for warning in kmb_core::warnings_from_info_with(info, |_| None) {
+        eprintln!("警告: {warning}");
     }
 }
 
@@ -744,8 +777,25 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             w.run(&id, None, None, &json!({ "position": position }))?;
             w.save(None)?;
         }
-        Command::Recompute { file, json } => {
-            let w = open(&file)?;
+        Command::Recompute {
+            file,
+            json,
+            stop_after,
+        } => {
+            let w = match stop_after {
+                None => open(&file)?,
+                Some(s) => {
+                    let limit = std::time::Duration::try_from_secs_f64(s).map_err(|_| {
+                        Problem::new(
+                            ProblemKind::Input,
+                            format!("--stop-after は 0 以上の秒数です: {s}"),
+                        )
+                    })?;
+                    let modules = kmb_bundle::modules();
+                    kmb_session::apply_user_settings(&modules);
+                    Headless::open_within(modules, &file, limit)?
+                }
+            };
             if json {
                 println!(
                     "{}",
@@ -754,7 +804,10 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             } else {
                 print!("{}", w.report_text());
             }
-            if w.report().error_count() > 0 {
+            if w.report().stopped() {
+                eprintln!("再計算を {}秒で止めました", stop_after.unwrap_or(0.0));
+            }
+            if w.report().error_count() > 0 || w.report().stopped() {
                 return Ok(ExitCode::from(ProblemKind::Compute.exit_code()));
             }
         }
@@ -853,6 +906,31 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 }
             }
         }
+        Command::Pack {
+            file,
+            out,
+            gcode,
+            sheet,
+            models,
+        } => {
+            let mut work = open(&file)?;
+            let packed = work.pack(
+                kmb_session::PackOptions {
+                    gcode,
+                    sheet,
+                    models,
+                },
+                None,
+            )?;
+            write(&out, &packed.contents)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &json!({"written":out,"included":packed.included,"skipped":packed.skipped})
+                )
+                .unwrap()
+            );
+        }
         Command::Export {
             file,
             out,
@@ -902,6 +980,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 }
             }
         }
+        Command::Convert { input, out, args } => batch::convert(&input, &out, &args)?,
         Command::Sample { file, cam, three_d } => {
             if file.exists() {
                 return Err(Problem::new(
@@ -938,6 +1017,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             else {
                 return Err("G-code を作れませんでした".into());
             };
+            show_output_warnings(&info);
             match out {
                 Some(o) => {
                     write(&o, &contents)?;
@@ -1016,12 +1096,32 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
         Command::Run {
             file,
             id,
+            document,
+            save,
+            export,
             args,
             selected,
             input,
             out,
             component,
         } => {
+            let Some(id) = id else {
+                if !args.is_empty()
+                    || selected.is_some()
+                    || input.is_some()
+                    || out.is_some()
+                    || component.is_some()
+                {
+                    return Err("台本では --document・--save・--export を使ってください".into());
+                }
+                batch::script(
+                    &file,
+                    document.as_deref(),
+                    save.as_deref(),
+                    export.as_deref(),
+                )?;
+                return Ok(ExitCode::SUCCESS);
+            };
             let mut w = open(&file)?;
             activate(&mut w, component)?;
             let args = kmb_session::run_args::parse_pairs(&args)?;

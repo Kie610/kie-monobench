@@ -14,7 +14,7 @@
 //!
 //! 消すか、タイムラインの印をグループの前へ戻すと、部品は元の動きに戻る。
 
-use crate::joint::{TRANSFORM_TYPE, mul, rigid_inverse, transform_of};
+use crate::joint::{TRANSFORM_TYPE, mul, pose_part, rigid_inverse};
 use crate::part::{Part, heir_before};
 use crate::position::{POSITION, Position};
 use crate::{JOINT, Joint};
@@ -66,7 +66,7 @@ impl RigidGroup {
     ) -> Result<Matrix4, EvalError> {
         let mut pose = k::IDENTITY;
         for j in self.follows.iter().filter(|j| pick(j)) {
-            let m = transform_of(ctx.output(*j, "transform")?).ok_or_else(|| {
+            let m = pose_part(ctx.output(*j, "transform")?, &self.follows).ok_or_else(|| {
                 EvalError::InvalidData(format!("{j} はジョイントか位置ではありません"))
             })?;
             pose = mul(&m, &pose);
@@ -171,9 +171,10 @@ pub fn group_data(cx: &Context<'_>) -> Vec<(FeatureId, RigidGroup)> {
         .collect()
 }
 
-/// ボディ(最初に作った機能)`roots` を今の位置へ動かしている前のジョイントと剛性グループ
-/// (タイムラインの順)。グループに乗るボディは、グループが動きをまとめて掛け直すので、その
-/// グループの `follows` のジョイントは入れない。
+/// ボディ(最初に作った機能)`roots` を今の位置へ動かしている前のジョイントと剛性グループと輪を
+/// 閉じるジョイント(タイムラインの順)。グループに乗るボディは、グループが動きをまとめて掛け直すので、
+/// そのグループの `follows` のジョイントは入れない。輪を閉じるジョイントは、輪のジョイントの動きの
+/// 後に、輪を閉じた位置との差を掛ける(輪のジョイントも入れる)。
 pub fn movers(cx: &Context<'_>, roots: &[FeatureId]) -> Vec<FeatureId> {
     let gs: Vec<(FeatureId, RigidGroup)> = group_data(cx)
         .into_iter()
@@ -193,6 +194,16 @@ pub fn movers(cx: &Context<'_>, roots: &[FeatureId]) -> Vec<FeatureId> {
         .map(|(id, _)| id)
         .collect();
     v.extend(gs.iter().map(|(id, _)| *id));
+    v.extend(
+        crate::ring::closing_data(cx)
+            .into_iter()
+            .filter(|(_, c)| {
+                c.riders
+                    .iter()
+                    .any(|r| roots.contains(&body_root(cx.data, cx.registry, r.body)))
+            })
+            .map(|(id, _)| id),
+    );
     v.sort_by_key(|id| cx.data.index_of(*id).unwrap_or(usize::MAX));
     v
 }

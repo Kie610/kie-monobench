@@ -49,9 +49,12 @@ impl Headless {
 
     /// 今の文書で使える操作(`selected` を選んでいるとした時)。
     pub fn actions(&self, selected: Option<FeatureId>) -> Vec<Action> {
-        self.modules
-            .extensions
-            .actions(&self.context(selected, None, &Json::Null))
+        let mut actions =
+            self.modules
+                .extensions
+                .actions(&self.context(selected, None, &Json::Null));
+        actions.extend(crate::doc_view::actions());
+        actions
     }
 
     /// 操作 `id` が引数 `key` を受け取るか([`Action::args`] の宣言。宣言に無い鍵を渡すと誤り)。
@@ -69,7 +72,21 @@ impl Headless {
 
     /// 役割の印 `role` を持つ操作の名前(CLI・MCP は機能の名前を書かず、役割で探す)。
     pub fn action_for_role(&self, role: &kmb_core::ActionRole) -> Result<String, String> {
-        self.actions(None)
+        self.action_for_role_with(role, None)
+    }
+
+    pub(super) fn action_for_role_with(
+        &self,
+        role: &kmb_core::ActionRole,
+        files: Option<&dyn kmb_core::FileGate>,
+    ) -> Result<String, String> {
+        let picks = Picks {
+            files,
+            ..Picks::default()
+        };
+        self.modules
+            .extensions
+            .actions(&self.context_with(&picks, None, &Json::Null))
             .into_iter()
             .find(|a| a.role.as_ref() == Some(role))
             .map(|a| a.id)
@@ -83,12 +100,28 @@ impl Headless {
     /// 役割を見ずに拡張子だけで選ぶと、組み立ての並びで先に来るスケッチの DXF・SVG や部品表の
     /// CSV を選んでしまう。
     pub fn save_action_for(&self, out: &Path, action: Option<&str>) -> Result<String, String> {
+        self.save_action_for_with(out, action, None)
+    }
+
+    pub(super) fn save_action_for_with(
+        &self,
+        out: &Path,
+        action: Option<&str>,
+        files: Option<&dyn kmb_core::FileGate>,
+    ) -> Result<String, String> {
         let ext = out
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        let actions = self.actions(None);
+        let picks = Picks {
+            files,
+            ..Picks::default()
+        };
+        let actions =
+            self.modules
+                .extensions
+                .actions(&self.context_with(&picks, None, &Json::Null));
         let writes = |a: &Action| match &a.input {
             kmb_core::Input::SaveFile { extensions, .. } => {
                 extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext))
@@ -177,6 +210,9 @@ impl Headless {
         file: Option<&Path>,
         args: &Json,
     ) -> Result<Handled, kmb_core::Problem> {
+        if crate::doc_view::is_action(id) {
+            return self.run_view(id, picks, args);
+        }
         let cx = self.context_with(picks, file, args);
         // 使えない操作はここで断る(画面のボタンを押せなくするだけでは、CLI・MCP から走ってしまう)
         if let Some(why) = self
@@ -202,13 +238,53 @@ impl Headless {
         })?;
         Ok(match outcome {
             kmb_core::Outcome::Change { label, edits } => {
+                self.check_param_edits(&edits)?;
                 let added =
                     self.commit(Self::edited(&edits), |doc| doc.apply_edits(&label, edits))?;
                 self.recompute();
                 Handled::Changed(added)
             }
+            // CLI・MCP(裏で計算しない文書)は、時間のかかる仕事をその場で最後まで行う。文書を変える
+            // 仕事(部品の挿入など)の変更はここで適用し、ほかの結果は終わった仕事として返す
+            kmb_core::Outcome::Job(job) if self.background.is_none() => {
+                let mut report = job(&kmb_core::JobControl::new());
+                match report.change.take() {
+                    Some(change) => Handled::Changed(self.apply_job_change(change?)?),
+                    None => {
+                        Handled::Other(Box::new(kmb_core::Outcome::Job(Box::new(move |_| report))))
+                    }
+                }
+            }
             other => Handled::Other(Box::new(other)),
         })
+    }
+
+    /// 時間のかかる仕事が終わりに返した文書の変更を、1 回の取り消し単位で適用して再計算する。
+    /// 仕事の間に機能や部品を足した・消した文書(`next_id` が組んだ時と違う)には適用せずに断る
+    /// (前もって数えた番号が別の物を指すため)。足した機能の ID を返す。
+    pub fn apply_job_change(
+        &mut self,
+        change: kmb_core::JobChange,
+    ) -> Result<Vec<FeatureId>, kmb_core::Problem> {
+        if self.doc.data().next_id != change.next_id {
+            log::info!(
+                "仕事の変更「{}」を適用しない(仕事の間に文書が変わった)",
+                change.label
+            );
+            return Err(kmb_core::Problem::new(
+                kmb_core::ProblemKind::Input,
+                format!(
+                    "「{}」の間に文書が変わったので、適用しませんでした。もう一度行ってください",
+                    change.label
+                ),
+            ));
+        }
+        self.check_param_edits(&change.edits)?;
+        let added = self.commit(Self::edited(&change.edits), |doc| {
+            doc.apply_edits(&change.label, change.edits)
+        })?;
+        self.recompute();
+        Ok(added)
     }
 
     /// [`Ran::Files`] を `base` の名前に `-<名前の後ろ>` を付けて書く。書いた場所を返す。

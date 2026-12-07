@@ -517,6 +517,7 @@ impl CamCommands {
                         shape: None,
                     });
                     JobReport {
+                        change: None,
                         ok: true,
                         text: format!(
                             "再生の用意ができました(動き {moves} 個、{}、格子 {cell:.2} mm)",
