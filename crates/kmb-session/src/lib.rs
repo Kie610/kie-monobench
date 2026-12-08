@@ -278,7 +278,24 @@ pub fn save_with(
     snap: &history::Snapshot,
     note: &str,
 ) -> Result<(), String> {
-    let r = write_atomic(path, &(doc.to_json() + "\n"), true);
+    let text = doc.to_json() + "\n";
+    // 書く前に、書く中身を開く時と同じ読み込みで読み戻す。読めない物で元のファイルを置き換えると、
+    // 保存できたように見えて次に開けず、.bak も 1 つ前に押し出される。形の再計算はしない(重いため)
+    let checked = std::time::Instant::now();
+    if let Err(e) = Document::from_json(&text) {
+        let e = format!(
+            "{} に保存しません。保存する中身を次に開けないためです({e})。元のファイルはそのままです",
+            path.display()
+        );
+        log::error!("保存できない: {e}");
+        return Err(e);
+    }
+    log::debug!(
+        "保存する中身を読み戻して確かめた: {} バイト、{:?}",
+        text.len(),
+        checked.elapsed()
+    );
+    let r = write_atomic(path, &text, true);
     match &r {
         Ok(()) => {
             log::info!("保存した: {}", path.display());
@@ -511,7 +528,17 @@ impl Autosave {
         }
     }
 
-    /// 写しを書く。
+    /// 次に書く時までの長さ。変更が無い・まだ数え始めていない時は `None`。
+    /// 画面は何もしない間は描き直さないので、この時に起きるよう描き直しを予約する。
+    pub fn wait(&self, now: SystemTime, modified: bool) -> Option<Duration> {
+        let since = self.last.filter(|_| modified)?;
+        Some(
+            self.interval
+                .saturating_sub(now.duration_since(since).unwrap_or_default()),
+        )
+    }
+
+    /// 写しを書く。書けなくても次の間隔までは試し直さない(毎こま試して誤りとログを重ねない)。
     pub fn write(
         &mut self,
         doc: &Document,
@@ -524,6 +551,7 @@ impl Autosave {
             original: original.map(Path::to_path_buf),
             document: serde_json::from_str(&doc.to_json()).expect("文書は JSON"),
         };
+        self.last = Some(now);
         write_atomic(
             &self.file(),
             serde_json::to_string(&f).expect("JSON にできる"),
@@ -531,7 +559,6 @@ impl Autosave {
         )
         .inspect_err(|e| log::error!("自動保存できない: {e}"))?;
         log::info!("自動保存した: {}", self.file().display());
-        self.last = Some(now);
         Ok(())
     }
 
