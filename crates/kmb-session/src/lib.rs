@@ -34,6 +34,7 @@ pub mod param_io;
 pub use param_guard::ConfigurationIssue;
 pub mod params;
 pub mod projects;
+mod retry;
 pub mod roots;
 pub mod run_args;
 pub mod startup;
@@ -208,6 +209,16 @@ pub fn backup_path(path: &Path) -> PathBuf {
 /// 壊れない書き込み。同じフォルダの一時ファイルに書いて置き換える。
 /// `backup` が真で元のファイルがあれば、元を `.bak` に残す。
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>, backup: bool) -> Result<(), String> {
+    write_atomic_with(path, contents.as_ref(), backup, &mut retry::RealSteps)
+}
+
+/// [`write_atomic`] の中身。1 回の動きを `steps` から呼ぶ(試験は偽の動きに替える)。
+fn write_atomic_with(
+    path: &Path,
+    contents: &[u8],
+    backup: bool,
+    steps: &mut dyn retry::Steps,
+) -> Result<(), String> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -219,19 +230,67 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>, backup: bool) -> Re
     tmp_name.push(name);
     tmp_name.push(format!(".{}.tmp", std::process::id()));
     let tmp = dir.join(tmp_name);
-    std::fs::write(&tmp, contents.as_ref())
-        .map_err(|e| format!("{} に書けません: {e}", tmp.display()))?;
+    retry::retry(
+        steps,
+        &format!("一時ファイルを書く {}", tmp.display()),
+        |s| s.write(&tmp, contents),
+    )
+    .map_err(|g| {
+        let _ = std::fs::remove_file(&tmp);
+        format!(
+            "{} に書けません{}: {}",
+            tmp.display(),
+            held_note(&g),
+            g.error
+        )
+    })?;
     if backup && path.exists() {
         let bak = backup_path(path);
-        if let Err(e) = std::fs::copy(path, &bak) {
+        let copied = retry::retry(steps, &format!("元を写す {}", bak.display()), |s| {
+            s.copy(path, &bak)
+        });
+        if let Err(g) = copied {
             let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{} を残せません: {e}", bak.display()));
+            return Err(format!(
+                "{} を残せません{}: {}",
+                bak.display(),
+                held_note(&g),
+                g.error
+            ));
         }
     }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{} に置き換えられません: {e}", path.display())
+    retry::retry(steps, &format!("置き換える {}", path.display()), |s| {
+        s.rename(&tmp, path)
     })
+    .map_err(|g| {
+        // 掴まれたままで諦めた時は、書いた中身を一時ファイルに残して場所を伝える(作業を失わない)。
+        // ほかの誤りは置き換えても直らないので消す。
+        if g.tries > 1 {
+            format!(
+                "{} に置き換えられません{}。書いた中身は {} に残しました: {}",
+                path.display(),
+                held_note(&g),
+                tmp.display(),
+                g.error
+            )
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{} に置き換えられません: {}", path.display(), g.error)
+        }
+    })
+}
+
+/// 掴まれて諦めた時に誤りの文へ足す理由(試し直していなければ空)。
+fn held_note(g: &retry::Gave) -> String {
+    if g.tries > 1 {
+        format!(
+            "(ほかのソフトがファイルを使っている恐れ。{} 回、合わせて {:.1} 秒試しました)",
+            g.tries,
+            g.waited.as_secs_f64()
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// 書き出したファイル(G-code・STL・画像・表など)を壊れない書き込みで置き、ログに残す。画面・CLI・

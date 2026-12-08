@@ -1181,3 +1181,158 @@ fn preparing_a_native_document_keeps_its_path_and_unknown_sections() {
     assert_eq!(opened.recomputes(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// ほかのソフトに掴まれた時を作る偽の動き。`held` 回だけ `fail` の誤りで失敗し、その後は本物の動き。
+struct Held {
+    step: &'static str,
+    held: usize,
+    fail: fn() -> std::io::Error,
+    windows: bool,
+    waits: Vec<Duration>,
+}
+
+impl Held {
+    fn new(step: &'static str, held: usize, fail: fn() -> std::io::Error) -> Held {
+        Held {
+            step,
+            held,
+            fail,
+            windows: true,
+            waits: Vec::new(),
+        }
+    }
+    fn hit(&mut self, step: &str) -> std::io::Result<()> {
+        if step == self.step && self.held > 0 {
+            self.held -= 1;
+            return Err((self.fail)());
+        }
+        Ok(())
+    }
+}
+
+impl retry::Steps for Held {
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.hit("write")?;
+        std::fs::write(path, bytes)
+    }
+    fn copy(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.hit("copy")?;
+        std::fs::copy(from, to).map(|_| ())
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.hit("rename")?;
+        std::fs::rename(from, to)
+    }
+    fn sleep(&mut self, d: Duration) {
+        self.waits.push(d);
+    }
+    fn windows(&self) -> bool {
+        self.windows
+    }
+}
+
+fn sharing_violation() -> std::io::Error {
+    std::io::Error::from_raw_os_error(32)
+}
+
+fn temp_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect()
+}
+
+#[test]
+fn a_file_held_for_a_moment_is_still_saved() {
+    // 確かめること: 書く・`.bak` へ写す・置き換えるのどれかで、ほかのソフトが一瞬ファイルを掴んで
+    // いても、少し待って試し直し、保存が通る(元は `.bak` に残る)。
+    for step in ["write", "copy", "rename"] {
+        let d = temp(&format!("held-{step}"));
+        let f = d.join("部品.kmb");
+        std::fs::write(&f, "元").unwrap();
+        let mut held = Held::new(step, 2, sharing_violation);
+        write_atomic_with(&f, "新".as_bytes(), true, &mut held).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "新", "{step}");
+        assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), "元");
+        assert_eq!(held.waits.len(), 2, "{step}: 2 回待って 3 回目で通る");
+        assert!(temp_files(&d).is_empty(), "{step}");
+    }
+}
+
+#[test]
+fn a_file_held_too_long_stops_with_the_reason_and_keeps_what_was_written() {
+    // 確かめること: 置き換えが掴まれたままなら、2 秒を超えない間だけ試してから理由を出して止まる。
+    // 元のファイルはそのままで、書いた中身は一時ファイルに残る(作業を失わない)。
+    let d = temp("held-long");
+    let f = d.join("部品.kmb");
+    std::fs::write(&f, "元").unwrap();
+    let mut held = Held::new("rename", usize::MAX, sharing_violation);
+    let e = write_atomic_with(&f, "新".as_bytes(), true, &mut held).unwrap_err();
+    assert!(e.contains("ほかのソフト"), "{e}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "元");
+    let tmp = temp_files(&d);
+    assert_eq!(tmp.len(), 1, "{tmp:?}");
+    assert!(e.contains(&tmp[0]), "一時ファイルの場所を言う: {e}");
+    assert_eq!(std::fs::read_to_string(d.join(&tmp[0])).unwrap(), "新");
+    let total: Duration = held.waits.iter().sum();
+    assert!(held.waits.len() >= 3, "{:?}", held.waits);
+    assert!(total <= Duration::from_secs(2), "{total:?}");
+}
+
+#[test]
+fn other_errors_stop_at_once() {
+    // 確かめること: 場所が無い誤りと、Windows 以外の拒否は待たずにすぐ止め、一時ファイルを残さない。
+    let d = temp("held-other");
+    let f = d.join("部品.kmb");
+    let mut gone = Held::new("rename", 1, || std::io::ErrorKind::NotFound.into());
+    assert!(write_atomic_with(&f, b"x", false, &mut gone).is_err());
+    assert!(gone.waits.is_empty());
+    let mut denied = Held::new("rename", 1, || std::io::ErrorKind::PermissionDenied.into());
+    denied.windows = false;
+    assert!(write_atomic_with(&f, b"x", false, &mut denied).is_err());
+    assert!(denied.waits.is_empty());
+    assert!(temp_files(&d).is_empty());
+}
+
+#[test]
+fn only_errors_of_a_held_file_are_tried_again() {
+    // 確かめること: 試し直すのは Windows の共有違反・ロック違反・拒否だけ。
+    use std::io::{Error, ErrorKind};
+    assert!(retry::is_held(&Error::from_raw_os_error(32), true));
+    assert!(retry::is_held(&Error::from_raw_os_error(33), true));
+    assert!(retry::is_held(&ErrorKind::PermissionDenied.into(), true));
+    assert!(!retry::is_held(&ErrorKind::PermissionDenied.into(), false));
+    assert!(!retry::is_held(&Error::from_raw_os_error(32), false));
+    assert!(!retry::is_held(&ErrorKind::NotFound.into(), true));
+    assert!(!retry::is_held(&ErrorKind::StorageFull.into(), true));
+    let total: u64 = retry::WAITS_MS.iter().sum();
+    assert!(total <= 2000, "{total}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_holds_on_windows_is_saved_once_it_lets_go() {
+    // 確かめること: 本物の Windows で、ほかのプログラムが共有を許さずに開いているファイルへ保存すると、
+    // 待つ間に手放されれば保存が通る。手放すのは最初の待ちの中で行う(時間に頼らない)。
+    use std::os::windows::fs::OpenOptionsExt;
+    struct LetGo(Option<std::fs::File>);
+    impl retry::Steps for LetGo {
+        fn sleep(&mut self, _: Duration) {
+            self.0 = None;
+        }
+    }
+    let d = temp("held-windows");
+    let f = d.join("部品.kmb");
+    std::fs::write(&f, "元").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&f)
+        .unwrap();
+    let mut steps = LetGo(Some(held));
+    write_atomic_with(&f, "新".as_bytes(), true, &mut steps).unwrap();
+    assert!(steps.0.is_none(), "掴まれている間は失敗して待った");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "新");
+    assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), "元");
+}
