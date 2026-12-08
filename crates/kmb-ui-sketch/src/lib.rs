@@ -1042,7 +1042,7 @@ impl FeatureEditor for SketchEditor {
             ui.colored_label(ui.visuals().error_fg_color, why);
             return None;
         };
-        self.editor.reconcile_line_points(&sketch);
+        self.editor.reconcile(&sketch);
         self.show_diagnosis(
             host,
             entry.id,
@@ -1964,6 +1964,9 @@ mod corner_live_tests;
 
 #[cfg(test)]
 mod undo_line_tests;
+
+#[cfg(test)]
+mod undo_pick_tests;
 
 #[cfg(test)]
 mod inference_settings_tests;

@@ -321,17 +321,41 @@ impl Editor {
         }
     }
 
-    /// 線を続けて描く点が文書から消えたら、道具を残して描きかけだけ捨てる。
-    pub(crate) fn reconcile_line_points(&mut self, sketch: &Sketch) {
-        if self.tool != Tool::Line {
+    /// 道具が選んだ物(線・円・点)が文書から消えたら(取り消し・やり直しで)、その段から後を捨てて
+    /// 道具を前の段へ戻す。消えた物を指したまま次の入力を受けると、作れないと言い続けたり、
+    /// 無い点を指す拘束を作ったりするため。今ある物は別の物へ付け替えずにそのまま保つ。
+    /// 道具ごとに書かず、画面の更新ごとにここで 1 回だけ確かめる。
+    pub(crate) fn reconcile(&mut self, sketch: &Sketch) {
+        let gone = |id: EntityId| sketch.entity(id).is_none();
+        let gone_pick = |p: &Pick| p.point.is_some_and(gone);
+        // 線をつなげて描く途中で最初の点か今の端が消えたら、つなげ方が分からないので描きかけを
+        // 全部捨てる(線の道具は続ける)
+        if self.chain_start.is_some_and(gone)
+            || (self.chain_start.is_some() && self.pending.as_ref().is_some_and(gone_pick))
+        {
+            self.cancel();
             return;
         }
-        let missing = [self.pending.and_then(|p| p.point), self.chain_start]
-            .into_iter()
-            .flatten()
-            .any(|id| !matches!(sketch.entity(id), Some(Entity::Point { .. })));
-        if missing {
-            self.cancel();
+        if let Some(k) = self.picked.iter().position(|id| gone(*id)) {
+            self.picked.truncate(k);
+        }
+        if let Some(k) = self.spline_pts.iter().position(gone_pick) {
+            self.spline_pts.truncate(k);
+        }
+        // 位置は 1 つ目・2 つ目・3 つ目の順に決めるので、消えた段から後を捨てる
+        let steps = [self.pending, self.pending2, self.pending3];
+        if let Some(k) = steps.iter().position(|p| p.as_ref().is_some_and(gone_pick)) {
+            for (i, p) in [&mut self.pending, &mut self.pending2, &mut self.pending3]
+                .into_iter()
+                .enumerate()
+            {
+                if i >= k {
+                    *p = None;
+                }
+            }
+        }
+        if self.offset.chain.iter().any(|id| gone(*id)) {
+            self.offset.clear();
         }
     }
 
