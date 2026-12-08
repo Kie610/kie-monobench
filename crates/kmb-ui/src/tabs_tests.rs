@@ -163,6 +163,36 @@ fn autosave_writes_every_unsaved_tab_not_only_the_front_one() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// 窓を触らずに置いても、変更のある文書は次の自動保存の時に起きて写す。画面は何もしない間は
+/// 描き直さず、描き直しの中で自動保存の時を確かめるので、こまの終わりにその時の描き直しを
+/// 予約しているかを見る。変更の無い文書のためには予約しない(常に回し続けない)。
+#[test]
+fn an_idle_window_wakes_up_for_the_next_autosave() {
+    let d = temp_dir("autosave-idle");
+    let idle = |changed: bool| {
+        let mut ws = Workspace::new(Document::new(), None, reg())
+            .with_kernel_factory(Arc::new(kmb_bundle::kernel))
+            .with_data_dir(d.join("data"));
+        ws.win.layout.autosave_minutes = 10;
+        if changed {
+            ws.add_param("extra", "1 mm");
+        }
+        ws.wait();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
+        h.run();
+        h.step();
+        h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    };
+    let interval = std::time::Duration::from_secs(600);
+    let wake = idle(true);
+    assert!(wake <= interval, "次の自動保存の時に起きない: {wake:?}");
+    let wake = idle(false);
+    assert!(wake > interval, "変更が無いのに起き続ける: {wake:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn tabs_that_share_one_kernel_are_computed_again_when_shown() {
     // カーネルの作り方を渡さないと分け合う。戻ったタブは一から計算し直すので、形は消えない

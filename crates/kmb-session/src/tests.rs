@@ -45,6 +45,46 @@ fn saving_replaces_the_file_and_keeps_the_previous_version() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// 書く中身を次に開けない文書は保存を断り、元のファイル・.bak・版の履歴をそのまま残す。
+/// 見本は入れ子の深すぎる機能のデータ(文字にはなるが、JSON の読み手は 128 段より深く読まない)。
+#[test]
+fn saving_refuses_a_document_that_could_not_be_opened_again() {
+    let d = temp("unreadable");
+    let p = d.join("部品.kmb");
+    save(&p, &doc_with("1 mm")).unwrap();
+    save(&p, &doc_with("2 mm")).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    let bak = std::fs::read(backup_path(&p)).unwrap();
+    let versions = history::list(&p).len();
+    let mut doc = doc_with("3 mm");
+    let mut data = serde_json::json!(1);
+    for _ in 0..200 {
+        data = serde_json::json!([data]);
+    }
+    let id = doc.alloc_feature_id();
+    doc.apply(Transaction::new(
+        "深い",
+        vec![Op::InsertFeature {
+            index: None,
+            entry: kmb_core::FeatureEntry {
+                id,
+                type_id: "test.deep@1".into(),
+                name: "深い".into(),
+                data,
+                suppressed: false,
+                pin_bodies: false,
+            },
+        }],
+    ))
+    .unwrap();
+    let e = save(&p, &doc).unwrap_err();
+    assert!(e.contains("開けない"), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), before, "元のファイルを残す");
+    assert_eq!(std::fs::read(backup_path(&p)).unwrap(), bak, ".bak も残す");
+    assert_eq!(history::list(&p).len(), versions, "版の履歴に足さない");
+    std::fs::remove_dir_all(&d).ok();
+}
+
 // 同じフォルダで続けて確かめる:
 // - 最近のファイルは新しい順で重ならず、壊れたファイルは空として読む
 // - 留める・外す・一覧を消すができ、前の版の recent.json も読める

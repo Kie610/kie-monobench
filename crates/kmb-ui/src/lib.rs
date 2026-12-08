@@ -783,7 +783,10 @@ impl Workspace {
         self.shortcuts(ui.ctx());
         self.view_keys(ui.ctx());
         self.log_message();
-        self.autosave_tick(std::time::SystemTime::now());
+        if let Some(wait) = self.autosave_tick(std::time::SystemTime::now()) {
+            // 何もしない間も次の自動保存の時に起きる(常には回さない)
+            ui.ctx().request_repaint_after(wait);
+        }
         self.elsewhere_tick(ui.ctx());
         let pref = self.win.layout.brightness.preference();
         if ui.ctx().options(|o| o.theme_preference) != pref {

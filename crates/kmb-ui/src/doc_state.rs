@@ -376,4 +376,9 @@ impl DocState {
         }
         Ok(())
     }
+
+    /// この文書の次の自動保存までの長さ(書く物が無ければ `None`)。
+    pub(crate) fn autosave_wait(&self, now: std::time::SystemTime) -> Option<std::time::Duration> {
+        self.autosave.as_ref()?.wait(now, self.modified)
+    }
 }

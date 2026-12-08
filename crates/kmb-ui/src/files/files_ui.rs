@@ -808,10 +808,13 @@ impl Workspace {
     /// 自動保存の時なら写しを書く。毎フレーム呼ぶ。
     /// 間隔は設定の「自動保存」(0 分ならしない)。裏のタブも書く(手前のタブ
     /// だけを書くと、変更してから別のタブへ移った後に落ちた時、その変更が消える)。
-    pub(crate) fn autosave_tick(&mut self, now: SystemTime) {
+    /// 次の自動保存までの長さ(どの文書も書く物が無ければ `None`)を返す。画面は何もしない間は
+    /// 描き直さないので、呼ぶ側はこの時に描き直しを予約する(予約しないと、窓を触らない間は
+    /// 自動保存も止まる)。
+    pub(crate) fn autosave_tick(&mut self, now: SystemTime) -> Option<std::time::Duration> {
         let minutes = self.win.layout.autosave_minutes;
         if minutes == 0 {
-            return;
+            return None;
         }
         let interval = std::time::Duration::from_secs(u64::from(minutes) * 60);
         let mut failed = self.cur.autosave_own(now, interval).err();
@@ -825,6 +828,11 @@ impl Workspace {
         if let Some(e) = failed {
             self.win.fail(format!("自動保存できません: {e}"));
         }
+        let parked = self.win.doc_tabs.iter().filter_map(|t| t.parked.as_deref());
+        std::iter::once(&self.cur)
+            .chain(parked)
+            .filter_map(|d| d.autosave_wait(now))
+            .min()
     }
 
     /// 開始画面の下の帯。
