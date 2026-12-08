@@ -392,6 +392,7 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
                 text: format!("「{name}」をリンクで挿入しました"),
                 info: serde_json::Value::Null,
                 change: Some(Ok(change)),
+                table: None,
             },
             Ok(None) => {
                 log::info!("{} のリンクでの挿入を中止した", abs.display());
@@ -401,6 +402,7 @@ fn insert(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             }
             Err(e) => kmb_core::JobReport {
                 change: Some(Err(e.clone())),
+                table: None,
                 ..kmb_core::JobReport::failed(e.message)
             },
         }

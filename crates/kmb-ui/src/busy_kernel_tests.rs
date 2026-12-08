@@ -70,3 +70,51 @@ fn frames_of_this_tab_are_drawn_while_another_tab_computes() {
         "計算が終わったら作り直す"
     );
 }
+
+fn blocks_in_the_background() -> Harness<'static, Workspace> {
+    let doc = crate::assembly::components_tests::three_blocks_doc();
+    let mut ws = Workspace::open(doc, None, true, kmb_bundle::modules());
+    ws.wait();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
+    h.run();
+    h
+}
+
+/// 確かめること: 干渉を調べる間(形状カーネルが塞がっていても)操作がすぐ戻り、窓のこまを描き続け、
+/// 調べ終わると表の窓に出る。錠を持っている間に戻ったかで確かめ、壁時計の時間には頼らない。
+#[test]
+fn the_window_keeps_drawing_while_interference_is_checked() {
+    let mut h = blocks_in_the_background();
+    let busy = kmb_bundle::occupy_kernel(LIMIT);
+    h.state_mut().run_action("asm.interference");
+    assert!(busy.still_held(), "調べ終わるまで操作が戻らなかった");
+    assert!(h.state().is_running(), "裏で調べている");
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(busy.still_held(), "調べている間にこまを描けなかった");
+    assert!(h.state().table_view().is_none(), "表は調べ終わってから出す");
+    drop(busy);
+    h.state_mut().wait_task();
+    let (title, t) = h.state().table_view().expect("表の窓");
+    assert_eq!(title, "干渉");
+    assert_eq!(t.rows.len(), 1, "{:?}", t.rows);
+    assert_eq!(t.rows[0][1], "2000.000");
+}
+
+/// 確かめること: 干渉を調べている途中で中止すると、途中までの組で表を出さずに止まる
+/// (残りの組に干渉が無いと読まれないように)。
+#[test]
+fn interference_can_be_cancelled() {
+    let mut h = blocks_in_the_background();
+    let busy = kmb_bundle::occupy_kernel(LIMIT);
+    h.state_mut().run_action("asm.interference");
+    assert!(h.state().is_running());
+    h.state_mut().cancel_task();
+    drop(busy);
+    h.state_mut().wait_task();
+    assert!(!h.state().is_running());
+    assert!(h.state().table_view().is_none(), "途中までの表は出さない");
+}

@@ -13,6 +13,9 @@ pub struct JobReport {
     /// 種類つきの誤り(CLI・MCP は [`crate::Outcome::Change`] を返す操作と同じ誤りとして返す)。
     /// 文書を変えない仕事と、中止した仕事は `None`(何も変えない)
     pub change: Option<Result<JobChange, crate::Problem>>,
+    /// 表を作る仕事(干渉など、時間のかかる調べ物)の結果の表と題。画面は表の窓に出し、CLI・MCP は
+    /// [`crate::Outcome::Table`] を返す操作と同じ形で返す。表を作らない仕事と、中止した仕事は `None`
+    pub table: Option<Box<(String, crate::Table)>>,
 }
 
 /// 時間のかかる仕事が終わりに返す文書の変更。[`crate::Outcome::Change`] と同じく 1 回の取り消し
@@ -34,6 +37,7 @@ impl JobReport {
             text,
             info: serde_json::Value::Null,
             change: None,
+            table: None,
         }
     }
 }

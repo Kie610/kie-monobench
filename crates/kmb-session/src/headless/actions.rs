@@ -245,12 +245,17 @@ impl Headless {
                 Handled::Changed(added)
             }
             // CLI・MCP(裏で計算しない文書)は、時間のかかる仕事をその場で最後まで行う。文書を変える
-            // 仕事(部品の挿入など)の変更はここで適用し、ほかの結果は終わった仕事として返す
+            // 仕事(部品の挿入など)の変更はここで適用し、表を作る仕事(干渉など)は表を返す操作と
+            // 同じ形で返し、ほかの結果は終わった仕事として返す
             kmb_core::Outcome::Job(job) if self.background.is_none() => {
                 let mut report = job(&kmb_core::JobControl::new());
-                match report.change.take() {
-                    Some(change) => Handled::Changed(self.apply_job_change(change?)?),
-                    None => {
+                match (report.change.take(), report.table.take()) {
+                    (Some(change), _) => Handled::Changed(self.apply_job_change(change?)?),
+                    (None, Some(t)) => {
+                        let (title, table) = *t;
+                        Handled::Other(Box::new(kmb_core::Outcome::Table { title, table }))
+                    }
+                    (None, None) => {
                         Handled::Other(Box::new(kmb_core::Outcome::Job(Box::new(move |_| report))))
                     }
                 }
@@ -325,7 +330,13 @@ impl Handled {
                 kmb_core::Outcome::Table { title, table } => {
                     Ran::Message(format!("{title}\n{}", table.text()))
                 }
-                kmb_core::Outcome::Job(job) => Ran::Report(job(&kmb_core::JobControl::new())),
+                kmb_core::Outcome::Job(job) => {
+                    let mut report = job(&kmb_core::JobControl::new());
+                    match report.table.take() {
+                        Some(t) => Ran::Message(format!("{}\n{}", t.0, t.1.text())),
+                        None => Ran::Report(report),
+                    }
+                }
             },
         }
     }
