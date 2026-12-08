@@ -187,9 +187,21 @@ fn cases() -> Vec<Case> {
     out
 }
 
-/// 線の上の点のうち、線のある絵で色が変わって見える割合。
-fn seen(case: &Case, with: &[[u8; 3]], without: &[[u8; 3]]) -> f32 {
+/// 線の上の点のうち、線のある絵で線の色へ 4 分の 1 以上近づいた画素が近くにある割合。
+/// 太さ 1 画素の線が画素の境に乗ると、なめらかにする分で 2 画素に半分ずつの濃さになり、
+/// 明るい画面の暗い線は色の混ぜ方(光の量で混ぜる)で見た目の差がさらに小さくなる。
+/// 面と稜線の色の差は配色と光で変わるので、線の無い絵から稜線の色までの差を物差しにする
+/// (差が小さすぎて見分けられない点は数えない)。
+fn seen(case: &Case, colors: &Colors, with: &[[u8; 3]], without: &[[u8; 3]]) -> f32 {
     let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE as f32, SIZE as f32));
+    let body = case.scene.body_color(0, colors);
+    let ink = crate::view3d::hover_edge_color(None, FeatureId(1), body, colors);
+    let ink = [ink.r(), ink.g(), ink.b()];
+    let gap = |a: &[u8; 3], b: &[u8; 3]| -> i32 {
+        (0..3)
+            .map(|k| (i32::from(a[k]) - i32::from(b[k])).abs())
+            .sum()
+    };
     let mut hit = 0;
     let mut total = 0;
     for p in &case.points {
@@ -198,24 +210,31 @@ fn seen(case: &Case, with: &[[u8; 3]], without: &[[u8; 3]]) -> f32 {
         if x < 2 || y < 2 || x >= SIZE as isize - 2 || y >= SIZE as isize - 2 {
             continue;
         }
-        total += 1;
-        let mut most = 0;
+        let mut judged = false;
+        let mut found = false;
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let i = (y + dy) as usize * SIZE + (x + dx) as usize;
-                let d: i32 = (0..3)
-                    .map(|k| (i32::from(with[i][k]) - i32::from(without[i][k])).abs())
-                    .sum();
-                most = most.max(d);
+                let full = gap(&ink, &without[i]);
+                if full < 30 {
+                    continue;
+                }
+                judged = true;
+                if 4 * gap(&with[i], &without[i]) >= full {
+                    found = true;
+                }
             }
         }
-        if most >= 24 {
-            hit += 1;
+        if judged {
+            total += 1;
+            if found {
+                hit += 1;
+            }
         }
     }
     assert!(
         total * 2 >= case.points.len(),
-        "{}: 線の点が絵の外",
+        "{}: 線の点が絵の外か、面と線の色が見分けられない",
         case.name
     );
     hit as f32 / total as f32
@@ -262,7 +281,7 @@ fn check(
             let colors = colors(dark);
             let with = draw(&case, &colors, Shading::ShadedEdges);
             let without = draw(&case, &colors, Shading::Shaded);
-            let r = seen(&case, &with, &without);
+            let r = seen(&case, &colors, &with, &without);
             let off = stray(&case, &with, &without);
             if let Ok(dir) = std::env::var("KMB_THIN_DUMP") {
                 let name = format!(
