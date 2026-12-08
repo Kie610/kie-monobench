@@ -386,6 +386,11 @@ impl Feature for Sketch {
             .map_err(EvalError::InvalidData)?;
         let sketch = &sketch;
         let solution = solve(sketch, &values).map_err(|e| EvalError::InvalidData(e.to_string()))?;
+        // 壊れたスプライン(点が足りない・節点が壊れている・点が重なる)は黙って消さず、このスケッチと
+        // その下流だけを誤りにする(ほかの機能は計算する)
+        if let Some(reason) = sketch.spline_fault(&solution) {
+            return Err(EvalError::InvalidData(reason));
+        }
         let (profile, _) = profile_of(&default_profile_sketch(sketch), &solution, plane);
         let faces = faces_of(sketch, &solution, plane);
         let curves = curves_of(sketch, &solution, plane);
@@ -526,6 +531,8 @@ pub fn module() -> kmb_core::Module {
 
 #[cfg(test)]
 mod auto_constrain_tests;
+#[cfg(test)]
+mod broken_spline_tests;
 #[cfg(test)]
 mod dimension_tests;
 #[cfg(test)]

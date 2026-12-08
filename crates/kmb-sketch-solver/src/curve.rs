@@ -13,6 +13,17 @@ use crate::vec2::{add, cross, dist, dot, len, lerp, scale, sub};
 /// 近似の許容差(mm)。CNC の円弧補間に渡しても形が変わらない程度。
 pub const ARC_TOLERANCE: f64 = 0.002;
 
+/// 保存したスプラインが形にならない訳([`Shape::spline_fault`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplineFault {
+    /// 点が足りない(`need` 個以上要る)
+    TooFewPoints { have: usize, need: usize },
+    /// 保存した節点の数が合わない、減っていく、有限でない、または幅が無い
+    BadKnots,
+    /// 点が重なっているなどで、曲線にならない
+    Degenerate,
+}
+
 /// B スプライン(制御点・節点・次数)。節点の数は制御点の数 + 次数 + 1。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BSpline {
@@ -529,6 +540,42 @@ impl Shape {
             }
         };
         Some(Shape::Spline { s, closed })
+    }
+
+    /// 保存したスプラインが [`Shape::spline`] で形にならない、または保存した節点を使えずに
+    /// 等間隔の節点へ置き換えられる訳。形になり、節点もそのまま使えるなら `None`。
+    /// 壊れた文書の 1 本の線を黙って消したり形を変えたりせず、そのスケッチを誤りにするのに使う。
+    pub fn spline_fault(
+        pts: &[P2],
+        control: bool,
+        closed: bool,
+        degree: u8,
+        knots: Option<&[f64]>,
+    ) -> Option<SplineFault> {
+        let need = if !control && closed { 3 } else { 2 };
+        if pts.len() < need {
+            return Some(SplineFault::TooFewPoints {
+                have: pts.len(),
+                need,
+            });
+        }
+        // 節点は開いた制御点のスプラインだけが使う(ほかは保存されていても読まない)
+        if let Some(k) = knots.filter(|_| control && !closed) {
+            let n = pts.len();
+            let s = BSpline {
+                degree: (degree.max(1) as usize).min(n - 1),
+                ctrl: pts.to_vec(),
+                knots: k.to_vec(),
+            };
+            let finite = pts.iter().all(|c| c[0].is_finite() && c[1].is_finite());
+            if finite && !s.valid() {
+                return Some(SplineFault::BadKnots);
+            }
+        }
+        match Shape::spline(pts, control, closed, degree, knots) {
+            Some(_) => None,
+            None => Some(SplineFault::Degenerate),
+        }
     }
 
     /// 円錐曲線(始点・終点・頂点と rho)。
