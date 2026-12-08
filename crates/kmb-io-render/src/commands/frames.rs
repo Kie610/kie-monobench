@@ -54,6 +54,7 @@ pub fn video_outcome(
                 {
                     Ok((n, info)) => kmb_core::JobReport {
                         change: None,
+                        table: None,
                         ok: true,
                         text: if seq {
                             format!("{what}を連番 PNG {n} 枚で書きました: {}", path.display())

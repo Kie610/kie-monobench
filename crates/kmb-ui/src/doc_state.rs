@@ -49,6 +49,8 @@ pub(crate) struct DocState {
     /// 時間のかかる操作を始めた時の文書の保存先と、保存の後に変えていたか(描き終えた静止画を
     /// その文書のギャラリーに残す。途中でタブを替えても始めた文書に残す)
     pub(crate) task_doc: Option<(PathBuf, bool)>,
+    /// 時間のかかる操作の間に文書の計算が出し直された(表を作る仕事の表は、受け取ったら作り直す)
+    pub(crate) task_outdated: bool,
     /// 挿入を待っているデザイン(いくつものデザインをまとめてビューへ離した時。挿入は 1 つずつ
     /// 時間のかかる仕事で行い、前の挿入を終えたら次を始める。中止したら残りも挿入しない)
     pub(crate) insert_queue: std::collections::VecDeque<PathBuf>,
@@ -256,6 +258,7 @@ impl DocState {
             task_file: None,
             task_since: None,
             task_doc: None,
+            task_outdated: false,
             scene: view3d::Scene::default(),
             camera: view3d::Camera::default(),
             param_users: None,

@@ -973,12 +973,13 @@ impl Workspace {
 
     /// 時間のかかる仕事を、画面では別のスレッドで行う。終わると結果を知らせに出す。
     /// `file` は操作で選んだファイル(文書を変える仕事の終わりに、読み込んだ物として知らせる)。
-    fn start_task(&mut self, job: kmb_core::Job, file: Option<PathBuf>) {
+    pub(crate) fn start_task(&mut self, job: kmb_core::Job, file: Option<PathBuf>) {
         if self.cur.task.is_some() {
             self.win.message = Some("前の計算の途中です".into());
             return;
         }
         self.cur.task_file = file;
+        self.cur.task_outdated = false;
         let ctl = std::sync::Arc::new(kmb_core::JobControl::new());
         self.cur.task_doc = self
             .cur
@@ -1133,6 +1134,14 @@ impl Workspace {
             }
         }
         self.cur.task_doc = None;
+        // 表を作る仕事(干渉など)は表の窓に出す。調べている間に文書が変わったら、出した表を今の
+        // 文書で作り直す(古い文書で調べた行を、今の形の結果として見せ続けない)
+        if let Some((title, table)) = r.table {
+            self.open_table(title, table);
+            if std::mem::take(&mut self.cur.task_outdated) {
+                self.table_stale();
+            }
+        }
         // 文書を変える仕事(部品の挿入など)は、終わった時にその変更を 1 回の取り消し単位で適用する
         // (中止した仕事は変更を持たないので、文書も取り消しの履歴も変わらない)
         if let Some(change) = r.change {

@@ -180,87 +180,137 @@ pub fn interferences(cx: &Context<'_>) -> (Vec<Clash>, Vec<Unchecked>) {
 
 /// [`interferences`] に、`coincident` なら面で接するだけの組(体積 0)も加える。
 pub fn interferences_with(cx: &Context<'_>, coincident: bool) -> (Vec<Clash>, Vec<Unchecked>) {
-    let bodies = cx.visible_bodies();
-    let ids: Vec<FeatureId> = bodies.iter().map(|b| b.0).collect();
-    // 部品に入ったボディは「部品の名前(ボディの名前)」で出す
-    let names: Vec<String> = body_labels(cx.data, cx.registry, &ids)
-        .into_iter()
-        .zip(&ids)
-        .map(
-            |(n, id)| match cx.data.component_of(body_root(cx.data, cx.registry, *id)) {
-                Some(c) => format!("{}({n})", c.name),
-                None => n,
-            },
-        )
-        .collect();
-    let boxes: Vec<Option<(P3, P3)>> = bodies.iter().map(|b| cx.kernel.bounds(b.1).ok()).collect();
-    let kernel: &dyn Kernel = &**cx.kernel;
-    let mut clashes = Vec::new();
-    let mut failed = Vec::new();
-    for i in 0..bodies.len() {
-        for j in i + 1..bodies.len() {
-            if let (Some(a), Some(b)) = (&boxes[i], &boxes[j])
-                && !boxes_meet(a, b, 1e-6)
-            {
-                continue;
-            }
-            let pair = [names[i].clone(), names[j].clone()];
-            let clash = |volume, touch, area, mark| Clash {
-                bodies: [ids[i], ids[j]],
-                names: pair.clone(),
-                volume,
-                touch,
-                area,
-                mark,
-            };
-            let v = kernel
-                .boolean(BooleanOp::Intersect, bodies[i].1, bodies[j].1)
-                .and_then(|h| Ok((h, kernel.volume(h)?)));
-            match v {
-                Ok((h, v)) if v > TOUCH => {
-                    let mark = kernel
-                        .mesh(h, MESH_TOLERANCE)
-                        .map(|m| mark_of(&m))
-                        .unwrap_or_default();
-                    clashes.push(clash(v, false, 0.0, mark));
+    let set = InterferenceBodies::of(cx);
+    set.check(&**cx.kernel, coincident, &kmb_core::JobControl::new())
+        .unwrap_or_default()
+}
+
+/// 干渉を調べるボディ(見えているボディと表に出す名前)。文書を読まずに調べられるよう、文書から
+/// 先に集めておく(画面は調べるのを別のスレッドで行い、その間も窓を動かせるようにする)。
+pub struct InterferenceBodies {
+    ids: Vec<FeatureId>,
+    handles: Vec<ShapeHandle>,
+    names: Vec<String>,
+}
+
+impl InterferenceBodies {
+    /// 見えているボディを集める。部品に入ったボディは「部品の名前(ボディの名前)」で出す。
+    pub fn of(cx: &Context<'_>) -> Self {
+        let bodies = cx.visible_bodies();
+        let ids: Vec<FeatureId> = bodies.iter().map(|b| b.0).collect();
+        let names = body_labels(cx.data, cx.registry, &ids)
+            .into_iter()
+            .zip(&ids)
+            .map(
+                |(n, id)| match cx.data.component_of(body_root(cx.data, cx.registry, *id)) {
+                    Some(c) => format!("{}({n})", c.name),
+                    None => n,
+                },
+            )
+            .collect();
+        InterferenceBodies {
+            ids,
+            handles: bodies.iter().map(|b| b.1).collect(),
+            names,
+        }
+    }
+
+    /// 組ごとに重なりを調べる。`ctl` で組ごとの進みを知らせ、中止を頼まれたら次の組の前で止めて
+    /// `None` を返す(途中までの組を表に出すと、残りの組に干渉が無いと読まれるため)。
+    pub fn check(
+        &self,
+        kernel: &dyn Kernel,
+        coincident: bool,
+        ctl: &kmb_core::JobControl,
+    ) -> Option<(Vec<Clash>, Vec<Unchecked>)> {
+        let (ids, names) = (&self.ids, &self.names);
+        let n = ids.len();
+        let pairs = (n * n.saturating_sub(1) / 2).max(1);
+        let mut done = 0usize;
+        let boxes: Vec<Option<(P3, P3)>> = self
+            .handles
+            .iter()
+            .map(|h| kernel.bounds(*h).ok())
+            .collect();
+        let mut clashes = Vec::new();
+        let mut failed = Vec::new();
+        for i in 0..n {
+            for j in i + 1..n {
+                if ctl.cancelled() {
+                    log::info!("干渉: {done}/{pairs} 組を調べた所で止めた");
+                    return None;
                 }
-                Ok(_) if coincident => match contact(kernel, bodies[i].1, bodies[j].1) {
-                    Ok((mark, area)) if area > TOUCH_AREA => {
-                        clashes.push(clash(0.0, true, area, mark));
+                ctl.progress(kmb_core::JobProgress {
+                    fraction: done as f32 / pairs as f32,
+                    note: format!("干渉を調べています {done}/{pairs} 組"),
+                    finish: None,
+                });
+                done += 1;
+                if let (Some(a), Some(b)) = (&boxes[i], &boxes[j])
+                    && !boxes_meet(a, b, 1e-6)
+                {
+                    continue;
+                }
+                let pair = [names[i].clone(), names[j].clone()];
+                let clash = |volume, touch, area, mark| Clash {
+                    bodies: [ids[i], ids[j]],
+                    names: pair.clone(),
+                    volume,
+                    touch,
+                    area,
+                    mark,
+                };
+                let v = kernel
+                    .boolean(BooleanOp::Intersect, self.handles[i], self.handles[j])
+                    .and_then(|h| Ok((h, kernel.volume(h)?)));
+                match v {
+                    Ok((h, v)) if v > TOUCH => {
+                        let mark = kernel
+                            .mesh(h, MESH_TOLERANCE)
+                            .map(|m| mark_of(&m))
+                            .unwrap_or_default();
+                        clashes.push(clash(v, false, 0.0, mark));
+                    }
+                    Ok(_) if coincident => {
+                        match contact(kernel, self.handles[i], self.handles[j]) {
+                            Ok((mark, area)) if area > TOUCH_AREA => {
+                                clashes.push(clash(0.0, true, area, mark));
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                log::warn!(
+                                    "干渉: {} と {} の接する面を調べられない: {e}",
+                                    pair[0],
+                                    pair[1]
+                                );
+                                failed.push(Unchecked {
+                                    names: pair,
+                                    reason: e.to_string(),
+                                });
+                            }
+                        }
                     }
                     Ok(_) => {}
+                    // 交わりの無い組でカーネルが誤りを返すことがあるので、箱が重なる時だけ知らせる
                     Err(e) => {
-                        log::warn!(
-                            "干渉: {} と {} の接する面を調べられない: {e}",
-                            pair[0],
-                            pair[1]
-                        );
+                        log::warn!("干渉: {} と {} を調べられない: {e}", pair[0], pair[1]);
                         failed.push(Unchecked {
                             names: pair,
                             reason: e.to_string(),
                         });
                     }
-                },
-                Ok(_) => {}
-                // 交わりの無い組でカーネルが誤りを返すことがあるので、箱が重なる時だけ知らせる
-                Err(e) => {
-                    log::warn!("干渉: {} と {} を調べられない: {e}", pair[0], pair[1]);
-                    failed.push(Unchecked {
-                        names: pair,
-                        reason: e.to_string(),
-                    });
                 }
             }
         }
+        log::info!(
+            "干渉: ボディ {} 個、重なり {} 組、面で接する組 {}、調べられない組 {}(一致した面を含める: {coincident})",
+            n,
+            clashes.iter().filter(|c| !c.touch).count(),
+            clashes.iter().filter(|c| c.touch).count(),
+            failed.len()
+        );
+        Some((clashes, failed))
     }
-    log::info!(
-        "干渉: ボディ {} 個、重なり {} 組、面で接する組 {}、調べられない組 {}(一致した面を含める: {coincident})",
-        bodies.len(),
-        clashes.iter().filter(|c| !c.touch).count(),
-        clashes.iter().filter(|c| c.touch).count(),
-        failed.len()
-    );
-    (clashes, failed)
 }
 
 /// 干渉の表(グループ・体積・部品 1・部品 2)。
@@ -337,11 +387,35 @@ pub(crate) fn interference_outcome(cx: &Context<'_>) -> Result<Outcome, kmb_core
         .arg("coincident")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let (clashes, failed) = interferences_with(cx, coincident);
-    Ok(Outcome::Table {
-        title: "干渉".into(),
-        table: interference_table(&clashes, &failed, n, coincident),
-    })
+    // 組ごとの足し引きは時間がかかる(ボディが多いと組の数は 2 乗で増える)ので、時間のかかる仕事に
+    // する: 画面は別のスレッドで走らせ、その間も窓を動かせ、進みと「中止」を出す。CLI・MCP はその場で
+    // 最後まで行い、表を返す。仕事に持たせるのは集めたボディとカーネルだけで、文書は読まない
+    let set = InterferenceBodies::of(cx);
+    let kernel = cx.kernel.clone();
+    Ok(Outcome::Job(Box::new(
+        move |ctl: &kmb_core::JobControl| match set.check(kernel.as_ref(), coincident, ctl) {
+            Some((clashes, failed)) => kmb_core::JobReport {
+                ok: true,
+                text: format!(
+                    "干渉を調べました(重なり {} 組)",
+                    clashes.iter().filter(|c| !c.touch).count()
+                ),
+                info: serde_json::Value::Null,
+                change: None,
+                table: Some((
+                    "干渉".into(),
+                    interference_table(&clashes, &failed, n, coincident),
+                )),
+            },
+            None => kmb_core::JobReport {
+                ok: true,
+                text: "干渉を調べるのを止めました".into(),
+                info: serde_json::Value::Null,
+                change: None,
+                table: None,
+            },
+        },
+    )))
 }
 
 /// 部品表の 1 行(同じ寸法と材料の物はまとめる)。

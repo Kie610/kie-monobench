@@ -1076,6 +1076,7 @@ impl CamCommands {
                         .collect();
                     JobReport {
                         change: None,
+                        table: None,
                         ok: r.is_ok(),
                         text: summary.replace('\n', " "),
                         info: json!({
