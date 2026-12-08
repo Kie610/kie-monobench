@@ -788,6 +788,7 @@ fn wgpu_options(
             // 自動は描画の部品の既定(環境変数 WGPU_POWER_PREF も効く)。ソフトウェアは下で選ぶ
             Device::Auto | Device::Software => {}
         }
+        setup.device_descriptor = std::sync::Arc::new(device_descriptor);
         if cpu {
             // 環境変数で描画の方式を絞っていても、ソフトウェアの装置がある方式を全部見る
             setup.instance_descriptor.backends = eframe::wgpu::Backends::all();
@@ -797,6 +798,51 @@ fn wgpu_options(
         }
     }
     (options, compiler)
+}
+
+/// 窓の描画装置に求める値。描画の部品の既定の値を、装置が出せる上限に収める(古い GPU・ドライバは
+/// 既定に届かず、装置を作れずに窓が開かなかった。ソフトウェアの装置でも同じ値を求めて失敗していた)。
+fn device_descriptor(adapter: &eframe::wgpu::Adapter) -> eframe::wgpu::DeviceDescriptor<'static> {
+    let info = adapter.get_info();
+    let (required_limits, lowered) = required_limits(&adapter.limits(), info.backend);
+    if lowered.is_empty() {
+        log::info!("描画装置 {} に求める値は既定のまま", info.name);
+    } else {
+        log::warn!(
+            "描画装置 {} の上限に合わせて、求める値を下げた: {}",
+            info.name,
+            lowered.join("、")
+        );
+    }
+    eframe::wgpu::DeviceDescriptor {
+        label: Some("egui wgpu device"),
+        required_limits,
+        ..Default::default()
+    }
+}
+
+/// 装置に求める上限の値と、装置の上限 `allowed` に合わせて下げた物(名前 求めた値→装置の値)。
+/// 求める値は描画の部品の既定と同じ(OpenGL は WebGL2 の段、ほかは既定。2D の絵の大きさは 4K の
+/// 画面のため 8192)で、装置が出せなければ出せる値まで下げる(揃えの値は上げる)。
+fn required_limits(
+    allowed: &eframe::wgpu::Limits,
+    backend: eframe::wgpu::Backend,
+) -> (eframe::wgpu::Limits, Vec<String>) {
+    use eframe::wgpu::{Backend, Limits};
+    let base = if backend == Backend::Gl {
+        Limits::downlevel_webgl2_defaults()
+    } else {
+        Limits::default()
+    };
+    let want = Limits {
+        max_texture_dimension_2d: 8192,
+        ..base
+    };
+    let mut lowered = Vec::new();
+    want.check_limits_with_fail_fn(allowed, false, |name, w, a| {
+        lowered.push(format!("{name} {w}→{a}"));
+    });
+    (want.or_worse_values_from(allowed), lowered)
 }
 
 /// 描画の API `a` だけを探すようにし、DirectX 12 ならシェーダーの作り方を決める。
@@ -983,6 +1029,49 @@ mod tests {
             self.0.remove(key);
         }
         fn flush(&mut self) {}
+    }
+
+    /// 古い GPU・ドライバ(上限が既定に届かない装置)でも、求める値が装置の上限に収まり、装置を作れる。
+    /// 上限の足りる装置には、前と同じ値を求める
+    #[test]
+    fn device_limits_fit_an_old_gpu() {
+        use eframe::wgpu::{Backend, Limits};
+        // 古い装置の例: 2D の絵は 4096 まで、頂点の段でストレージを読めず、束ねる数も少ない
+        let old = Limits {
+            max_texture_dimension_2d: 4096,
+            max_texture_dimension_1d: 4096,
+            max_storage_buffers_per_shader_stage: 4,
+            max_compute_workgroup_storage_size: 16352,
+            min_uniform_buffer_offset_alignment: 512,
+            ..Limits::downlevel_defaults()
+        };
+        for backend in [Backend::Dx12, Backend::Vulkan, Backend::Gl] {
+            let (want, lowered) = required_limits(&old, backend);
+            assert!(
+                want.check_limits(&old),
+                "{backend:?}: 装置の上限を超えて求めた(下げた物: {lowered:?})"
+            );
+        }
+        let (_, lowered) = required_limits(&old, Backend::Dx12);
+        assert!(
+            lowered
+                .iter()
+                .any(|l| l.starts_with("max_texture_dimension_2d 8192→4096"))
+        );
+        // 上限の足りる装置: 前と同じ(2D の絵の大きさ 8192、ほかは既定)で、下げた物は無い
+        let new = Limits {
+            max_texture_dimension_2d: 16384,
+            ..Limits::default()
+        };
+        let (want, lowered) = required_limits(&new, Backend::Dx12);
+        assert!(lowered.is_empty(), "{lowered:?}");
+        assert_eq!(
+            want,
+            Limits {
+                max_texture_dimension_2d: 8192,
+                ..Limits::default()
+            }
+        );
     }
 
     /// 外したモニターの位置やタスクバーの下に残った窓は、作業域の中へ戻す

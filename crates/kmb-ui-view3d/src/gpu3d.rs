@@ -518,7 +518,8 @@ impl Gpu {
         behind: &Behind,
         moving: bool,
     ) -> egui::TextureId {
-        let size = [size[0].max(1) as u32, size[1].max(1) as u32];
+        // 装置の 2D の絵の上限を超える大きさは、誤りにせず縮めて描く(古い GPU は上限が小さい)
+        let (size, ppp) = fit_target(size, ppp, self.device.limits().max_texture_dimension_2d);
         let settings = crate::render::current();
         let (samples, pipes) = self.pipes(settings.samples);
         let mut state = self.state.lock().expect("GPU の描画の状態");
@@ -1910,6 +1911,24 @@ pub fn set_mode(ctx: &egui::Context, mode: crate::render::View3dMode) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(MODE), mode));
 }
 
+/// 描く先の大きさ `size`(画素)と表示倍率 `ppp` を、装置の 2D の絵の上限 `max` に収める。
+/// 超える時は縦横の比を保って縮め、表示倍率も同じ割合で下げる(見える範囲は同じで、粗く描く)。
+fn fit_target(size: [usize; 2], ppp: f32, max: u32) -> ([u32; 2], f32) {
+    let size = [size[0].max(1) as u32, size[1].max(1) as u32];
+    let long = size[0].max(size[1]);
+    if long <= max {
+        return (size, ppp);
+    }
+    let k = max as f64 / long as f64;
+    let shrink = |v: u32| ((v as f64 * k).floor() as u32).clamp(1, max);
+    log::debug!(
+        "3D のビュー {}×{} を装置の上限 {max} に縮めて描く",
+        size[0],
+        size[1]
+    );
+    ([shrink(size[0]), shrink(size[1])], ppp * k as f32)
+}
+
 const KEY: &str = "kmb-ui::gpu3d";
 const PENDING: &str = "kmb-ui::gpu3d::pending";
 const MODE: &str = "kmb-ui::gpu3d::mode";
@@ -1917,6 +1936,18 @@ const MODE: &str = "kmb-ui::gpu3d::mode";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 装置の 2D の絵の上限を超えるビューは、比を保って縮め、表示倍率も同じ割合で下げる
+    #[test]
+    fn a_view_larger_than_the_device_limit_is_drawn_smaller() {
+        assert_eq!(fit_target([1600, 900], 2.0, 8192), ([1600, 900], 2.0));
+        assert_eq!(fit_target([0, 0], 1.0, 8192), ([1, 1], 1.0));
+        let (size, ppp) = fit_target([5000, 2500], 2.0, 4096);
+        assert_eq!(size, [4096, 2048]);
+        assert!((ppp - 2.0 * 4096.0 / 5000.0).abs() < 1e-6);
+        // 縦長でも長い辺で収める
+        assert_eq!(fit_target([100, 9000], 1.0, 4096).0, [45, 4096]);
+    }
 
     #[test]
     fn body_hover_colors_all_its_faces_and_edges_without_changing_other_bodies() {
