@@ -3632,6 +3632,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "kmb-contract",
  "kmb-core",
  "kmb-interchange",
  "kmb-look",
