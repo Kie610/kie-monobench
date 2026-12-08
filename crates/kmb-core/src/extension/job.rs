@@ -15,7 +15,7 @@ pub struct JobReport {
     pub change: Option<Result<JobChange, crate::Problem>>,
     /// 表を作る仕事(干渉など、時間のかかる調べ物)の結果の表と題。画面は表の窓に出し、CLI・MCP は
     /// [`crate::Outcome::Table`] を返す操作と同じ形で返す。表を作らない仕事と、中止した仕事は `None`
-    pub table: Option<(String, crate::Table)>,
+    pub table: Option<Box<(String, crate::Table)>>,
 }
 
 /// 時間のかかる仕事が終わりに返す文書の変更。[`crate::Outcome::Change`] と同じく 1 回の取り消し

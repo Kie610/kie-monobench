@@ -251,7 +251,8 @@ impl Headless {
                 let mut report = job(&kmb_core::JobControl::new());
                 match (report.change.take(), report.table.take()) {
                     (Some(change), _) => Handled::Changed(self.apply_job_change(change?)?),
-                    (None, Some((title, table))) => {
+                    (None, Some(t)) => {
+                        let (title, table) = *t;
                         Handled::Other(Box::new(kmb_core::Outcome::Table { title, table }))
                     }
                     (None, None) => {
@@ -332,7 +333,7 @@ impl Handled {
                 kmb_core::Outcome::Job(job) => {
                     let mut report = job(&kmb_core::JobControl::new());
                     match report.table.take() {
-                        Some((title, table)) => Ran::Message(format!("{title}\n{}", table.text())),
+                        Some(t) => Ran::Message(format!("{}\n{}", t.0, t.1.text())),
                         None => Ran::Report(report),
                     }
                 }

@@ -1136,7 +1136,8 @@ impl Workspace {
         self.cur.task_doc = None;
         // 表を作る仕事(干渉など)は表の窓に出す。調べている間に文書が変わったら、出した表を今の
         // 文書で作り直す(古い文書で調べた行を、今の形の結果として見せ続けない)
-        if let Some((title, table)) = r.table {
+        if let Some(t) = r.table {
+            let (title, table) = *t;
             self.open_table(title, table);
             if std::mem::take(&mut self.cur.task_outdated) {
                 self.table_stale();

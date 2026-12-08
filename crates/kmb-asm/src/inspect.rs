@@ -402,10 +402,10 @@ pub(crate) fn interference_outcome(cx: &Context<'_>) -> Result<Outcome, kmb_core
                 ),
                 info: serde_json::Value::Null,
                 change: None,
-                table: Some((
+                table: Some(Box::new((
                     "干渉".into(),
                     interference_table(&clashes, &failed, n, coincident),
-                )),
+                ))),
             },
             None => kmb_core::JobReport {
                 ok: true,
