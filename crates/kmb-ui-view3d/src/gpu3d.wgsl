@@ -279,14 +279,25 @@ fn screen(c: vec4<f32>) -> vec2<f32> {
     return c.xy / c.w * u.proj.zw;
 }
 
-// CPU の Camera::project と同じ写し方。bias は視点の側へ寄せる量(mm)
-fn clip(p: vec3<f32>, bias: f32) -> vec4<f32> {
+// CPU の Camera::project と同じ写し方。bias は視点の側へ寄せる量(mm)。
+// 寄せるのは深さだけにし、画面の上の位置は変えない: 透視では点を視点へ向かう線の上で寄せる
+// (視点の向きへ平らに寄せると、拡大して視点が近い時に線が面からずれて見える)。
+// 視点に近い点は、視点までの半分より多くは寄せない
+fn clip(q: vec3<f32>, bias: f32) -> vec4<f32> {
+    let zoom = u.proj.x;
+    let dist = u.proj.y;
+    var p = q;
+    var lift = bias;
+    if (dist > 0.0 && bias != 0.0) {
+        let to = u.center.xyz + u.eye.xyz * dist - q;
+        let l = length(to);
+        p = q + to * (min(bias, 0.5 * l) / max(l, 1e-6));
+        lift = 0.0;
+    }
     let d = p - u.center.xyz;
     let x = dot(d, u.right.xyz);
     let y = dot(d, u.up.xyz);
-    let z = dot(d, u.eye.xyz) + bias;
-    let zoom = u.proj.x;
-    let dist = u.proj.y;
+    let z = dot(d, u.eye.xyz) + lift;
     let hw = u.proj.z;
     let hh = u.proj.w;
     if (dist <= 0.0) {
@@ -591,9 +602,30 @@ fn vs_wide_w(
 }
 
 // width は描く先の画素での太さ
-fn wide(k: u32, p0: vec3<f32>, c: vec4<f32>, p1: vec3<f32>, width: f32) -> WideOut {
-    let a = clip(p0, u.misc.y);
-    let b = clip(p1, u.misc.y);
+fn wide(k: u32, q0: vec3<f32>, c: vec4<f32>, q1: vec3<f32>, width: f32) -> WideOut {
+    var a = clip(q0, u.misc.y);
+    var b = clip(q1, u.misc.y);
+    var p0 = q0;
+    var p1 = q1;
+    // 透視で視点の手前の面(近い限り)より後ろへ出た端は、限りの上まで縮めてから画面へ写す。
+    // 視点の後ろの点を画面へ写すと向きが逆になり、線と直角に広げる向きが狂って線が消えるため。
+    // 写し方は位置について一次なので、同じ割合で世界の位置も縮める
+    let near = u.pan.w * 1.001;
+    if (u.proj.y > 0.0 && (a.w < near || b.w < near)) {
+        if (a.w < near && b.w < near) {
+            var gone: WideOut;
+            gone.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+            return gone;
+        }
+        let s = (near - a.w) / (b.w - a.w);
+        if (a.w < near) {
+            a = mix(a, b, s);
+            p0 = mix(q0, q1, s);
+        } else {
+            b = mix(a, b, s);
+            p1 = mix(q0, q1, s);
+        }
+    }
     let px = u.proj.zw * u.misc.z;
     let sa = a.xy / max(a.w, 1e-6) * px;
     let sb = b.xy / max(b.w, 1e-6) * px;

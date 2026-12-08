@@ -1205,6 +1205,21 @@ fn make_pipes(
             bias: wgpu::DepthBiasState::default(),
         })
     };
+    // ボディの面は、画面の上の傾きに比例して奥へ押す(稜線は面の外へも太さの半分と縁の 1 画素だけ
+    // 広がるので、入り隅で両側の面が手前へ立ち上がっていても、その幅までは線が面に隠れない)
+    let faces_depth = || {
+        Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 0,
+                slope_scale: crate::view3d::FACE_SLOPE_PX,
+                clamp: 0.0,
+            },
+        })
+    };
     let pipeline = |label: &str,
                     vs: &str,
                     fs: &str,
@@ -1266,7 +1281,7 @@ fn make_pipes(
             &face_buffers,
             tri,
             Some(wgpu::Face::Back),
-            depth(true, wgpu::CompareFunction::LessEqual),
+            faces_depth(),
         ),
         caps: pipeline(
             "kmb-view3d-caps",
@@ -1275,7 +1290,7 @@ fn make_pipes(
             &face_buffers,
             tri,
             Some(wgpu::Face::Front),
-            depth(true, wgpu::CompareFunction::LessEqual),
+            faces_depth(),
         ),
         // 透かす道具の立体: 奥行きを見ず書かず、裏も描く
         ghost_free: pipeline(
@@ -2069,3 +2084,6 @@ mod ao_bench_tests;
 #[cfg(test)]
 #[path = "section_gpu_tests.rs"]
 mod section_gpu_tests;
+#[cfg(test)]
+#[path = "thin_line_tests.rs"]
+mod thin_line_tests;

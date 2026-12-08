@@ -62,7 +62,7 @@ pub(super) fn tube(inner: f32, outer: f32, count: usize, phase: f32) -> Mesh {
     mesh
 }
 
-fn colors(dark: bool) -> Colors {
+pub(super) fn colors(dark: bool) -> Colors {
     let ink = if dark {
         crate::Inks::DARK
     } else {
@@ -86,7 +86,13 @@ fn colors(dark: bool) -> Colors {
 }
 
 /// 本体の描く道を使い、試験用の読み出せる絵だけに差し替える。
-fn picture(gpu: &Gpu, scene: &Scene, cam: &Camera, colors: &Colors) -> Vec<u8> {
+pub(super) fn picture(
+    gpu: &Gpu,
+    scene: &Scene,
+    cam: &Camera,
+    colors: &Colors,
+    shading: Shading,
+) -> Vec<u8> {
     let size = 256;
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("section-contact-test"),
@@ -116,7 +122,7 @@ fn picture(gpu: &Gpu, scene: &Scene, cam: &Camera, colors: &Colors) -> Vec<u8> {
         &[],
         None,
         colors,
-        Shading::Shaded,
+        shading,
         Guides::default(),
         &[],
         &Behind::default(),
@@ -213,7 +219,7 @@ fn touching_cylinders_keep_their_own_cap_colors_on_the_gpu() {
                         by_body: true,
                         outside: false,
                     });
-                    let pixels = picture(&gpu, &scene, &cam, &colors);
+                    let pixels = picture(&gpu, &scene, &cam, &colors, Shading::Shaded);
                     for x in [
                         -17.0_f32, -14.0, -11.5, -8.5, -5.0, 0.0, 5.0, 8.5, 11.5, 14.0, 17.0,
                     ] {

@@ -690,6 +690,11 @@ pub(crate) fn guide_segments(
     }
 }
 
+/// ボディの面を奥へ押す量(面の画面の上の 1 画素あたりの深さの変わりの何倍か)。稜線は線の外へ
+/// 太さの半分と縁の 1 画素だけ広がるので、既定の太さ 1 画素なら 1.5 画素ぶん、斜めの線の分を足して
+/// この倍率にする。入り隅で両側の面が手前へ立ち上がっていても、縮小した時に線が面に隠れない。
+pub(crate) const FACE_SLOPE_PX: f32 = 2.5;
+
 /// 描いている絵と深度。
 pub(super) struct Raster {
     w: usize,
@@ -854,6 +859,14 @@ impl Raster {
         if x1 < 0 || y1 < 0 {
             return;
         }
+        // 画面の上の傾きに比例して奥へ押す(GPU の面の深さのずらしと同じ。大きいほど手前なので引く)
+        let push = {
+            let (gx0, gy0) = (-(p2.y - p1.y) / area, (p2.x - p1.x) / area);
+            let (gx1, gy1) = (-(p0.y - p2.y) / area, (p0.x - p2.x) / area);
+            let dx = gx0 * v[0].1 + gx1 * v[1].1 - (gx0 + gx1) * v[2].1;
+            let dy = gy0 * v[0].1 + gy1 * v[1].1 - (gy0 + gy1) * v[2].1;
+            FACE_SLOPE_PX * dx.abs().max(dy.abs())
+        };
         for y in y0..=y1 as usize {
             let py = y as f32 + 0.5;
             for x in x0..=x1 as usize {
@@ -864,7 +877,7 @@ impl Raster {
                 if e0 < 0.0 || e1 < 0.0 || e2 < 0.0 {
                     continue;
                 }
-                let z = e0 * v[0].1 + e1 * v[1].1 + e2 * v[2].1;
+                let z = e0 * v[0].1 + e1 * v[1].1 + e2 * v[2].1 - push;
                 let i = y * w + x;
                 if z > self.depth[i] {
                     self.depth[i] = z;
