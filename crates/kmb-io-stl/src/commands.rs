@@ -83,6 +83,115 @@ fn printable_bodies(cx: &Context<'_>) -> Result<(Vec<NamedBody>, Vec<String>), k
     Ok((bodies, warnings))
 }
 
+/// 網から抜けたと見なす面の、元の面積に対する網の面積の割合の下限。円に内接する多角形は
+/// 4 分割でも 0.64 あるので、それより粗い物だけを抜けたと見る。
+const LOST_AREA_RATIO: f64 = 0.5;
+/// 面が抜けた時に許容差を細かくして網を作り直す時の、許容差の下限(引数の下限と同じ)。
+const MIN_TOLERANCE: f64 = 0.0001;
+
+/// 網から抜けた面の数。カーネルが面の面積を答えれば、網の面積がその半分に届かない面を数える
+/// (許容差が細い円柱の径を越えて平たく潰れた面)。答えなければ三角形の 1 つも無い面を数える。
+fn lost_faces(mesh: &kmb_core::Mesh, faces: Option<&[kmb_core::FaceInfo]>) -> usize {
+    let mut area = vec![0.0f64; mesh.face_names.len()];
+    for (t, f) in mesh.triangles.iter().zip(&mesh.triangle_faces) {
+        let p = |i: u32| mesh.positions[i as usize].map(f64::from);
+        let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        if let Some(x) = area.get_mut(*f as usize) {
+            *x += 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        }
+    }
+    let has_triangles = |i: usize| mesh.triangle_faces.iter().any(|f| *f as usize == i);
+    match faces {
+        Some(faces) => faces
+            .iter()
+            // 面積の無いほどの小さな面は比べない
+            .filter(|f| f.area > 1e-9)
+            .filter(|f| {
+                let got = mesh
+                    .face_names
+                    .iter()
+                    .position(|n| *n == f.name)
+                    .map_or(0.0, |i| area[i]);
+                got < LOST_AREA_RATIO * f.area
+            })
+            .count(),
+        None => (0..mesh.face_names.len())
+            .filter(|i| !has_triangles(*i))
+            .count(),
+    }
+}
+
+/// 網が囲む体積。
+fn mesh_volume(mesh: &kmb_core::Mesh) -> f64 {
+    let p = |i: u32| mesh.positions[i as usize].map(f64::from);
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
+}
+
+/// 書き出すボディの網。許容差が細い形(ピン・軸)の太さを越えて面が潰れたり抜けたりしたら、
+/// 許容差を 10 分の 1 ずつ細かくして作り直し、その旨を `warnings` に足す。潰れたかは、面ごとの
+/// 網の面積([`lost_faces`])と、立体なら網の体積が形の体積の半分に届くかで見る(面の面積を粗い網から
+/// 求めるカーネルでも、細い立体が丸ごと潰れたのを見落とさない)。下限まで細かくしても直らなければ、
+/// ボディの名前を出して書き出しを止める(黙ってファイルから消さない)。
+fn body_mesh(
+    cx: &Context<'_>,
+    name: &str,
+    h: ShapeHandle,
+    tol: f64,
+    warnings: &mut Vec<String>,
+) -> Result<kmb_core::Mesh, kmb_core::Problem> {
+    let faces = cx.kernel.faces(h).ok();
+    // 体積は閉じた立体だけで比べる(読み込んだ網は開いていることがあり、比べられない)
+    let volume = match cx.kernel.body_kind(h) {
+        Ok(kmb_core::kernel::BodyKind::Solid) => cx.kernel.volume(h).ok().filter(|v| *v > 1e-9),
+        _ => None,
+    };
+    let mut t = tol;
+    loop {
+        let mesh = cx.kernel.mesh(h, t).map_err(|e| e.to_string())?;
+        let lost = lost_faces(&mesh, faces.as_deref());
+        let flat = volume.is_some_and(|v| mesh_volume(&mesh).abs() < LOST_AREA_RATIO * v);
+        if lost == 0 && !flat {
+            if t < tol {
+                let warning = format!(
+                    "ボディ「{name}」は細い形が許容差 {tol} mm では潰れるため、{t} mm で網にしました"
+                );
+                log::warn!("{warning}");
+                warnings.push(warning);
+            }
+            return Ok(mesh);
+        }
+        if t <= MIN_TOLERANCE {
+            let what = if lost > 0 {
+                format!("{lost} 面が網になりませんでした")
+            } else {
+                "網が潰れて形の体積の半分に届きませんでした".into()
+            };
+            let why = format!(
+                "ボディ「{name}」の{what}(許容差 {t} mm まで細かくしても直りません)。\
+                 書き出すとファイルから形が欠けるため止めました。形を直すか、このボディを隠して書き出してください"
+            );
+            log::warn!("{why}");
+            return Err(why.into());
+        }
+        t = (t / 10.0).max(MIN_TOLERANCE);
+    }
+}
+
 /// 引数 `each` が真か(ボディごとのファイルに分ける)。
 fn each(cx: &Context<'_>, id: &str) -> bool {
     id == EXPORT_STL_EACH
@@ -105,9 +214,9 @@ fn stl_bytes(meshes: &[kmb_core::Mesh], ascii: bool) -> Result<Vec<u8>, String> 
 fn stl_each(cx: &Context<'_>, tol: f64, ascii: bool) -> Result<Outcome, kmb_core::Problem> {
     let mut files = Vec::new();
     let mut triangles = 0;
-    let (bodies, warnings) = printable_bodies(cx)?;
+    let (bodies, mut warnings) = printable_bodies(cx)?;
     for (name, _, h) in bodies {
-        let m = cx.kernel.mesh(h, tol).map_err(|e| e.to_string())?;
+        let m = body_mesh(cx, &name, h, tol, &mut warnings)?;
         triangles += m.triangles.len();
         files.push((format!("{name}.stl"), stl_bytes(&[m], ascii)?));
     }
@@ -184,12 +293,11 @@ fn stl(cx: &Context<'_>, id: &str) -> Result<Outcome, kmb_core::Problem> {
     if each(cx, id) {
         return stl_each(cx, tol, ascii);
     }
-    let (bodies, warnings) = printable_bodies(cx)?;
+    let (bodies, mut warnings) = printable_bodies(cx)?;
     let meshes = bodies
         .iter()
-        .map(|(_, _, h)| cx.kernel.mesh(*h, tol))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        .map(|(name, _, h)| body_mesh(cx, name, *h, tol, &mut warnings))
+        .collect::<Result<Vec<_>, _>>()?;
     let out = stl_bytes(&meshes, ascii)?;
     let triangles: usize = meshes.iter().map(|m| m.triangles.len()).sum();
     Ok(Outcome::File {
@@ -272,12 +380,11 @@ fn obj(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         return Err("許容差は 0.0001〜1 mm にしてください".into());
     }
     let unit = unit_arg(cx)?;
-    let (bodies, warnings) = printable_bodies(cx)?;
+    let (bodies, mut warnings) = printable_bodies(cx)?;
     let bodies = bodies
         .into_iter()
-        .map(|(name, _, h)| cx.kernel.mesh(h, tol).map(|mesh| (name, mesh)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        .map(|(name, _, h)| body_mesh(cx, &name, h, tol, &mut warnings).map(|mesh| (name, mesh)))
+        .collect::<Result<Vec<_>, _>>()?;
     let bytes = |b: &[(String, kmb_core::Mesh)]| {
         let mut out = Vec::new();
         crate::write_obj(b, unit, &mut out).map_err(|e| e.to_string())?;
@@ -326,9 +433,9 @@ fn threemf(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let unit = unit_arg(cx)?;
     let meta = meta_3mf(cx);
     let mut bodies = Vec::new();
-    let (printable, warnings) = printable_bodies(cx)?;
+    let (printable, mut warnings) = printable_bodies(cx)?;
     for (name, id, h) in printable {
-        let mesh = cx.kernel.mesh(h, tol).map_err(|e| e.to_string())?;
+        let mesh = body_mesh(cx, &name, h, tol, &mut warnings)?;
         let (material, color) = body_color(cx, id);
         bodies.push(crate::Body3mf {
             name,
