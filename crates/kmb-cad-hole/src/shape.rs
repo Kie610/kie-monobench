@@ -353,6 +353,46 @@ pub fn pieces(s: &Section) -> Result<Vec<Piece>, String> {
     Ok(out)
 }
 
+/// 軸からの距離 `radius`・面からの高さ `z`(面より下が負)の点が、穴の道具(面より上へはみ出さ
+/// ない形)の中か面の上(`tol` mm の中)にあるか。寸法が合わなければ `false`。
+pub fn covers(s: &Section, radius: f64, z: f64, tol: f64) -> bool {
+    let Ok(pieces) = pieces(&Section { above: 0.0, ..*s }) else {
+        return false;
+    };
+    pieces.iter().any(|piece| match piece {
+        Piece::Cylinder {
+            radius: r, bottom, ..
+        } => radius <= r + tol && z <= tol && z >= bottom - tol,
+        Piece::Revolved(parts) => {
+            let p = [radius, z];
+            let mut inside = false;
+            for (_, a, b) in parts {
+                if near_segment(p, *a, *b, tol) {
+                    return true;
+                }
+                if (a[1] > z) != (b[1] > z)
+                    && radius < a[0] + (z - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+                {
+                    inside = !inside;
+                }
+            }
+            inside
+        }
+    })
+}
+
+fn near_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2], tol: f64) -> bool {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let q = [a[0] + t * d[0] - p[0], a[1] + t * d[1] - p[1]];
+    q[0] * q[0] + q[1] * q[1] <= tol * tol
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,6 +469,20 @@ mod tests {
         let h = 2.5 / 59f64.to_radians().tan();
         assert!((r[0][3][1] + 10.0 + h).abs() < 1e-9, "{r:?}");
         assert_eq!(r[0][2], [2.5, -10.0]);
+    }
+
+    #[test]
+    fn covers_follows_the_countersink_and_stops_at_the_face() {
+        // 径 5・深さ 10、皿 10 × 90°(深さ 2.5)
+        let s = Section {
+            kind: HoleKind::Countersink,
+            ..base()
+        };
+        assert!(covers(&s, 4.9, -0.05, 1e-3), "皿の口のすぐ下");
+        assert!(!covers(&s, 4.9, -0.5, 1e-3), "皿の外");
+        assert!(covers(&s, 2.4, -9.9, 1e-3), "穴の底の近く");
+        assert!(!covers(&s, 2.4, -10.1, 1e-3), "穴の底より下");
+        assert!(!covers(&s, 3.0, 0.05, 1e-3), "面より上は覆わない");
     }
 
     #[test]

@@ -137,8 +137,15 @@ impl Exprs for Hole {
     }
 }
 
-/// 道具の上の面を穴の面からはみ出させる量(押し出しと同じ候補を順に試す)。
-const ABOVE: [f64; 4] = EXTENSIONS;
+/// 道具の上の面を穴の面からはみ出させる量。皿は面の高さで止める(0)のを先に試し、ブーリアンが
+/// 失敗したら、押し出しと同じ候補ではみ出させる(面より上に材料が無い時だけ。[`material_above`])。
+const ABOVE: [f64; 5] = [
+    0.0,
+    EXTENSIONS[0],
+    EXTENSIONS[1],
+    EXTENSIONS[2],
+    EXTENSIONS[3],
+];
 
 /// 斜めの底で、各穴の円周すべてが材料の中にある最も浅い深さ。
 fn full_thread_depth(
@@ -409,7 +416,8 @@ impl Hole {
     }
 
     /// 部品が複数ある穴(ザグリ・皿・先端)を作る。皿の道具の上の面が穴の面と重なると
-    /// ブーリアンが失敗することがあるので、はみ出す量を変えて作り直す。
+    /// ブーリアンが失敗することがあるので、はみ出す量を変えて作り直す。皿は面より上へ広がり
+    /// 続けるので、面より上の皿の中に材料(段や壁)がある時ははみ出させない(壁を削らない)。
     #[allow(clippy::too_many_arguments)]
     fn countersunk(
         &self,
@@ -423,6 +431,13 @@ impl Hole {
     ) -> Result<Outputs, EvalError> {
         let mut last = None;
         for above in ABOVE {
+            if above > 0.0 && material_above(ctx.kernel(), target, section, plane, centers, above) {
+                last = Some(EvalError::Kernel(
+                    "皿の口のそばに段か壁があり、皿を面の高さで止めた形を作れませんでした(皿の径を小さくするか、穴を壁から離してください)"
+                        .into(),
+                ));
+                continue;
+            }
             let recipe = recipe(
                 &Section { above, ..*section },
                 plane,
@@ -485,6 +500,69 @@ impl Hole {
             above: 0.0,
         })
     }
+}
+
+/// 皿の道具を面より上へ `above` はみ出させた時、はみ出した所(面より上の円すいの中)に対象の
+/// 材料があるか(皿の口のそばに段や壁がある)。高さ `above` の半分で、円すいの中の点の内外を
+/// 確かめる。点の内外を答えないカーネルでは分からないので `false`(前と同じくはみ出させる)。
+fn material_above(
+    kernel: &dyn kmb_core::Kernel,
+    target: kmb_core::ShapeHandle,
+    s: &Section,
+    plane: &k::Plane,
+    centers: &[(&PointId, k::P2)],
+    above: f64,
+) -> bool {
+    if s.kind != HoleKind::Countersink {
+        return false;
+    }
+    let r = s.diameter / 2.0;
+    let z = above / 2.0;
+    let outer = s.countersink.0 / 2.0 + z * (s.countersink.1 / 2.0).tan();
+    let n = k::normalize(plane.normal());
+    let x = k::normalize(plane.x_axis);
+    let y = k::cross(n, x);
+    const TURN: usize = 36;
+    centers.iter().any(|(_, c)| {
+        let o = k::add(plane.to_world(*c), k::scale(n, z));
+        (0..TURN).any(|i| {
+            let a = std::f64::consts::TAU * i as f64 / TURN as f64;
+            let d = k::add(k::scale(x, a.cos()), k::scale(y, a.sin()));
+            [0.25, 0.5, 0.75, 0.98].into_iter().any(|f| {
+                let p = k::add(o, k::scale(d, r + (outer - r) * f));
+                matches!(
+                    kernel.classify_point(target, p, 1e-4),
+                    Ok(k::PointSide::Inside)
+                )
+            })
+        })
+    })
+}
+
+/// 穴の道具が対象のボディを丸ごと覆うか(ボディの網の頂点がどれも、どれかの穴の中か面の上に
+/// ある)。ブーリアンが失敗した時に、計算の失敗か、穴がボディを取り除いたのかを見分ける。
+fn covers_body(
+    kernel: &dyn kmb_core::Kernel,
+    body: kmb_core::ShapeHandle,
+    s: &Section,
+    plane: &k::Plane,
+    centers: &[(&PointId, k::P2)],
+) -> bool {
+    let Ok(mesh) = kernel.mesh(body, 0.5) else {
+        return false;
+    };
+    let n = k::normalize(plane.normal());
+    let axes: Vec<k::P3> = centers.iter().map(|(_, c)| plane.to_world(*c)).collect();
+    !mesh.positions.is_empty()
+        && mesh.positions.iter().all(|p| {
+            let p = p.map(f64::from);
+            axes.iter().any(|c| {
+                let v = k::sub(p, *c);
+                let z = k::dot(v, n);
+                let r = k::sub(v, k::scale(n, z));
+                shape::covers(s, k::dot(r, r).sqrt(), z, 1e-3)
+            })
+        })
 }
 
 /// 点 `center`(世界座標)を中心に、断面 `parts` を軸 `n` のまわりに回す道具。`x` は平面の中の向き。
@@ -676,11 +754,23 @@ impl Feature for Hole {
         let first = recipe(&section, &plane, &centers, through, stop)?;
         let out = if !matches!(first, Recipe::Many { .. }) {
             // まっすぐな穴は円の押し出し(面と重なる所の扱いは押し出しと同じ)
-            finish(ctx, first, Some(self.target))?
+            finish(ctx, first, Some(self.target))
         } else {
-            self.countersunk(ctx, &section, &plane, &centers, through, stop, target)?
+            self.countersunk(ctx, &section, &plane, &centers, through, stop, target)
         };
-        let mut out = out;
+        // 黙って壊さない: 穴がボディを丸ごと取り除くと、ブーリアンが空の形で失敗する。計算の
+        // 失敗と見分けて、位置か大きさを見直す誤りにする(寸法を変えて穴が動いた時など)
+        let mut out = match out {
+            Err(EvalError::Kernel(_))
+                if covers_body(ctx.kernel(), target, &section, &plane, &centers) =>
+            {
+                return Err(EvalError::InvalidData(
+                    "穴がボディを丸ごと取り除くため、何も残りません。穴の位置か大きさを見直してください"
+                        .into(),
+                ));
+            }
+            out => out?,
+        };
         if let Some(info) = out
             .get("recipe")
             .and_then(Recipe::from_value)
@@ -750,6 +840,26 @@ impl Feature for Hole {
                 "穴が形に当たっていません(穴の位置の点が形の外にあるか、掘る向きに形がありません)"
                     .into(),
             ));
+        }
+        // 塊の数が変わった(離れた塊を丸ごと取り除いた・ボディが分かれた)時は、形は作って知らせる
+        if let Some(Value::Shape(body)) = out.get("body")
+            && let (Some(before), Some(after)) = (
+                piece_count(ctx.kernel(), target),
+                piece_count(ctx.kernel(), *body),
+            )
+            && before != after
+        {
+            let warning = if after < before {
+                format!(
+                    "穴がボディの離れた塊を {} つ丸ごと取り除きました。穴の位置か大きさを見直してください",
+                    before - after
+                )
+            } else {
+                format!(
+                    "穴でボディが {after} つの塊に分かれました。穴の位置か大きさを見直してください"
+                )
+            };
+            kmb_core::add_warnings(&mut out, vec![warning]);
         }
         Ok(out)
     }
