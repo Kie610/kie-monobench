@@ -340,43 +340,36 @@ fn origin_choices(cx: &Context<'_>) -> Vec<HandleChoice> {
     let mut out = Vec::new();
     let mut seen: Vec<(k::P3, k::P3)> = Vec::new();
     let near = |a: k::P3, b: k::P3| k::dot(k::sub(a, b), k::sub(a, b)) < 1e-8;
-    for e in cx.kernel.arc_edges(*h).unwrap_or_default() {
-        let Some(arc) = e.arc else { continue };
-        if seen
-            .iter()
-            .any(|(c, a)| near(*c, arc.center) && near(*a, arc.axis))
-        {
-            continue;
-        }
-        seen.push((arc.center, arc.axis));
-        let o = Origin {
-            feature: p.feature,
-            point: arc.center,
-            axis: arc.axis,
-        };
-        out.push(HandleChoice {
-            value: json!(o),
-            label: format!("円の中心(半径 {:.2} mm)", arc.radius),
-            outline: vec![e.polyline(48)],
-            group: 0,
-            sized: false,
-            color: None,
-        });
-    }
-    for e in cx.kernel.edges(*h).unwrap_or_default() {
-        let d = k::sub(e.b, e.a);
-        if k::dot(d, d) < 1e-12 {
-            continue;
+    // 選んだ辺の鍵も持たせる(計算のたびに同じ辺から軸を引き直す。snap::resolve_edge)
+    for (key, point, axis, e) in snap::edge_axes(cx.kernel.as_ref(), *h) {
+        let arc = e.arc.filter(|_| key.starts_with("arc:"));
+        if arc.is_some() {
+            if seen.iter().any(|(c, a)| near(*c, point) && near(*a, axis)) {
+                continue;
+            }
+            seen.push((point, axis));
         }
         let o = Origin {
             feature: p.feature,
-            point: e.a,
-            axis: k::normalize(d),
+            point,
+            axis,
+            at: Some(snap::Anchor {
+                feature: p.feature,
+                face: String::new(),
+                key,
+            }),
+        };
+        let (label, outline) = match arc {
+            Some(arc) => (
+                format!("円の中心(半径 {:.2} mm)", arc.radius),
+                vec![e.polyline(48)],
+            ),
+            None => ("辺(蝶番の軸・スライドの向き)".into(), vec![vec![e.a, e.b]]),
         };
         out.push(HandleChoice {
             value: json!(o),
-            label: "辺(蝶番の軸・スライドの向き)".into(),
-            outline: vec![vec![e.a, e.b]],
+            label,
+            outline,
             group: 0,
             sized: false,
             color: None,
@@ -910,11 +903,14 @@ fn new_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let l = links(cx, &moving, base.as_ref())?;
     // クリックした軸は、動かす部品の今の位置にある: その部品を動かしている前のジョイントの動きを
     // 戻して、作った位置の軸にする(動いていなければそのまま。土台の動きは `follows` で掛け直す)
-    let pose = Links::pose(cx, &rigid::movers(cx, &[moving_root]));
+    let movers = rigid::movers(cx, &[moving_root]);
+    let pose = Links::pose(cx, &movers);
     let back = joint::rigid_inverse(&pose);
     let origin = Origin {
         point: k::transform_point(&back, origin.point),
         axis: joint::apply_dir(&back, origin.axis),
+        // 前のジョイントで動く部品の辺は、今の形が作った位置と違うので引き直さない(座標のまま)
+        at: origin.at.filter(|_| movers.is_empty()),
         ..origin
     };
     let mut j = joint::new_joint(moving, base, l.bodies, &origin);
@@ -994,6 +990,7 @@ fn new_snap_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         z: joint::apply_dir(&back, to.frame.z),
         x: joint::apply_dir(&back, to.frame.x),
     };
+    let (from_at, to_at) = (from.anchor(), to.anchor());
     let mut j = joint::new_snap_joint(
         moving,
         Some(base),
@@ -1004,6 +1001,11 @@ fn new_snap_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     if let Some((a, flip)) = joint::touching_alignment(&from.frame, &to.frame) {
         j.align_angle = format!("{a} deg");
         j.align_flip = flip;
+    }
+    // 計算のたびに同じ面の同じ取り方から原点を引き直す(元を直したリンクの部品でも同じ面に付く)
+    if let Some(s) = j.snap.as_mut() {
+        s.from_at = from_at;
+        s.to_at = to_at;
     }
     j.follows = l.follows;
     insert_joint(cx, &j, l.edits)

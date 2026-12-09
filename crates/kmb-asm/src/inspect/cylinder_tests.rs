@@ -665,6 +665,7 @@ fn joint_chain(n: usize, matrices_only: bool) -> (Bench, Vec<FeatureId>) {
                 feature: bodies[i],
                 point: [10.0 * i as f64, 0.0, 0.0],
                 axis: [0.0, 0.0, 1.0],
+                at: None,
             },
         );
         joint.follows = joints.clone();

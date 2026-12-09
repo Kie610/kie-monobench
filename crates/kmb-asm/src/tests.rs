@@ -235,6 +235,7 @@ fn joint_data_round_trips() {
             feature: FeatureId(7),
             point: [0.0, 0.0, 10.0],
             axis: [2.0, 0.0, 0.0],
+            at: None,
         },
     );
     assert_eq!(j.axis, [1.0, 0.0, 0.0]);
