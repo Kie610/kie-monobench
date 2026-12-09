@@ -2,6 +2,9 @@
 
 use super::*;
 use crate::tests::*;
+use kmb_core::{Document, FeatureStatus};
+use kmb_samples::sample::{DocBuilder, SketchBuilder};
+use kmb_sketch::SketchPlane;
 
 fn cyl(r: f64, h: f64) -> f64 {
     std::f64::consts::PI * r * r * h
@@ -726,4 +729,167 @@ fn the_hole_action_accepts_a_unitful_thread_length() {
     )
     .unwrap();
     assert_eq!(info.thread_depth, Some(5.08));
+}
+
+/// 板(30×20×10)の右の端 x 20〜30 に高さ 20 の壁を結合した段の、下の段の上面(z = 10)に穴を開ける。
+fn step_with_hole(
+    points: &[[f64; 2]],
+    hole: impl Fn(kmb_core::FeatureId, kmb_core::FeatureId, Vec<kmb_core::PointId>) -> Hole,
+) -> Document {
+    let mut b = DocBuilder::new();
+    let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 30.0, 20.0);
+    let plate = b.feature(
+        EXTRUDE,
+        "板",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    );
+    let ws = rect_sketch(&mut b, SketchPlane::Xy, 20.0, 0.0, 10.0, 20.0);
+    b.feature(
+        EXTRUDE,
+        "壁",
+        Extrude {
+            profile: Some(ws),
+            distance: "20 mm".into(),
+            operation: Operation::Join,
+            target: Some(plate),
+            ..Default::default()
+        },
+    );
+    let mut s = SketchBuilder::new(SketchPlane::face(plate, format!("f{}:end", plate.0)));
+    let o = s.fixed_point(0.0, 0.0);
+    let ids: Vec<kmb_core::PointId> = points
+        .iter()
+        .map(|p| {
+            let c = s.point_from(o, &format!("{} mm", p[0]), &format!("{} mm", p[1]), *p);
+            kmb_core::PointId(c.0)
+        })
+        .collect();
+    let hs = b.feature(kmb_sketch::SKETCH, "穴の位置", s.build());
+    b.feature(HOLE, "穴", hole(plate, hs, ids));
+    b.finish("段と穴")
+}
+
+/// 段の壁の近くの皿穴は、皿を穴を開ける面の高さで止め、面より上の壁を削らない。
+/// 皿(径 10)は壁へ 1 mm 入るが、面より下はどこも材料の中なので、削る体積は壁の無い板と同じ。
+#[test]
+fn a_countersink_next_to_a_wall_stops_at_the_face() {
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は円すいの回転面とのブーリアンが安定しない(皿の試験と同じ)");
+    }
+    let csk = |t, s, points| Hole {
+        points,
+        diameter: "5 mm".into(),
+        depth: Some("8 mm".into()),
+        kind: HoleKind::Countersink,
+        countersink_diameter: Some("10 mm".into()),
+        ..Hole::new(t, s)
+    };
+    let expect = cone(5.0, 2.5, 2.5) + cyl(2.5, 8.0 - 2.5);
+    for x in [16.0, 14.0] {
+        let mut doc = step_with_hole(&[[x, 10.0]], csk);
+        let v = 30.0 * 20.0 * 10.0 + 10.0 * 20.0 * 10.0 - final_mass(&mut doc, &k).volume;
+        assert!(close(v, expect, 1e-6), "x = {x}: {v} vs {expect}");
+    }
+}
+
+fn hole_status(doc: &mut Document, k: &TestKernel) -> FeatureStatus {
+    let report = doc.recompute(&registry(), &**k);
+    report
+        .features
+        .iter()
+        .find(|f| f.name == "穴")
+        .unwrap()
+        .status
+        .clone()
+}
+
+/// 穴がボディを丸ごと取り除く時は、黙って空にせず、理由を出して穴を誤りにする。
+#[test]
+fn a_hole_that_removes_the_whole_body_is_an_error() {
+    let k = TestKernel::new();
+    let mut doc = plate_with_hole(
+        &[[15.0, 10.0]],
+        |t, s, points| Hole {
+            points,
+            diameter: "60 mm".into(),
+            ..Hole::new(t, s)
+        },
+        false,
+    );
+    let FeatureStatus::Error { message } = hole_status(&mut doc, &k) else {
+        panic!("誤りになっていません");
+    };
+    assert!(message.contains("丸ごと"), "{message}");
+}
+
+/// 穴でボディの塊の数が変わる(離れた塊を丸ごと取り除く・ボディが分かれる)時は、形は作って注意で
+/// 知らせる。塊の数が変わらない普通の穴では知らせない。
+#[test]
+fn a_hole_that_changes_the_number_of_pieces_warns() {
+    let k = TestKernel::new();
+    let warnings = |doc: &mut Document| {
+        let FeatureStatus::Ok { outputs, .. } = hole_status(doc, &k) else {
+            panic!("穴が通りません");
+        };
+        kmb_core::warnings_of(&outputs)
+    };
+    // 径 22 の貫通穴は幅 20 の板を左右 2 つの塊に分ける
+    let through = |d: &'static str| {
+        move |t, s, points| Hole {
+            points,
+            diameter: d.into(),
+            ..Hole::new(t, s)
+        }
+    };
+    let mut doc = plate_with_hole(&[[15.0, 10.0]], through("22 mm"), false);
+    let w = warnings(&mut doc);
+    assert!(w.iter().any(|w| w.contains("分かれ")), "{w:?}");
+    let mut doc = plate_with_hole(&[[15.0, 10.0]], through("5 mm"), false);
+    let w = warnings(&mut doc);
+    assert!(!w.iter().any(|w| w.contains("塊")), "{w:?}");
+    // 板から離して結合した小さな箱(x 40〜44)を、穴が丸ごと取り除く
+    let mut b = DocBuilder::new();
+    let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 30.0, 20.0);
+    let plate = b.feature(
+        EXTRUDE,
+        "板",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    );
+    let bs = rect_sketch(&mut b, SketchPlane::Xy, 40.0, 8.0, 4.0, 4.0);
+    b.feature(
+        EXTRUDE,
+        "離れた箱",
+        Extrude {
+            profile: Some(bs),
+            distance: "10 mm".into(),
+            operation: Operation::Join,
+            target: Some(plate),
+            ..Default::default()
+        },
+    );
+    let mut s = SketchBuilder::new(SketchPlane::face(plate, format!("f{}:end", plate.0)));
+    let o = s.fixed_point(0.0, 0.0);
+    let c = s.point_from(o, "42 mm", "10 mm", [42.0, 10.0]);
+    let hs = b.feature(kmb_sketch::SKETCH, "穴の位置", s.build());
+    b.feature(
+        HOLE,
+        "穴",
+        Hole {
+            points: vec![kmb_core::PointId(c.0)],
+            diameter: "8 mm".into(),
+            ..Hole::new(plate, hs)
+        },
+    );
+    let mut doc = b.finish("離れた箱と穴");
+    let w = warnings(&mut doc);
+    assert!(w.iter().any(|w| w.contains("丸ごと")), "{w:?}");
 }

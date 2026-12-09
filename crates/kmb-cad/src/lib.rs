@@ -832,6 +832,12 @@ pub fn detached_join(
     })
 }
 
+/// 形の離れた塊の数([`pieces`] と同じ数え方)。網が作れなければ `None`。切り取りで塊が
+/// 消えた・分かれたのを知らせる機能が使う。
+pub fn piece_count(kernel: &dyn kmb_core::Kernel, shape: ShapeHandle) -> Option<usize> {
+    pieces(kernel, shape)
+}
+
 /// 形の網の、頂点でつながる三角形の組の数(離れた塊ごとに 1 つ。空洞の殻も 1 つに数える)。
 /// 面ごとに重ねて持つ頂点は、位置を 0.001 mm で丸めて 1 つにする。網が作れなければ `None`。
 fn pieces(kernel: &dyn kmb_core::Kernel, shape: ShapeHandle) -> Option<usize> {
