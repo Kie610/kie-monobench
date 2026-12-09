@@ -356,6 +356,11 @@ fn a_projected_silhouette_and_its_offset_follow_a_large_height_change() {
 #[test]
 fn a_projected_outline_with_a_thin_arm_keeps_its_ends_when_the_arm_triples() {
     let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!(
+            "truck は同じ平面で接する形のブーリアンに失敗する(板と腕の上下の面が同じ高さ)"
+        );
+    }
     let mut b = DocBuilder::new();
     let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 32.0, 20.0);
     let plate = b.feature(

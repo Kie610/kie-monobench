@@ -82,6 +82,7 @@ a_linear_pattern_makes_a_grid_with_a_second_direction = "truck の回(同じ平�
 the_mirror_plane_can_be_an_origin_plane_or_a_flat_face = "truck の回(同じ平面で接するブーリアン)"
 a_mesh_of_a_shape_with_a_thin_face_has_no_gaps = "truck の回(同じ平面で接するブーリアン)"
 joining_a_box_of_the_same_height_leaves_no_extra_plate = "truck の回(同じ平面で接するブーリアン)"
+a_projected_outline_with_a_thin_arm_keeps_its_ends_when_the_arm_triples = "truck の回(同じ平面で接するブーリアン)"
 a_plate_with_tapped_holes_writes_to_step_and_reads_back = "truck の回(truck が書いた STEP の網づくりが終わらない)"
 a_through_hole_passes_a_slanted_wall = "truck の回(斜めの面と円筒のブーリアンの体積のずれ)"
 chained_fillets_and_chamfers_run_round_the_whole_rounded_pocket_rim = "truck の回(丸めた角の弧の辺)"
