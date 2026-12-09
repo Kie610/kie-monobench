@@ -17,6 +17,7 @@
 //! 窓が開く前に止まる誤りは、ログに加えて OS の窓で知らせる。デバッグ版は端末に出す。
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ime;
 mod surface;
 #[cfg(windows)]
 mod win_start;
@@ -168,6 +169,8 @@ struct App {
     /// ソフトウェア描画で動いているか・安全モードか(装置を失った後の開き直し方を決める)
     cpu: bool,
     safe_mode: bool,
+    /// 描かない段でも入力方式(変換中の語)を切らないよう、描いた段の値を覚える
+    ime: ime::ImeHold,
 }
 
 /// eframe が窓の位置と大きさを保存する鍵
@@ -309,6 +312,7 @@ impl Bench {
 impl eframe::App for App {
     // 最小化中の eframe は ui を呼ばず logic だけを呼ぶので、最小化はここで見る
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ime.logic(ctx);
         // 描画の装置を失った: 同じ装置では描けないので、変更を写しに残して開き直す
         if self.loss.take() {
             let shared = self.workspace.clone();
@@ -367,7 +371,9 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let started = std::time::Instant::now();
+        self.ime.ui_start(ui.ctx());
         workspace.ui(ui);
+        self.ime.ui_end(ui.ctx());
         log::trace!(
             "1 フレームの画面作り: {:.2} ms",
             started.elapsed().as_secs_f64() * 1000.0
@@ -659,6 +665,7 @@ fn main() -> Result<(), String> {
                 loss,
                 cpu,
                 safe_mode,
+                ime: ime::ImeHold::default(),
             }))
         }),
     );
