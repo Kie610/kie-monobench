@@ -353,10 +353,14 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
         match (entity, item.shape) {
             (Entity::Point { id, .. }, RefShape::Point(p)) => sketch.set_point(id, p[0], p[1]),
             (Entity::Line { a, b, .. }, RefShape::Line(p, q)) => {
-                // 辺の向きが変わっても端が入れ替わらないよう、今の位置に近い向きで当てる
+                // 辺の向きが変わっても端が入れ替わらないよう、端の角の名前で当てる。名前で決まらない時
+                // だけ、今の位置に近い向きで当てる(線の向きに線の長さより大きく動くと、近さは両方の
+                // 当て方で同じになり決まらない)
                 let (pa, pb) = (point_of(sketch, a), point_of(sketch, b));
                 let d = |u: P2, v: P2| (u[0] - v[0]).hypot(u[1] - v[1]);
-                let (p, q) = if d(pa, p) + d(pb, q) <= d(pa, q) + d(pb, p) {
+                let named = end_order(sketch, &pr, [a, b], [p, q], refs);
+                let (p, q) = if named.unwrap_or_else(|| d(pa, p) + d(pb, q) <= d(pa, q) + d(pb, p))
+                {
                     (p, q)
                 } else {
                     (q, p)
@@ -399,6 +403,65 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
         }
     }
     lost
+}
+
+/// 写した辺の端 `ends` を、新しい位置 `at` のどちらへ当てるか(`Some(true)` なら順のまま)。端の角は、
+/// そこで交わる面の名前で見分ける: スケッチでは端の点を分け合うほかの写した辺・角の元の面、新しい形では
+/// その位置に端のある同じボディの辺と角の面(どちらも辺自身の 2 つの面を除く)。名前で決まらなければ無し。
+fn end_order(
+    sketch: &Sketch,
+    pr: &crate::Projection,
+    ends: [crate::EntityId; 2],
+    at: [P2; 2],
+    refs: &[RefItem],
+) -> Option<bool> {
+    let ProjectionSource::Edge { feature, faces } = &pr.source else {
+        return None;
+    };
+    let corner = |src: &ProjectionSource| -> Vec<String> {
+        match src {
+            ProjectionSource::Vertex { feature: f, faces } if f == feature => faces.clone(),
+            ProjectionSource::Edge { feature: f, faces } if f == feature => faces.to_vec(),
+            _ => vec![],
+        }
+    };
+    let own = |names: BTreeSet<String>| -> BTreeSet<String> {
+        names.into_iter().filter(|n| !faces.contains(n)).collect()
+    };
+    // スケッチの端の点を使うほかの写した要素の面
+    let old = |point: crate::EntityId| {
+        own(sketch
+            .projections
+            .iter()
+            .filter(|o| o.entity != pr.entity)
+            .filter(|o| {
+                o.entity == point
+                    || sketch
+                        .entity(o.entity)
+                        .is_some_and(|e| e.points().contains(&point))
+            })
+            .flat_map(|o| corner(&o.source))
+            .collect())
+    };
+    // 新しい形でその位置に端がある辺・角の面
+    let near = |u: P2, v: P2| (u[0] - v[0]).hypot(u[1] - v[1]) < 1e-6;
+    let new = |p: P2| {
+        own(refs
+            .iter()
+            .filter(|r| match r.shape {
+                RefShape::Point(x) => near(x, p),
+                RefShape::Line(x, y) => near(x, p) || near(y, p),
+                RefShape::Circle { .. } => false,
+            })
+            .flat_map(|r| corner(&r.source))
+            .collect())
+    };
+    let [ea, eb] = ends.map(old);
+    let [np, nq] = at.map(new);
+    let shared = |x: &BTreeSet<String>, y: &BTreeSet<String>| x.intersection(y).count();
+    let keep = shared(&ea, &np) + shared(&eb, &nq);
+    let swap = shared(&ea, &nq) + shared(&eb, &np);
+    (keep != swap).then_some(keep > swap)
 }
 
 /// 投影の固定目標と寸法を替え、更新前の形から近い解へ付いて行く。

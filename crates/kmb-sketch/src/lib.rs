@@ -546,6 +546,8 @@ mod io_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
+mod projected_outline_tests;
+#[cfg(test)]
 mod section_tests;
 #[cfg(test)]
 mod silhouette_tests;
