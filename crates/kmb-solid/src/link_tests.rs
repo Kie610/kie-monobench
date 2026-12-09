@@ -440,6 +440,7 @@ fn a_sketch_on_a_linked_part_follows_the_update_and_a_joint() {
         feature: plate,
         point: [0.0, 0.0, 0.0],
         axis: [1.0, 0.0, 0.0],
+        at: None,
     }});
     let cx = Context {
         args: &args,

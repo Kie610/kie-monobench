@@ -197,6 +197,7 @@ fn lid_and_knob_tagged(
             feature: lid,
             point: [0.0, 20.0, 12.0],
             axis: [1.0, 0.0, 0.0],
+            at: None,
         },
         Some(boxed),
     );
@@ -206,6 +207,7 @@ fn lid_and_knob_tagged(
             feature: knob,
             point: [15.0, 10.0, 12.0],
             axis: [0.0, 0.0, 1.0],
+            at: None,
         },
         Some(lid),
     );
@@ -951,6 +953,7 @@ fn snap_joint_follows_a_moved_base_and_refuses_a_moved_part() {
             feature: plate,
             point: [0.0, 0.0, 0.0],
             axis: [1.0, 0.0, 0.0],
+            at: None,
         },
         None,
     );

@@ -14,8 +14,14 @@
 //! 別のジョイントの部品(その先も)。後から、動く部品を土台にするジョイントを足すと、そのジョイントの
 //! 部品も前のジョイントの `bodies` に入る。土台が前のジョイントで動く時は、そのジョイントの動きを
 //! 軸にも掛ける(`follows`)。部品の木を後から変えても、作ったジョイントの `bodies` は変わらない。
+//!
+//! 原点と軸は、選んだ面・辺の手がかり([`Anchor`]: 生成履歴による面の名前と取り方の鍵)でも持ち、
+//! 計算のたびに同じ面から引き直す([`Joint::resolved`])。リンクした部品を元で直して最新にしても、
+//! 同じ面に付いたまま動く。面や辺が無くなった時は別の面に付け替えず、そのジョイントだけを誤りにする。
+//! 手がかりの無い古いジョイントは、持っている座標のまま動く。
 
 use crate::part::Part;
+use crate::snap::Anchor;
 use kmb_cad::{Exprs, angle, body_of, expr_refs, kernel_err, length, output, parse, rename};
 use kmb_core::kernel::{self as k, Matrix4, P3};
 use kmb_core::{
@@ -172,6 +178,12 @@ pub struct Snap {
     pub from_label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub to_label: String,
+    /// 部品 1 の原点を引き直す手がかり(無ければ `from` のまま)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_at: Option<Anchor>,
+    /// 部品 2 の原点を引き直す手がかり(無ければ `origin`・`axis`・`x_dir` のまま)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_at: Option<Anchor>,
 }
 
 /// `z` に垂直な向き(世界の X・Y・Z のうち `z` といちばん離れた物を `z` に垂直にした物)。
@@ -229,6 +241,9 @@ pub struct Joint {
     /// ([`perpendicular`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_dir: Option<P3>,
+    /// 位置のままのジョイントの軸を引き直す手がかり(動かす部品の辺。無ければ `origin`・`axis` のまま)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_at: Option<Anchor>,
     /// 作り方
     #[serde(default, skip_serializing_if = "How::is_as_built")]
     pub how: How,
@@ -806,6 +821,58 @@ impl Joint {
     }
 
     /// 土台の今の置き場所(前のジョイントの動きを順に掛けた物)。
+    /// 原点を引き直す手がかり(合わせる 2 つと、位置のままの軸)。
+    fn anchors(&self) -> impl Iterator<Item = &Anchor> {
+        let snap = self.snap.as_ref().filter(|_| self.how == How::Snap);
+        let as_built = self.origin_at.as_ref().filter(|_| self.how == How::AsBuilt);
+        snap.into_iter()
+            .flat_map(|s| s.from_at.iter().chain(&s.to_at))
+            .chain(as_built)
+    }
+
+    /// 手がかりから原点と軸を今の形で引き直したジョイント(手がかりが無ければそのまま)。面や辺が
+    /// 無くなった時は、別の面に付け替えず理由の誤りにする。部品 2 の原点は、土台を動かす前に戻す
+    /// (作った時と同じ座標)。
+    pub fn resolved(&self, ctx: &EvalCtx<'_>) -> Result<std::borrow::Cow<'_, Joint>, EvalError> {
+        if self.anchors().next().is_none() {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        }
+        let shape = |a: &Anchor| match ctx.output(a.feature, "body") {
+            Ok(Value::Shape(h)) => Ok(*h),
+            _ => Err(EvalError::InvalidData(format!(
+                "原点を選んだボディ(機能 {})の形がありません",
+                a.feature.0
+            ))),
+        };
+        let frame = |a: &Anchor, what: &str| {
+            crate::snap::resolve(ctx.kernel(), shape(a)?, &a.face, &a.key)
+                .map_err(|e| EvalError::InvalidData(format!("{what}{e}")))
+        };
+        let mut j = self.clone();
+        if self.how == How::Snap {
+            if let (Some(s), Some(a)) = (
+                j.snap.as_mut(),
+                self.snap.as_ref().and_then(|s| s.from_at.as_ref()),
+            ) {
+                s.from = frame(a, "部品 1 の原点: ")?;
+            }
+            if let Some(a) = self.snap.as_ref().and_then(|s| s.to_at.as_ref()) {
+                let back = rigid_inverse(&self.base_pose(ctx)?);
+                let t = frame(a, "部品 2 の原点: ")?;
+                let (z, x) = (apply_dir(&back, t.z), apply_dir(&back, t.x));
+                j.origin = k::transform_point(&back, t.origin);
+                j.axis = z;
+                j.x_dir = Some(basis(z, Some(x)).1);
+            }
+        } else if let Some(a) = &self.origin_at {
+            let (point, axis) = crate::snap::resolve_edge(ctx.kernel(), shape(a)?, &a.key)
+                .map_err(|e| EvalError::InvalidData(format!("軸: {e}")))?;
+            j.origin = point;
+            j.axis = k::normalize(axis);
+        }
+        Ok(std::borrow::Cow::Owned(j))
+    }
+
     fn base_pose(&self, ctx: &EvalCtx<'_>) -> Result<Matrix4, EvalError> {
         for j in &self.follows {
             ctx.output(*j, "transform")?;
@@ -1045,6 +1112,12 @@ impl Feature for Joint {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v: Vec<InputRef> = self.bodies.iter().map(|b| output(*b, "body")).collect();
         v.extend(attached_inputs(&self.attached));
+        for a in self.anchors() {
+            let i = output(a.feature, "body");
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
         if self.kind != JointKind::Rigid || self.how == How::Snap {
             v.extend(self.follows.iter().map(|j| output(*j, "transform")));
         }
@@ -1065,12 +1138,13 @@ impl Feature for Joint {
         if self.bodies.is_empty() {
             return Err(EvalError::InvalidData("動かすボディがありません".into()));
         }
-        let (m, warnings, drive) = self.motion_and_drive(ctx)?;
+        let me = self.resolved(ctx)?;
+        let (m, warnings, drive) = me.motion_and_drive(ctx)?;
         let mut out = Outputs::new();
         if let Some(d) = &drive {
             out.insert(DRIVE_SLOT.into(), d.to_value());
         }
-        out.insert(AXES_SLOT.into(), self.axes(ctx, drive)?.to_value());
+        out.insert(AXES_SLOT.into(), me.axes(ctx, drive)?.to_value());
         moved_outputs(ctx, &self.bodies, &self.attached, &m, &mut out)?;
         add_warnings(&mut out, warnings);
         Ok(out)
@@ -1229,6 +1303,9 @@ pub struct Origin {
     pub feature: FeatureId,
     pub point: P3,
     pub axis: P3,
+    /// 軸を引き直す手がかり(辺の鍵。`arc:` は円の辺、`line:` はまっすぐな辺)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Anchor>,
 }
 
 /// 新しいジョイントのデータの既定(回転。円の中心でも、まっすぐな辺(蝶番)でも)。
@@ -1242,6 +1319,7 @@ pub fn new_joint(moving: Part, base: Option<Part>, bodies: Vec<FeatureId>, o: &O
         origin: o.point,
         axis: k::normalize(o.axis),
         x_dir: None,
+        origin_at: o.at.clone(),
         how: How::AsBuilt,
         snap: None,
         align_angle: zero_deg(),
@@ -1299,6 +1377,7 @@ pub fn new_snap_joint(
         feature: FeatureId(0),
         point: to.origin,
         axis: to.z,
+        at: None,
     };
     Joint {
         kind: JointKind::Rigid,
@@ -1308,6 +1387,8 @@ pub fn new_snap_joint(
             from,
             from_label,
             to_label,
+            from_at: None,
+            to_at: None,
         }),
         ..new_joint(moving, base, bodies, &o)
     }

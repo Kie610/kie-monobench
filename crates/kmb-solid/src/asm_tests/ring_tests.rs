@@ -93,6 +93,7 @@ impl FourBar {
                 feature: self.last[moving],
                 point: [at[0], at[1], 0.0],
                 axis: [0.0, 0.0, 1.0],
+                at: None,
             },
             base,
         )
@@ -307,6 +308,7 @@ fn a_slider_crank_moves_the_piston_where_the_rod_reaches() {
                 feature: last[moving],
                 point: at,
                 axis,
+                at: None,
             },
             base.map(|i| last[i]),
         )
