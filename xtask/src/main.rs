@@ -190,6 +190,8 @@ const TRUCK_TESTS: &[(&str, Option<&str>)] = &[
     ("kmb-samples", Some("nest_tests::")),
     // 干渉の円筒の一致は、円の辺・面積・面の網を使う
     ("kmb-asm", Some("inspect::cylinder_tests::")),
+    // 細い円柱の書き出しの網は、カーネルの網の分け方で潰れ方が違う
+    ("kmb-io-stl", Some("thin_tests::")),
 ];
 
 /// truck の回で流す試験のうち、選んだ crate にあるもの。
