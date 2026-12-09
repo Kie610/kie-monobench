@@ -353,3 +353,33 @@ fn every_feature_menu_command_has_texts() {
         missing.join("\n")
     );
 }
+
+#[test]
+fn undo_after_hiding_a_body_shows_it_again_and_keeps_the_earlier_change() {
+    // ボディを隠した後の取り消し(Ctrl+Z)は、隠したことだけを戻す。隠す前の変更は残し、
+    // もう 1 回の取り消しでその変更が戻る
+    let part = kmb_samples::reference_part();
+    let pattern = part.hole_pattern;
+    let mut h = harness(Workspace::new(part.doc, None, reg()));
+    assert!(h.state_mut().add_param("w", "10 mm"));
+    let has_w = |ws: &Workspace| ws.cur.work.doc().data().param_by_name("w").is_some();
+    assert!(has_w(h.state()));
+    h.run();
+    h.get_by_label("ボディ1").click_secondary();
+    h.run();
+    h.get_by_label("非表示").click();
+    h.run();
+    assert!(h.state().is_hidden(pattern) && h.state().cur.scene.is_empty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run();
+    let ws = h.state();
+    assert!(has_w(ws), "隠す前の変更まで取り消した");
+    assert!(
+        !ws.is_hidden(pattern) && !ws.cur.scene.is_empty(),
+        "取り消しでボディが出ない"
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run();
+    assert!(!has_w(h.state()), "2 回目の取り消しで隠す前の変更が戻る");
+    assert!(!h.state().is_hidden(pattern));
+}
