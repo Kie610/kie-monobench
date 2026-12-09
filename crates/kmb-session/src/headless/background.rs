@@ -338,6 +338,9 @@ impl Headless {
 }
 
 #[cfg(test)]
+mod deep_shape_tests;
+
+#[cfg(test)]
 mod step_cancel_tests;
 
 #[cfg(test)]
