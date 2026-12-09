@@ -276,3 +276,95 @@ fn nested_parts_are_placed_as_the_same_tree_and_survive_saving() {
         again.bounds(body)
     );
 }
+
+/// 同じ部品の 2 つ目(x = 40 に置いた出現)の上の面に置いたスケッチと、XY 平面のスケッチの両方で、
+/// 2 つ目の上の面の縁を写すと、写した線は 2 つ目の位置にあり、元の高さを変えても 2 つ目の位置のまま付いて行く。
+#[test]
+fn projecting_the_second_occurrence_lands_on_the_second_occurrence() {
+    let (mut t, e, c) = leg();
+    run(&mut t, PLACE_OCCURRENCE, json!({"part": c})).unwrap();
+    let o = occurrence_parts(&t, c)[0].bodies[0];
+    let h = t.shape(o);
+    let top =
+        t.k.faces(h)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.planar.is_some_and(|p| p.normal[2] > 0.999))
+            .expect("上の面")
+            .name;
+    let on_face = SketchPlane::Face {
+        feature: o,
+        face: top.clone(),
+        origin: kmb_sketch::default_origin(&*t.k, h, &top),
+    };
+    let mut ids = Vec::new();
+    for plane in [SketchPlane::Xy, on_face] {
+        let (frame, _) = match &plane {
+            SketchPlane::Face { face, origin, .. } => {
+                kmb_sketch::face_plane(&*t.k, h, face, origin).unwrap()
+            }
+            _ => (kmb_core::Plane::XY, None),
+        };
+        let rim: Vec<_> = kmb_sketch::body_edge_refs(&*t.k, o, h, &frame)
+            .into_iter()
+            .filter(|r| {
+                matches!(&r.source, kmb_sketch::ProjectionSource::Edge { faces, .. } if faces.contains(&top))
+            })
+            .collect();
+        assert_eq!(rim.len(), 4, "{rim:?}");
+        let mut sketch = kmb_sketch::Sketch {
+            plane,
+            ..Default::default()
+        };
+        for r in &rim {
+            sketch.add_projection_as(r, false);
+        }
+        let id = t.doc.alloc_feature_id();
+        t.doc
+            .apply(Transaction::new(
+                "写す",
+                vec![Op::InsertFeature {
+                    index: None,
+                    entry: kmb_core::FeatureEntry {
+                        id,
+                        type_id: kmb_sketch::SKETCH.into(),
+                        name: format!("スケッチ{}", id.0),
+                        data: serde_json::to_value(sketch).unwrap(),
+                        suppressed: false,
+                        pin_bodies: false,
+                    },
+                }],
+            ))
+            .unwrap();
+        ids.push(id);
+    }
+    t.recompute();
+    // 写した輪郭の角(世界の座標)が 2 つ目の上の面の角に重なる
+    let check = |t: &Bench, z: f64| {
+        for &id in &ids {
+            let Some(kmb_core::FeatureStatus::Ok { outputs, .. }) = t.report.feature(id) else {
+                panic!("{:?}", t.report.feature(id))
+            };
+            let profile = kmb_core::Profile::from_value(&outputs["profile"]).unwrap();
+            assert_eq!(profile.regions.len(), 1, "{profile:?}");
+            let mut lo = [f64::MAX; 3];
+            let mut hi = [f64::MIN; 3];
+            for p in profile.regions[0].outer.polyline() {
+                let w = profile.plane.to_world(p);
+                for i in 0..3 {
+                    lo[i] = lo[i].min(w[i]);
+                    hi[i] = hi[i].max(w[i]);
+                }
+            }
+            let flat = |v: [f64; 3]| if id == ids[0] { [v[0], v[1], 0.0] } else { v };
+            assert!(
+                near(lo, flat([40.0, 0.0, z])) && near(hi, flat([70.0, 20.0, z])),
+                "スケッチ {}: {lo:?} {hi:?}",
+                id.0
+            );
+        }
+    };
+    check(&t, 10.0);
+    set_height(&mut t, e, 25.0);
+    check(&t, 25.0);
+}

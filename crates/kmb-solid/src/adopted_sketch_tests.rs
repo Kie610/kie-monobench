@@ -350,3 +350,96 @@ fn a_projected_silhouette_and_its_offset_follow_a_large_height_change() {
         assert!(close(v, volume(t), 1e-2), "高さ {t}: {v} != {}", volume(t));
     }
 }
+
+/// 細い腕(幅 2、長さ 10)のある板の上の面の縁を、面に置いたスケッチへ写す。腕の長さを 3 倍の 30 にしても、
+/// 写した線の端が入れ替わらず、写した輪郭は新しい面の形(面積 600 + 2 × 30)のまま閉じる。
+#[test]
+fn a_projected_outline_with_a_thin_arm_keeps_its_ends_when_the_arm_triples() {
+    let k = TestKernel::new();
+    let mut b = DocBuilder::new();
+    let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 32.0, 20.0);
+    let plate = b.feature(
+        EXTRUDE,
+        "板",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    );
+    let arm_sketch = rect_sketch(&mut b, SketchPlane::Xy, 32.0, 9.0, 10.0, 2.0);
+    let arm = b.feature(
+        EXTRUDE,
+        "腕",
+        Extrude {
+            profile: Some(arm_sketch),
+            distance: "10 mm".into(),
+            operation: Operation::Join,
+            target: Some(plate),
+            ..Default::default()
+        },
+    );
+    let mut doc = b.finish("細い腕");
+    let report = doc.recompute(&registry(), &*k);
+    assert_ok(&report);
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(arm) else {
+        panic!()
+    };
+    let Value::Shape(h) = outputs["body"] else {
+        panic!()
+    };
+    let top = face(&*k, h, [0.0, 0.0, 1.0]);
+    let origin = kmb_sketch::default_origin(&*k, h, &top);
+    let (plane, _) = kmb_sketch::face_plane(&*k, h, &top, &origin).unwrap();
+    let rim: Vec<_> = kmb_sketch::body_edge_refs(&*k, arm, h, &plane)
+        .into_iter()
+        .filter(
+            |r| matches!(&r.source, ProjectionSource::Edge { faces, .. } if faces.contains(&top)),
+        )
+        .collect();
+    assert_eq!(rim.len(), 8, "{rim:?}");
+    let mut sketch = SketchBuilder::new(SketchPlane::Face {
+        feature: arm,
+        face: top.clone(),
+        origin,
+    })
+    .build();
+    for r in &rim {
+        sketch.add_projection_as(r, false);
+    }
+    let sketch = push(
+        &mut doc,
+        kmb_sketch::SKETCH,
+        serde_json::to_value(sketch).unwrap(),
+    );
+    let mut before = 10.0;
+    for length in [10.0, 30.0, 10.0] {
+        // 腕の長さの寸法だけを書き換える(ほかの寸法は 32・9・2 mm)
+        let data = doc.data().feature(arm_sketch).unwrap().data.clone();
+        let text = serde_json::to_string(&data)
+            .unwrap()
+            .replace(&format!("\"{before} mm\""), &format!("\"{length} mm\""));
+        let data = serde_json::from_str(&text).unwrap();
+        before = length;
+        let area = 32.0 * 20.0 + 2.0 * length;
+        doc.apply(kmb_core::Transaction::new(
+            "腕の長さ",
+            vec![Op::SetFeatureData {
+                id: arm_sketch,
+                data,
+            }],
+        ))
+        .unwrap();
+        let report = doc.recompute(&registry(), &*k);
+        assert_ok(&report);
+        let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(sketch) else {
+            panic!("{report:?}")
+        };
+        let warnings = kmb_core::warnings_of(outputs);
+        assert!(warnings.is_empty(), "腕 {length}: {warnings:?}");
+        let profile = kmb_core::Profile::from_value(&outputs["profile"]).unwrap();
+        assert_eq!(profile.regions.len(), 1, "腕 {length}: {profile:?}");
+        let got = profile.regions[0].outer.signed_area().abs();
+        assert!((got - area).abs() < 1e-6, "腕 {length}: {got} != {area}");
+    }
+}
