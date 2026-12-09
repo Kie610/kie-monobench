@@ -824,15 +824,19 @@ impl Joint {
     /// 原点を引き直す手がかり(合わせる 2 つと、位置のままの軸)。
     fn anchors(&self) -> impl Iterator<Item = &Anchor> {
         let snap = self.snap.as_ref().filter(|_| self.how == How::Snap);
-        let as_built = self.origin_at.as_ref().filter(|_| self.how == How::AsBuilt);
+        // 位置のままの固定は軸を使わない(土台の動きも入力に無い)
+        let as_built = self
+            .origin_at
+            .as_ref()
+            .filter(|_| self.how == How::AsBuilt && self.kind != JointKind::Rigid);
         snap.into_iter()
             .flat_map(|s| s.from_at.iter().chain(&s.to_at))
             .chain(as_built)
     }
 
     /// 手がかりから原点と軸を今の形で引き直したジョイント(手がかりが無ければそのまま)。面や辺が
-    /// 無くなった時は、別の面に付け替えず理由の誤りにする。部品 2 の原点は、土台を動かす前に戻す
-    /// (作った時と同じ座標)。
+    /// 無くなった時は、別の面に付け替えず理由の誤りにする。引き直した原点は、土台を動かす前の座標に
+    /// 戻す(作った時と同じ座標)。
     pub fn resolved(&self, ctx: &EvalCtx<'_>) -> Result<std::borrow::Cow<'_, Joint>, EvalError> {
         if self.anchors().next().is_none() {
             return Ok(std::borrow::Cow::Borrowed(self));
@@ -848,6 +852,17 @@ impl Joint {
             crate::snap::resolve(ctx.kernel(), shape(a)?, &a.face, &a.key)
                 .map_err(|e| EvalError::InvalidData(format!("{what}{e}")))
         };
+        // 動かす部品も土台と一緒に前のジョイントで動いてここへ来る(`follows`)ので、どちらの形も
+        // 土台を動かす前の座標に戻す
+        let back = rigid_inverse(&self.base_pose(ctx)?);
+        let frame = |a: &Anchor, what: &str| -> Result<Frame, EvalError> {
+            let f = frame(a, what)?;
+            Ok(Frame {
+                origin: k::transform_point(&back, f.origin),
+                z: apply_dir(&back, f.z),
+                x: apply_dir(&back, f.x),
+            })
+        };
         let mut j = self.clone();
         if self.how == How::Snap {
             if let (Some(s), Some(a)) = (
@@ -857,18 +872,16 @@ impl Joint {
                 s.from = frame(a, "部品 1 の原点: ")?;
             }
             if let Some(a) = self.snap.as_ref().and_then(|s| s.to_at.as_ref()) {
-                let back = rigid_inverse(&self.base_pose(ctx)?);
                 let t = frame(a, "部品 2 の原点: ")?;
-                let (z, x) = (apply_dir(&back, t.z), apply_dir(&back, t.x));
-                j.origin = k::transform_point(&back, t.origin);
-                j.axis = z;
-                j.x_dir = Some(basis(z, Some(x)).1);
+                j.origin = t.origin;
+                j.axis = t.z;
+                j.x_dir = Some(basis(t.z, Some(t.x)).1);
             }
         } else if let Some(a) = &self.origin_at {
             let (point, axis) = crate::snap::resolve_edge(ctx.kernel(), shape(a)?, &a.key)
                 .map_err(|e| EvalError::InvalidData(format!("軸: {e}")))?;
-            j.origin = point;
-            j.axis = k::normalize(axis);
+            j.origin = k::transform_point(&back, point);
+            j.axis = k::normalize(apply_dir(&back, axis));
         }
         Ok(std::borrow::Cow::Owned(j))
     }
