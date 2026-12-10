@@ -7,6 +7,8 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+rectangular_elliptic_and_cross_spokes_have_distinct_positive_actual_volumes = "truck の回(断面を相似に変える腕の Sweep に未対応)"
+root_rounding_increases_actual_volume_for_all_three_sections = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 letters_emboss_on_a_rod_and_follow_its_diameter = "truck の回(円筒への巻き付けに対応していない。対応していない誤りだけ確かめる)"
 letters_engrave_inside_a_tube_and_read_from_the_inside = "truck の回(円筒への巻き付けに対応していない)"
 wrong_planes_and_too_long_profiles_stop_only_the_wrap = "truck の回(円筒の面の円の辺を出さず、巻き付ける面を選べない)"
