@@ -563,6 +563,7 @@ impl Sketch {
         first: Option<EntityId>,
         chamfer: &Chamfer,
     ) -> Option<(EntityId, Vec<ConstraintId>)> {
+        self.join_meeting_end(corner);
         let mut lines = self.corner_arms(corner)?;
         if first == Some(lines[1].0) {
             lines.swap(0, 1);

@@ -85,7 +85,9 @@ pub use pattern::{
     PatternCopy, PatternDef, PatternDirection, PatternId, RectangularPattern,
 };
 pub use pattern_expr::{DirectionExpressions, PatternExpressions};
-pub use profile::{curves_of, entity_segments, faces_of, open_ends_of, profile_of};
+pub use profile::{
+    curves_of, entity_segments, faces_of, open_ends_of, profile_of, regions_of_segments,
+};
 pub use reference::{
     ITEMS_TYPE, ItemShape, RefItem, RefShape, SketchItem, SketchItems, body_edge_refs, body_refs,
     datum_axis_ref, origin_ref, refresh_projections, refresh_projections_with_values, sketch_items,
