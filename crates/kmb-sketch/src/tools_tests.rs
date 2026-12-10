@@ -1002,3 +1002,75 @@ fn exact_half_side_keeps_a_projected_arc_separate_from_new_fillet_arcs() {
     assert!(bad.is_empty(), "{bad:?}");
     assert_eq!(profile.regions.len(), 1);
 }
+
+/// 確かめること: 端で線と接する円弧をトリムしても、つなぎ目を残した片に接線の拘束が付き替わり、
+/// 解き直しても形が変わらない。つなぎ目を切り落とした時だけ外し、外した数を知らせる(C059)。
+/// 接する拘束の 2 つの形(線と円・曲線どうし)と、端の点を共にする時・一致で重ねた時の全部。
+#[test]
+fn trimming_an_arc_moves_the_tangent_to_the_piece_that_keeps_the_joint() {
+    for (cutters, at, kept) in [
+        (vec![5.0], [9.0, 3.0], true),
+        (vec![5.0, -5.0], [0.0, 10.0], true),
+        (vec![5.0], [-9.0, 3.0], false),
+    ] {
+        for curve in [false, true] {
+            for joined in [false, true] {
+                let mut s = Sketch::default();
+                let center = s.add_point(0.0, 0.0);
+                let start = s.add_point(10.0, 0.0);
+                let end = s.add_point(-10.0, 0.0);
+                let arc = s.add_arc(center, start, end);
+                let near_end = if joined {
+                    let p = s.add_point(-10.0, 0.0);
+                    s.add_constraint(ConstraintKind::Coincident { a: p, b: end });
+                    p
+                } else {
+                    end
+                };
+                let low = s.add_point(-10.0, -10.0);
+                let line = s.add_line(near_end, low);
+                if curve {
+                    s.add_constraint(ConstraintKind::TangentCurve { a: line, b: arc });
+                } else {
+                    s.add_constraint(ConstraintKind::Tangent { line, circle: arc });
+                }
+                for x in &cutters {
+                    let p = s.add_point(*x, 0.0);
+                    let q = s.add_point(*x, 20.0);
+                    s.add_line(p, q);
+                }
+                let before = s.clone();
+                assert!(s.trim(arc, at));
+                let case = format!("切った所: {at:?}、曲線どうし: {curve}、一致で重ねた: {joined}");
+                let tangent: Vec<EntityId> = s
+                    .constraints
+                    .iter()
+                    .filter_map(|c| match c.kind {
+                        ConstraintKind::Tangent { line: l, circle } if l == line => Some(circle),
+                        ConstraintKind::TangentCurve { a, b } if a == line => Some(b),
+                        _ => None,
+                    })
+                    .collect();
+                if !kept {
+                    assert!(tangent.is_empty(), "{case}: {tangent:?}");
+                    assert_eq!(s.tangents_dropped_since(&before), 1, "{case}");
+                    continue;
+                }
+                assert_eq!(s.tangents_dropped_since(&before), 0, "{case}");
+                let [piece] = tangent[..] else {
+                    panic!("{case}: {tangent:?}");
+                };
+                assert!(
+                    matches!(s.entity(piece), Some(Entity::Arc { end: e, .. }) if *e == end),
+                    "つなぎ目を残した片に付く({case}): {:?}",
+                    s.entity(piece)
+                );
+                // 解き直しても、つなぎ目と円弧の中心は動かない
+                let sol = solve(&s, &HashMap::new()).unwrap();
+                assert!(near(sol.points[&end], [-10.0, 0.0]), "{case}");
+                assert!(near(sol.points[&center], [0.0, 0.0]), "{case}");
+                assert!(near(sol.points[&low], [-10.0, -10.0]), "{case}");
+            }
+        }
+    }
+}
