@@ -76,6 +76,9 @@ impl Feature for BooleanFeature {
         {
             kmb_core::add_warnings(&mut out, vec![w]);
         }
+        if let Some(m) = kmb_cad::unreached(ctx.kernel(), self.operation, first, body) {
+            kmb_core::add_warning_messages(&mut out, vec![m]);
+        }
         Ok(out)
     }
 }
