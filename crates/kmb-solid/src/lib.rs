@@ -108,3 +108,5 @@ mod wrap_tests;
 
 #[cfg(test)]
 mod duplicate_profile_tests;
+#[cfg(test)]
+mod region_pick_tests;
