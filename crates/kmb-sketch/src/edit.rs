@@ -57,6 +57,22 @@ impl Sketch {
             .collect()
     }
 
+    /// `before` にあって今は無い、線と曲線が接する拘束の数。トリム・分割で、端でつながった
+    /// 接線のつなぎ目を切り落として外した物を知らせる(黙って消さない)。
+    pub fn tangents_dropped_since(&self, before: &Sketch) -> usize {
+        before
+            .constraints
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    ConstraintKind::Tangent { .. } | ConstraintKind::TangentCurve { .. }
+                )
+            })
+            .filter(|c| !self.constraints.iter().any(|d| d.id == c.id))
+            .count()
+    }
+
     /// 解いた位置を、保存する座標(次に解く時の初期値)へ写す。
     /// 編集の前に呼ぶと、描かれている形が編集で跳ねない。
     pub fn adopt_solution(&mut self, sol: &Solution) {

@@ -116,14 +116,24 @@ pub(super) fn act(ui: &mut egui::Ui, editor: &mut Editor, input: Input<'_>, out:
     }
 }
 
-/// トリム・分割で外れた寸法の知らせ(下の帯)。外れた物が無ければ `None`。
+/// トリム・分割で外れた寸法と接線の拘束の知らせ(下の帯)。外れた物が無ければ `None`。
 fn dropped_dims(what: &str, before: &Sketch, after: &Sketch) -> Option<String> {
     let gone = after.dims_dropped_since(before);
-    (!gone.is_empty()).then(|| {
+    let tangents = after.tangents_dropped_since(before);
+    let dims = (!gone.is_empty()).then(|| {
         format!(
             "{what}で寸法 {} 個を外しました: {}(消した線の寸法と、残った線に付け替えられない寸法。要るなら付け直してください)",
             gone.len(),
             gone.join(", ")
         )
-    })
+    });
+    let tangent = (tangents > 0).then(|| {
+        format!(
+            "{what}で接する拘束 {tangents} 個を外しました(接していたつなぎ目を切り落としたため。要るなら付け直してください)"
+        )
+    });
+    match (dims, tangent) {
+        (Some(a), Some(b)) => Some(format!("{a}。{b}")),
+        (a, b) => a.or(b),
+    }
 }

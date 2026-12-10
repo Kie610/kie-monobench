@@ -482,6 +482,7 @@ fn unsupported_helical_combinations_return_unavailable_without_mutation() {
         json!({"helix_angle":25,"herringbone":true,"groove":1,"bore":8,"keyway":true}),
         json!({"helix_angle":25,"herringbone":true,"groove":1,"lightening_count":4,"lightening_diameter":3,"lightening_circle":26}),
         json!({"kind":"flat_pulley","helix_angle":20}),
+        json!({"helix_angle":25,"spoke_section":"ellipse"}),
     ] {
         let mut cx = kmb_core::Context::new(doc.data(), &report, &reg, &kernel);
         cx.args = &args;

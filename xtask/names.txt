@@ -17,6 +17,7 @@ asm.contacts	kmb-asm
 asm.fastener	kmb-asm
 asm.fastener@1	kmb-asm
 asm.fastener_body@1	kmb-asm
+asm.gear_mesh	kmb-asm
 asm.interference	kmb-asm
 asm.joint	kmb-asm
 asm.joint@1	kmb-asm

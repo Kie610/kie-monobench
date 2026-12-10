@@ -349,6 +349,7 @@ impl Sketch {
         if r <= EPS {
             return None;
         }
+        self.join_meeting_end(corner);
         let [(l1, o1), (l2, o2)] = self.corner_arms(corner)?;
         let c = self.pos(corner)?;
         let (d1, d2) = (sub(self.pos(o1)?, c), sub(self.pos(o2)?, c));
@@ -442,6 +443,68 @@ impl Sketch {
             return None;
         }
         Some((lengths[0].min(lengths[1]) * (angle / 2.0).tan(), lengths))
+    }
+
+    /// 角 `corner` に線分が 1 本しか来ず、別の線分の端の点が角と同じ位置にある(一致の拘束か、
+    /// 重なっている)なら、その端を `corner` へつなぎ替える。別々に描いて端を合わせた 2 本の
+    /// 線分も、1 つの角として丸め・面取りできるようにする。つなぎ替えた点が、ほかに一致の拘束の
+    /// 相手としてしか使われていなければ、点とその拘束を消す。合う線分が 1 本でなければ何もしない。
+    pub(crate) fn join_meeting_end(&mut self, corner: EntityId) {
+        let Some(c) = self.pos(corner) else {
+            return;
+        };
+        let ends_at = |e: &Entity, p: EntityId| matches!(e, Entity::Line { a, b, construction: false, .. } if *a == p || *b == p);
+        if self.entities.iter().filter(|e| ends_at(e, corner)).count() != 1 {
+            return;
+        }
+        let tied = |s: &Sketch, q: EntityId| {
+            s.constraints.iter().any(|k| {
+                matches!(k.kind, K::Coincident { a, b }
+                    if (a, b) == (corner, q) || (a, b) == (q, corner))
+            })
+        };
+        let near = |s: &Sketch, q: EntityId| {
+            q != corner && (tied(s, q) || s.pos(q).is_some_and(|p| len(sub(p, c)) < EPS))
+        };
+        let others: Vec<(EntityId, EntityId)> = self
+            .entities
+            .iter()
+            .filter_map(|e| match e {
+                Entity::Line {
+                    id,
+                    a,
+                    b,
+                    construction: false,
+                } if *a != corner && *b != corner => [*a, *b]
+                    .into_iter()
+                    .find(|q| near(self, *q))
+                    .map(|q| (*id, q)),
+                _ => None,
+            })
+            .collect();
+        let [(line, q)] = others[..] else {
+            return;
+        };
+        for e in &mut self.entities {
+            if let Entity::Line { id, a, b, .. } = e
+                && *id == line
+            {
+                if *a == q {
+                    *a = corner;
+                } else {
+                    *b = corner;
+                }
+            }
+        }
+        let still_used = self.entities.iter().any(|e| uses(e).contains(&q))
+            || self.constraints.iter().any(|k| {
+                refs(&k.kind).contains(&q)
+                    && !matches!(k.kind, K::Coincident { a, b } if a == corner || b == corner)
+            });
+        if !still_used {
+            self.constraints.retain(|k| !refs(&k.kind).contains(&q));
+            self.entities.retain(|e| e.id() != q);
+        }
     }
 
     pub(crate) fn corner_arms(&self, corner: EntityId) -> Option<[(EntityId, EntityId); 2]> {
@@ -897,6 +960,13 @@ impl Sketch {
             };
             sh.closest(p).1 < 1e-6
         };
+        // 端の点が同じ点か、一致の拘束で重ねた点
+        let same = |s: &Sketch, p: EntityId, q: EntityId| {
+            p == q
+                || s.constraints.iter().any(|c| {
+                    matches!(c.kind, K::Coincident { a, b } if (a, b) == (p, q) || (a, b) == (q, p))
+                })
+        };
         let shares_end = |s: &Sketch, piece: EntityId, other: EntityId| {
             let (Some(a), Some(b)) = (
                 s.entity(piece).and_then(Entity::ends),
@@ -904,12 +974,38 @@ impl Sketch {
             ) else {
                 return false;
             };
-            [a.0, a.1].iter().any(|p| *p == b.0 || *p == b.1)
+            [a.0, a.1]
+                .iter()
+                .any(|p| same(s, *p, b.0) || same(s, *p, b.1))
         };
         let mut gone = vec![];
         let mut kinds = vec![];
         for c in &self.constraints {
             let kind = match &c.kind {
+                // 端でつながった線と円弧の接線は、そのつなぎ目を残した片へ付け替える。
+                // つなぎ目を切り落としたら外す(知らせは [`Sketch::tangents_dropped_since`])。
+                // 端でなく触れる接し方は、切った後も同じ円・線の上なので付け替え先を変えない
+                K::Tangent { line, circle }
+                    if (*line == old || *circle == old) && shares_end(self, *line, *circle) =>
+                {
+                    let other = if *line == old { *circle } else { *line };
+                    pieces
+                        .iter()
+                        .find(|q| shares_end(self, **q, other))
+                        .map(|q| {
+                            if *line == old {
+                                K::Tangent {
+                                    line: *q,
+                                    circle: *circle,
+                                }
+                            } else {
+                                K::Tangent {
+                                    line: *line,
+                                    circle: *q,
+                                }
+                            }
+                        })
+                }
                 K::PointOnCurve { point, curve } if *curve == old => pieces
                     .iter()
                     .find(|q| on_piece(self, *point, **q))
@@ -923,8 +1019,11 @@ impl Sketch {
                         .iter()
                         .find(|q| shares_end(self, **q, other))
                         .or(match &c.kind {
-                            // 端でなく触れる接し方は、どの片でもよい
-                            K::TangentCurve { .. } => pieces.first(),
+                            // 端でなく触れる接し方は、どの片でもよい(端でつながっていたのに
+                            // つなぎ目を切り落とした時は外す)
+                            K::TangentCurve { .. } if !shares_end(self, old, other) => {
+                                pieces.first()
+                            }
                             _ => None,
                         })
                         .map(|q| {

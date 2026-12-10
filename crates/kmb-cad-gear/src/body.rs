@@ -16,10 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::hub::{PARTS_OUTPUT, Parts};
 
+mod swept;
+
 pub const GEAR_BODY: &str = "cad.gear_body@1";
 
 pub(crate) const HELICAL_KIND_UNSUPPORTED: &str = "ねじれ角・ねじれの向き・やまばは、外歯か内歯の歯車だけで使えます。 / Helix angle, helix hand, and herringbone are available only for external and internal gears.";
 pub(crate) const HELICAL_THICKNESS_UNSUPPORTED: &str = "はすばとやまばでは、腕とボスの厚さを歯の幅にそろえてください。異なる厚さには対応していません。 / Helical and herringbone gears require web and boss thicknesses equal to the face width. Different thicknesses are not supported.";
+pub(crate) const HELICAL_SPOKE_SECTION_UNSUPPORTED: &str = "はすばとやまばの腕の断面は長方形だけです。楕円や十字の断面には対応していません。 / Helical and herringbone gears support only rectangular spoke sections. Elliptical and cross sections are not supported.";
 pub(crate) const HELICAL_GROOVE_HOLES_UNSUPPORTED: &str = "軽くする穴やキー溝があるやまばは、中央の溝の幅を 0 mm にしてください。この組み合わせには対応していません。 / Herringbone gears with lightening holes or a keyway require a zero center groove width. This combination is not supported.";
 
 /// 歯の幅をどちらへ取るか。
@@ -42,6 +45,16 @@ pub enum Alignment {
     #[default]
     Centered,
     Start,
+}
+
+/// 腕の断面。楕円と十字は断面全体を相似に細くする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpokeSection {
+    #[default]
+    Rectangle,
+    Ellipse,
+    Cross,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -74,6 +87,8 @@ pub struct GearBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groove: Option<String>,
     #[serde(default, skip_serializing_if = "is_default")]
+    pub spoke_section: SpokeSection,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub alignment: Alignment,
     #[serde(default, skip_serializing_if = "is_default")]
     pub direction: Side,
@@ -92,6 +107,7 @@ impl GearBody {
             boss: None,
             herringbone: false,
             groove: None,
+            spoke_section: SpokeSection::Rectangle,
             alignment: Alignment::default(),
             direction: Side::default(),
             operation: Operation::default(),
@@ -283,6 +299,10 @@ impl Feature for GearBody {
             stop: None,
             taper: 0.0,
         };
+        if spec.helix_angle != 0.0 && self.spoke_section != SpokeSection::Rectangle {
+            // ねじりと腕の断面のスイープは同時に作れない。黙ってどちらかを捨てない。
+            return Err(EvalError::Other(HELICAL_SPOKE_SECTION_UNSUPPORTED.into()));
+        }
         let recipe = if spec.helix_angle != 0.0 {
             if spec.kind == kmb_interchange::GearKind::External
                 && self.herringbone
@@ -301,6 +321,8 @@ impl Feature for GearBody {
                 self.operation,
             )
             .map_err(EvalError::InvalidData)?
+        } else if self.spoke_section != SpokeSection::Rectangle {
+            swept::recipe(self, &parts, width, web, boss, from, to)?
         } else if spec.kind.is_pulley() {
             let direction = spec.axis.direction;
             profile.plane.origin = [0, 1, 2].map(|i| profile.plane.origin[i] + direction[i] * from);
@@ -369,6 +391,7 @@ pub fn register(reg: &mut Registry) {
                     .length()
                     .help("空なら歯の幅"),
             )
+            .field(Field::choice("spoke_section", "腕の断面", &[("rectangle", "長方形"), ("ellipse", "楕円"), ("cross", "十字")]).help("腕用。長方形は厚さ一定。楕円と十字は幅と厚さを同じ比で変え、先の厚さは腕の厚さ × 先の幅 / 付け根の幅。腕のある輪郭を選ぶ。楕円と十字の交差には未対応。新しいボディとして作る"))
             .field(Field::choice(
                 "alignment",
                 "腕とボスの位置",

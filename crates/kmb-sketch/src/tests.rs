@@ -34,6 +34,7 @@ pub(crate) fn rectangle(width: &str, height: &str) -> Sketch {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -142,6 +143,7 @@ fn circle_tangent_and_arc() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -217,6 +219,7 @@ fn angle_parallel_perpendicular_midpoint() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -547,6 +550,7 @@ fn profile_of_reversed_drawing_is_counter_clockwise() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -761,6 +765,7 @@ fn keyhole() -> Sketch {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -896,6 +901,7 @@ fn a_line_across_a_rectangle_splits_it_and_dangling_ends_are_dropped() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -940,6 +946,7 @@ fn two_overlapping_circles_make_three_faces() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -1601,4 +1608,64 @@ fn an_ordinary_line_is_hit_before_a_construction_line_on_top_of_it() {
         .map(|h| h.entity)
         .collect();
     assert_eq!(hits, [line, aux]);
+}
+
+/// 確かめること: 円弧に接する線を掴んで動かしても、円弧の反対の端は据わったままで、
+/// 円弧の中心と半径が変わって接したまま付いて来る(C058)。線と円弧が端の点を共にする時と、
+/// 別の点を一致の拘束で重ねた時の両方。
+#[test]
+fn dragging_a_line_tangent_to_an_arc_keeps_the_arcs_far_end() {
+    for joined in [false, true] {
+        for (dx, dy) in [(3.0, 0.0), (0.0, 3.0), (0.0, -3.0), (2.0, 2.0)] {
+            let mut s = Sketch::default();
+            let center = s.add_point(0.0, 0.0);
+            let contact = s.add_point(0.0, 10.0);
+            let other = s.add_point(-10.0, 0.0);
+            let arc = s.add_arc(center, contact, other);
+            let near_end = if joined {
+                let p = s.add_point(0.0, 10.0);
+                s.add_constraint(ConstraintKind::Coincident { a: p, b: contact });
+                p
+            } else {
+                contact
+            };
+            let free = s.add_point(10.0, 10.0);
+            let line = s.add_line(near_end, free);
+            s.add_constraint(ConstraintKind::Tangent { line, circle: arc });
+            let v = HashMap::new();
+            let mut start = s.clone();
+            start.adopt_solution(&solve(&s, &v).unwrap());
+            // 画面で線を掴んだ時と同じく、線の両端を同じだけ動かし、フレームごとに前の解から解く
+            let held = std::collections::BTreeSet::from([near_end, free]);
+            let mut last: Option<Solution> = None;
+            for k in 1..=10 {
+                let t = f64::from(k) / 10.0;
+                let mut m = start.clone();
+                m.set_point(near_end, dx * t, 10.0 + dy * t);
+                m.set_point(free, 10.0 + dx * t, 10.0 + dy * t);
+                last = Some(solve_dragging(&start, &m, &v, &held, last.as_ref()).unwrap());
+            }
+            let sol = last.unwrap();
+            let case = format!("一致で重ねた: {joined}、動かした量: ({dx}, {dy})");
+            assert!(
+                near(sol.points[&other], [-10.0, 0.0]),
+                "円弧の反対の端が動いた({case}): {:?}",
+                sol.points[&other]
+            );
+            assert!(near(sol.points[&near_end], [dx, 10.0 + dy]), "{case}");
+            assert!(near(sol.points[&free], [10.0 + dx, 10.0 + dy]), "{case}");
+            // 接したまま(中心から接点へ向かう向きが線に直交し、両端が中心から同じ距離)
+            let (c, p, q) = (
+                sol.points[&center],
+                sol.points[&contact],
+                sol.points[&other],
+            );
+            let (r1, r2) = (
+                (p[0] - c[0]).hypot(p[1] - c[1]),
+                (q[0] - c[0]).hypot(q[1] - c[1]),
+            );
+            assert!((r1 - r2).abs() < 1e-4, "{case}: {r1} {r2}");
+            assert!((p[0] - c[0]).abs() < 1e-3 * r1, "{case}: {c:?} {p:?}");
+        }
+    }
 }

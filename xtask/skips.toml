@@ -7,6 +7,8 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+rectangular_elliptic_and_cross_spokes_have_distinct_positive_actual_volumes = "truck の回(断面を相似に変える腕の Sweep に未対応)"
+root_rounding_increases_actual_volume_for_all_three_sections = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 letters_emboss_on_a_rod_and_follow_its_diameter = "truck の回(円筒への巻き付けに対応していない。対応していない誤りだけ確かめる)"
 letters_engrave_inside_a_tube_and_read_from_the_inside = "truck の回(円筒への巻き付けに対応していない)"
 wrong_planes_and_too_long_profiles_stop_only_the_wrap = "truck の回(円筒の面の円の辺を出さず、巻き付ける面を選べない)"
@@ -52,6 +54,8 @@ a_tapered_extrude_narrows_toward_its_end = "truck の回(テーパーの押し�
 a_drafted_cut_whose_walls_meet_stops_where_they_meet = "truck の回(テーパーの押し出し)"
 a_drafted_cut_whose_narrow_arm_closes_stops_with_a_reason = "truck の回(テーパーの押し出し)"
 joining_a_tool_that_does_not_touch_the_body_warns = "truck の回(同じ平面で接するブーリアン。離れた結合だけは確かめてから飛ばす)"
+an_extruded_cut_or_join_that_does_not_reach_the_body_warns = "truck の回(同じ平面で接するブーリアン。離れた切り取りだけは確かめてから飛ばす)"
+a_boolean_cut_that_does_not_reach_the_body_warns = "truck の回(同じ平面で接するブーリアン。離れた切り取りだけは確かめてから飛ばす)"
 shell_opens_the_chosen_faces_and_hollows_a_chosen_body = "truck の回(シェル)"
 shell_stops_with_a_reason_where_the_inner_faces_would_overlap = "truck の回(シェル)"
 a_sealed_void_survives_a_cut_beside_it = "truck の回(シェル)"

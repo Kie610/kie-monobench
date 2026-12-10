@@ -1129,3 +1129,36 @@ fn a_line_extended_onto_another_lines_end_joins_that_end() {
         ConstraintKind::PointOnLine { point, line } if point == b && line == w
     )));
 }
+
+#[test]
+fn lines_already_meeting_at_a_corner_with_separate_points_can_be_filleted() {
+    // 別々に描いて、端を一致の拘束で合わせた 2 本の線分(角の点が 2 つ)
+    for coincident in [true, false] {
+        let mut s = Sketch::default();
+        let l1 = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+        let l2 = line(&mut s, [10.0, 0.0], [10.0, 10.0]);
+        let (_, p) = line_ends(&s, l1);
+        let (q, _) = line_ends(&s, l2);
+        if coincident {
+            s.add_constraint(ConstraintKind::Coincident { a: p, b: q });
+        }
+        // どちらの点を押しても丸められる
+        for corner in [p, q] {
+            let mut t = s.clone();
+            let arc = t.fillet_corner(corner, 2.0, "2 mm");
+            assert!(
+                arc.is_some(),
+                "一致 {coincident}・角 {corner} を丸められない"
+            );
+            let sol = solve_plain(&t);
+            let (_, end1) = line_ends(&t, l1);
+            let (start2, _) = line_ends(&t, l2);
+            assert!(
+                near(sol.points[&end1], [8.0, 0.0]),
+                "{:?}",
+                sol.points[&end1]
+            );
+            assert!(near(sol.points[&start2], [10.0, 2.0]));
+        }
+    }
+}

@@ -528,6 +528,10 @@ impl Sketch {
             }
             _ => {}
         }
+        let origin = self.split_from.get(&target).copied().unwrap_or(target);
+        for p in &pieces {
+            self.split_from.insert(*p, origin);
+        }
         self.retarget_pieces(target, &pieces);
         self.replace_curve(target, pieces[0]);
         pieces
@@ -573,6 +577,7 @@ impl Sketch {
         first: Option<EntityId>,
         chamfer: &Chamfer,
     ) -> Option<(EntityId, Vec<ConstraintId>)> {
+        self.join_meeting_end(corner);
         let mut lines = self.corner_arms(corner)?;
         if first == Some(lines[1].0) {
             lines.swap(0, 1);

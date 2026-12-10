@@ -423,7 +423,9 @@ impl ProfileFaces {
     /// 名前 `keys` の領域を合わせた輪郭(隣り合う領域の境の線は消す)。
     pub fn profile(&self, keys: &[String]) -> Result<Profile, String> {
         let mut picked = Vec::new();
-        for k in keys {
+        // 同じ領域を 2 回選んでも 1 回と同じ(重ねて合わせると打ち消し合い、空になっていた)
+        let mut seen = std::collections::BTreeSet::new();
+        for k in keys.iter().filter(|k| seen.insert(k.as_str())) {
             let f = self.faces.iter().find(|f| f.key == *k).ok_or_else(|| {
                 format!("選んだ領域 {k} がスケッチにありません(線を変えた時は選び直してください)")
             })?;

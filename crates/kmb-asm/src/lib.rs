@@ -13,7 +13,7 @@
 //! - 規格部品(ねじ・ナット・座金・玉軸受)を穴に挿す(`asm.fastener@1`。[`fastener`])。
 //! - 選んだ面の組から位置を解く拘束(`asm.constraint@1`。[`constraint`])、部品を 1 つの塊にする
 //!   剛性グループ(`asm.rigid_group@1`。[`rigid`])、2 つのジョイントを比でつなぐモーション リンク
-//!   ([`motion_link`])、遊星歯車・差動の 3 つの回転を歯数の 1 次式で結ぶ([`planetary`])。
+//!   ([`motion_link`])、2 つの歯車を確かめて比で結び、かみ合う位置に直す([`gear_mesh`])、遊星歯車・差動の 3 つの回転を歯数の 1 次式で結ぶ([`planetary`])。
 //! - モーション スタディ([`motion`])と接触セット([`contact`])。中身は文書の区画に持つ(形は変えない)。
 
 pub mod anim;
@@ -21,6 +21,7 @@ pub mod closing;
 pub mod constraint;
 pub mod contact;
 pub mod fastener;
+pub mod gear_mesh;
 pub mod inspect;
 pub mod joint;
 pub mod link;
@@ -1199,6 +1200,19 @@ impl Extension for AsmCommands {
                         && kmb_interchange::animation::drive_of(cx.report, f.id).is_some_and(|d| !d.slide)).count() < 3)
                     .then_some("回転のジョイントが 3 つ以上いります"),
                 ),
+            Action::new(gear_mesh::GEAR_MESH, "歯車をかみ合わせる", "cad")
+                .args([
+                    Arg::feature("gear", "1 つ目の歯車のボディの機能の番号").required(),
+                    Arg::feature("other", "2 つ目の歯車のボディの機能の番号(回す角と位置を直す方)").required(),
+                    Arg::flag("align", "2 つ目の歯車の回す角と中心を、かみ合う位置に直す(省くと直す)").default(true),
+                ])
+                .menu("組立")
+                .icon("joint")
+                .aliases("はぐるま 歯車 ぎや ギヤ gear mesh かみあわせ かみ合わせ 噛み合わせ らっく ラック rack ないは 内歯 くさり 鎖 すぷろけっと sprocket れんどう 連動 ひ 比")
+                .hint("2 つの歯車のモジュール・圧力角・軸の向き・軸の間を確かめ、2 つを回すジョイントの動きを歯数の比で結ぶ。2 つ目の歯車は、歯が当たらない回す角と理論の軸の間に直す")
+                .disabled_if(
+                    (gear_mesh::gears(cx).len() < 2).then_some("歯車のボディが 2 つ以上いります"),
+                ),
             Action::new(contact::NEW_CONTACT_SET, "新しい接触セット", "cad")
                 .args([
                     Arg::list("bodies", "ぶつかり合うボディの機能の番号の並び(省くと選んでいるボディ。2 つ以上)"),
@@ -1376,6 +1390,7 @@ impl Extension for AsmCommands {
             anim::EXPLODE => Some(anim::explode_handles(cx)),
             anim::DRIVE => Some(anim::drive_handles(cx)),
             motion_link::MOTION_LINK => Some(motion_link::handles(cx)),
+            gear_mesh::GEAR_MESH => Some(gear_mesh::handles(cx)),
             planetary::PLANETARY_LINK => Some(planetary::handles(cx)),
             anim::VISIBILITY | anim::APPEARANCE => Some(anim::part_handles(cx)),
             _ => None,
@@ -1408,6 +1423,7 @@ impl Extension for AsmCommands {
             contact::CONTACTS => contact::toggle(cx),
             contact::REACH => contact::reach(cx),
             motion_link::MOTION_LINK => motion_link::run(cx),
+            gear_mesh::GEAR_MESH => gear_mesh::run(cx),
             planetary::PLANETARY_LINK => planetary::run(cx),
             rigid::NEW_RIGID_GROUP => rigid::new_group(cx, &picked_roots(cx)),
             constraint::NEW_CONSTRAINT => constraint::new_constraint(cx),
@@ -1568,5 +1584,7 @@ mod auto_explode_tests;
 #[cfg(test)]
 mod snap_tests;
 
+#[cfg(test)]
+mod gear_mesh_tests;
 #[cfg(test)]
 mod numeric_placement_tests;
