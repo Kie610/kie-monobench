@@ -34,7 +34,9 @@ fn a_plate_with_two_holes_touching_at_one_point_extrudes() {
     let bodies = visible_bodies(doc.data(), &reg, &report);
     assert_eq!(bodies.len(), 1);
     let v = kernel.mass(bodies[0].1).unwrap().volume;
-    assert!(close(v, (600.0 - 50.0 * PI) * 5.0, 1e-4), "{v}");
+    // truck の体積は面を細かい三角で近づけて測るので、円の穴で 1e-3 ほどずれる
+    let rel = if kernel.is_truck() { 2e-3 } else { 1e-4 };
+    assert!(close(v, (600.0 - 50.0 * PI) * 5.0, rel), "{v}");
 }
 
 #[test]
