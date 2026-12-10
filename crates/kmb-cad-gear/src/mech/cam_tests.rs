@@ -1,4 +1,5 @@
-//! 確かめること: 4法則の正しい端値・微分、区間の読み取り、閉じた輪郭、基礎円への接触、注意と諸元の互換。
+//! 確かめること: 4法則の正しい端値・微分、区間の読み取り、閉じた輪郭、基礎円への接触、注意と諸元の互換、
+//! 交わる・とがる輪郭を区間と角を添えて断ること。
 
 use super::*;
 
@@ -143,7 +144,9 @@ fn a_steep_translating_roller_reports_pressure_angle_and_uniform_reports_speed_j
     validate_program(&p.segments).unwrap();
     let (_, _, warnings) = outlines(&p).unwrap();
     assert!(
-        warnings.iter().any(|s| s.contains("圧力角")),
+        warnings
+            .iter()
+            .any(|s| s.contains("圧力角") && s.contains("区間 1(上がり)")),
         "{warnings:?}"
     );
     let mut p = input(Follower::Translating, FollowerTip::Knife);
@@ -332,4 +335,119 @@ fn omitted_conditional_dimensions_use_defaults_and_explicit_unit_expressions_sur
     assert_eq!(dimensions(&specified), explicit);
     let roundtrip: Cam = serde_json::from_value(serde_json::to_value(&specified).unwrap()).unwrap();
     assert_eq!(dimensions(&roundtrip), explicit);
+}
+
+/// 上がりを `span` に縮め、残りを最初の止まりへ回す。
+fn short_rise(follower: Follower, tip: FollowerTip, span: f64) -> ShapeInput {
+    let mut p = input(follower, tip);
+    p.segments[1].span += p.segments[0].span - span;
+    p.segments[0].span = span;
+    validate_program(&p.segments).unwrap();
+    p
+}
+/// 輪郭の向きが、ローラーなら中心の軌跡、平らな先なら当たる面の向きと逆になる角(輪郭が折り返して自分と交わる所)。
+fn turns_back(p: &ShapeInput) -> Option<f64> {
+    let sign = p.rotation.sign();
+    (0..3600)
+        .map(|i| (i as f64 * 0.1 + 0.05).to_radians())
+        .find(|&t| {
+            let h = 1e-4;
+            let d = sub(p.point(t + h), p.point(t - h));
+            let along = match p.tip {
+                FollowerTip::Roller => sub(p.pitch(t + h), p.pitch(t - h)),
+                _ => {
+                    let (c, v) = p.station(t);
+                    let n = mul(rot(v, -sign * t), dot(c, v).signum());
+                    mul([-n[1], n[0]], -sign)
+                }
+            };
+            dot(d, along) < 0.0
+        })
+}
+#[test]
+fn a_short_rise_with_a_large_roller_crosses_itself_and_is_refused_with_its_segment_and_angle() {
+    let mut p = short_rise(
+        Follower::Translating,
+        FollowerTip::Roller,
+        20f64.to_radians(),
+    );
+    p.roller = 8.0;
+    let p = p.prepare().unwrap();
+    let at = turns_back(&p).expect("この寸法では輪郭が折り返す");
+    assert!(at < 20f64.to_radians(), "{}", at.to_degrees());
+    let message = outlines(&p).unwrap_err();
+    for word in [
+        "区間 1(上がり)",
+        "deg",
+        "曲率の半径",
+        "ローラーの半径 8.000 mm",
+    ] {
+        assert!(message.contains(word), "{message}");
+    }
+    // 同じ線図でもローラーを細くすれば折り返さず、そのまま作る。
+    let mut thin = p.clone();
+    thin.roller = 0.5;
+    let thin = thin.prepare().unwrap();
+    assert!(turns_back(&thin).is_none());
+    outlines(&thin).unwrap();
+}
+#[test]
+fn an_oscillating_roller_and_a_clockwise_cam_are_refused_the_same_way() {
+    let mut p = short_rise(
+        Follower::Oscillating,
+        FollowerTip::Roller,
+        15f64.to_radians(),
+    );
+    p.roller = 6.0;
+    let p = p.prepare().unwrap();
+    assert!(turns_back(&p).is_some());
+    assert!(outlines(&p).unwrap_err().contains("区間 1(上がり)"));
+    let mut p = short_rise(
+        Follower::Translating,
+        FollowerTip::Roller,
+        20f64.to_radians(),
+    );
+    p.roller = 8.0;
+    p.rotation = Rotation::Cw;
+    let p = p.prepare().unwrap();
+    assert!(turns_back(&p).is_some());
+    assert!(outlines(&p).unwrap_err().contains("区間 1(上がり)"));
+}
+#[test]
+fn a_short_rise_under_a_flat_face_folds_and_is_refused() {
+    for follower in [Follower::Translating, Follower::Oscillating] {
+        let p = short_rise(follower, FollowerTip::Flat, 30f64.to_radians());
+        assert!(turns_back(&p).is_some(), "{follower:?}");
+        let message = outlines(&p).unwrap_err();
+        assert!(
+            message.contains("区間 1(上がり)") && message.contains("平らな先"),
+            "{message}"
+        );
+    }
+}
+#[test]
+fn the_usual_cams_do_not_turn_back_and_are_still_made() {
+    for follower in [Follower::Translating, Follower::Oscillating] {
+        for tip in [FollowerTip::Knife, FollowerTip::Roller, FollowerTip::Flat] {
+            let p = input(follower, tip);
+            if tip != FollowerTip::Knife {
+                assert!(turns_back(&p).is_none(), "{follower:?} {tip:?}");
+            }
+            outlines(&p).unwrap();
+        }
+    }
+}
+#[test]
+fn a_roller_wider_than_a_hollow_but_narrower_than_the_nose_is_still_made() {
+    // 20 deg のサイクロイドの上がりは、中心の軌跡が凹む所の曲率の半径が約 1.8 mm、凸の所が約 2.7 mm。
+    // 凹む所はローラーが広げる側なので、2.2 mm のローラーでも輪郭は交わらない。
+    let mut p = short_rise(
+        Follower::Translating,
+        FollowerTip::Roller,
+        20f64.to_radians(),
+    );
+    p.roller = 2.2;
+    let p = p.prepare().unwrap();
+    assert!(turns_back(&p).is_none());
+    outlines(&p).unwrap();
 }
