@@ -1340,7 +1340,7 @@ pub fn solve_dragging(
     held: &BTreeSet<EntityId>,
     last: Option<&Solution>,
 ) -> Result<Solution, SketchError> {
-    let sys = build(start, values)?;
+    let mut sys = build(start, values)?;
     let target = build(to, values)?.x0;
     if target.len() != sys.x0.len() {
         return Err(SketchError::BadReference {
@@ -1358,6 +1358,33 @@ pub fn solve_dragging(
             held_vars.push(v);
         }
     }
+    // 引いた要素の隣の線・円弧の遠い端(弧に接する線を引いても、弧の反対の端までは連れて
+    // 動かさない)。固定の拘束にはせず、まず据えて解き、付いて来られない時だけ据えを緩める
+    let mut anchor = vec![false; sys.x0.len()];
+    let far = far_ends(start, held);
+    for id in &far {
+        if let Some(p) = sys.points.get(id) {
+            anchor[p.0] = true;
+            anchor[p.0 + 1] = true;
+        }
+    }
+    // 据えた端を持つ円弧は、押した時の半径を保つより端を据えるのを先にする(中心と半径が動く)
+    let anchored_centers: BTreeSet<usize> = start
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Arc {
+                center, start, end, ..
+            } if far.contains(start) || far.contains(end) => sys.points.get(center).map(|p| p.0),
+            _ => None,
+        })
+        .collect();
+    let all_rounds = sys.rounds.clone();
+    let anchored_rounds: Vec<Radius> = all_rounds
+        .iter()
+        .copied()
+        .filter(|r| !matches!(r, Radius::Arc(c, _) if anchored_centers.contains(&c.0)))
+        .collect();
     let mut from = sys.x0.clone();
     if let Some(sol) = last {
         for (id, p) in &sys.points {
@@ -1407,15 +1434,74 @@ pub fn solve_dragging(
                     }
                 })
                 .collect();
-            let (x, k) = solve_moving(&sys, &from, &target, &w);
-            iterations += k;
-            if follows(&x) {
-                return Ok(finish(start, &sys, x, iterations));
+            let anchored: Vec<f64> = w
+                .iter()
+                .zip(&anchor)
+                .map(|(w, a)| if *a { 0.0 } else { *w })
+                .collect();
+            let tries = if anchored == w {
+                vec![(w, &all_rounds)]
+            } else {
+                vec![(anchored, &anchored_rounds), (w, &all_rounds)]
+            };
+            for (w, rounds) in tries {
+                sys.rounds.clone_from(rounds);
+                let (x, k) = solve_moving(&sys, &from, &target, &w);
+                iterations += k;
+                if follows(&x) {
+                    return Ok(finish(start, &sys, x, iterations));
+                }
             }
         }
     }
+    sys.rounds = all_rounds;
     let (x, k) = solve_moving(&sys, &from, &target, &weight);
     Ok(finish(start, &sys, x, iterations + k))
+}
+
+/// 引いた点(`held` の点と、一致の拘束でそれに重なる点)を端に持つ線・円弧などの、
+/// 引いていない方の端。円弧の中心は端でないので含めない(中心と半径が動いて形を合わせる)。
+fn far_ends(sketch: &Sketch, held: &BTreeSet<EntityId>) -> BTreeSet<EntityId> {
+    let mut joined: BTreeSet<EntityId> = held
+        .iter()
+        .copied()
+        .filter(|id| matches!(sketch.entity(*id), Some(Entity::Point { .. })))
+        .collect();
+    loop {
+        let more: Vec<EntityId> = sketch
+            .constraints
+            .iter()
+            .filter_map(|c| match c.kind {
+                ConstraintKind::Coincident { a, b }
+                    if joined.contains(&a) != joined.contains(&b) =>
+                {
+                    Some(if joined.contains(&a) { b } else { a })
+                }
+                _ => None,
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        joined.extend(more);
+    }
+    let mut far = BTreeSet::new();
+    for e in &sketch.entities {
+        if held.contains(&e.id()) || e.is_construction() {
+            continue;
+        }
+        let Some((a, b)) = e.ends() else { continue };
+        match (joined.contains(&a), joined.contains(&b)) {
+            (true, false) => {
+                far.insert(b);
+            }
+            (false, true) => {
+                far.insert(a);
+            }
+            _ => {}
+        }
+    }
+    far
 }
 
 /// 引いた要素からの隔たり。(拘束・補助線を渡った回数, 要素を渡った回数)の辞書順で比べる。
