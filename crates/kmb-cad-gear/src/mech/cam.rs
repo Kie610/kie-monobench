@@ -597,10 +597,89 @@ fn follower_ring(input: &ShapeInput) -> ProfileLoop {
     }
 }
 
+/// 角 `theta` を含む区間の番号(1 から)と種類。
+fn segment_at(segments: &[CamSegment], theta: f64) -> String {
+    let mut rest = theta.rem_euclid(TAU);
+    let mut index = segments.len().saturating_sub(1);
+    for (i, s) in segments.iter().enumerate() {
+        if rest <= s.span {
+            index = i;
+            break;
+        }
+        rest -= s.span;
+    }
+    let kind = match segments.get(index).map_or(0.0, |s| s.lift) {
+        l if l > 0.0 => "上がり",
+        l if l < 0.0 => "下がり",
+        _ => "止まり",
+    };
+    format!("区間 {}({kind})", index + 1)
+}
+
+/// 輪郭が自分と交わる・とがる所を、区間と角を添えて断る。
+/// ローラーは中心の軌跡が凸に曲がる所で曲率の半径がローラーの半径以下だと、内側へずらした輪郭が
+/// 折り返して交わる(切り下げ)。平らな先は当たる点が面の上を戻ると、包絡線が折り返して交わる。
+/// 区間の中だけで点を取る。等速の区間の境目の角は従来どおり速度の注意だけにする。
+fn check_crossing(input: &ShapeInput) -> Result<(), String> {
+    if input.tip == FollowerTip::Knife {
+        return Ok(());
+    }
+    let sign = input.rotation.sign();
+    let mut start = 0.0;
+    for s in &input.segments {
+        let n = ((s.span.to_degrees() * 4.0).ceil() as usize).max(16);
+        let h = s.span / (4.0 * n as f64);
+        for i in 0..n {
+            let t = start + s.span * (i as f64 + 0.5) / n as f64;
+            let at = || {
+                format!(
+                    "{}の {:.1} deg 付近",
+                    segment_at(&input.segments, t),
+                    t.to_degrees()
+                )
+            };
+            if input.tip == FollowerTip::Roller {
+                let p = input.pitch(t);
+                let prev = input.pitch(t - h);
+                let next = input.pitch(t + h);
+                let d = mul(sub(next, prev), 1.0 / (2.0 * h));
+                let dd = mul(sub(add(next, prev), mul(p, 2.0)), 1.0 / (h * h));
+                let cross = d[0] * dd[1] - d[1] * dd[0];
+                // 輪郭は中心の軌跡から [sign*t1, -sign*t0] の側にある。曲がる向きがその側なら凸。
+                let convex = -sign * cross > 0.0;
+                let radius = norm(d).powi(3) / cross.abs();
+                if convex && radius <= input.roller {
+                    return Err(format!(
+                        "{}で、ローラーの中心の軌跡の曲率の半径 {radius:.3} mm がローラーの半径 {:.3} mm 以下になり、カムの輪郭が交わります。区間の角を広げるか、ローラーを小さくするか、基礎円を大きくしてください",
+                        at(),
+                        input.roller
+                    ));
+                }
+            } else {
+                let (c, v) = input.station(t);
+                let height = dot(c, v);
+                if height == 0.0 {
+                    continue;
+                }
+                let n = mul(rot(v, -sign * t), height.signum());
+                let along = mul([-n[1], n[0]], -sign);
+                let d = sub(input.point(t + h), input.point(t - h));
+                if dot(d, along) <= 0.0 {
+                    return Err(format!(
+                        "{}で、平らな先の当たる点が面の上を戻り、カムの輪郭が折り返して交わります。区間の角を広げるか、基礎円を大きくしてください",
+                        at()
+                    ));
+                }
+            }
+        }
+        start += s.span;
+    }
+    Ok(())
+}
+
 fn outlines(input: &ShapeInput) -> Result<(ProfileLoop, ProfileLoop, Vec<String>), String> {
     let mut warnings = Vec::new();
-    let mut pressure = 0.0f64;
-    let mut minimum = f64::INFINITY;
+    let mut pressure = (0.0f64, 0.0f64);
     for degree in 0..360 {
         let t = (degree as f64).to_radians();
         let h = 1e-4;
@@ -611,31 +690,24 @@ fn outlines(input: &ShapeInput) -> Result<(ProfileLoop, ProfileLoop, Vec<String>
                 "{degree} degでカムの輪郭が尖るか有限でなくなります。基礎円や運動の線図を見直してください"
             ));
         }
-        if input.tip == FollowerTip::Roller {
-            let p = input.pitch(t);
-            let prev = input.pitch(t - h);
-            let next = input.pitch(t + h);
-            let d = mul(sub(next, prev), 1.0 / (2.0 * h));
-            let dd = mul(sub(add(next, prev), mul(p, 2.0)), 1.0 / (h * h));
-            let cross = (d[0] * dd[1] - d[1] * dd[0]).abs();
-            if cross > 1e-12 {
-                minimum = minimum.min(norm(d).powi(3) / cross);
-            }
-            if input.follower == Follower::Translating {
-                let motion = rot([0.0, 1.0], -input.rotation.sign() * t);
-                let normal = unit([-d[1], d[0]]);
-                pressure = pressure.max(dot(normal, motion).abs().clamp(0.0, 1.0).acos());
+        if input.tip == FollowerTip::Roller && input.follower == Follower::Translating {
+            let d = sub(input.pitch(t + h), input.pitch(t - h));
+            let motion = rot([0.0, 1.0], -input.rotation.sign() * t);
+            let normal = unit([-d[1], d[0]]);
+            let angle = dot(normal, motion).abs().clamp(0.0, 1.0).acos();
+            if angle > pressure.0 {
+                pressure = (angle, t);
             }
         }
     }
-    if pressure > 30f64.to_radians() {
+    check_crossing(input)?;
+    if pressure.0 > 30f64.to_radians() {
         warnings.push(format!(
-            "圧力角が30 degを超える所があります(最大 {:.1} deg)",
-            pressure.to_degrees()
+            "圧力角が30 degを超える所があります(最大 {:.1} deg、{}の {:.0} deg 付近)",
+            pressure.0.to_degrees(),
+            segment_at(&input.segments, pressure.1),
+            pressure.1.to_degrees()
         ));
-    }
-    if minimum < input.roller {
-        warnings.push(format!("ピッチ曲線の曲率半径 {:.3} mm がローラーの半径 {:.3} mm より小さく、ずらした輪郭が尖る所があります",minimum,input.roller));
     }
     if input
         .segments
