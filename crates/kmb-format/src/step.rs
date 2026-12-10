@@ -118,6 +118,141 @@ pub fn open_shells_beside_solids(text: &str) -> usize {
     if closed > 0 { open } else { 0 }
 }
 
+/// 実体の参照が輪になっている所(自分を指す曲線、2 つで互いを指す曲線など)を探し、見つけたら
+/// 使う人に見せる文を返す。壊れた STEP で、読み手が参照をたどり続けて止まらない(深い呼び出しで
+/// アプリごと落ちる)のを、読み手に渡す前に断るために使う。正しい STEP の参照は輪にならない。
+/// 輪は最初に見つけた 1 つを、番号・実体の名前・行で並べる(例 `#12 SURFACE_CURVE(34 行目) → #12`)。
+pub fn reference_loop(text: &str) -> Option<String> {
+    let mut at: HashMap<u64, (usize, &str)> = HashMap::new();
+    let mut refs: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (p, inst) in instances_at(text) {
+        let Some((id, body)) = instance_refs(inst.as_bytes()) else {
+            continue;
+        };
+        at.insert(id, (p, inst));
+        refs.insert(id, body);
+    }
+    let cycle = find_cycle(&refs)?;
+    let label = |id: u64| {
+        let Some(&(p, inst)) = at.get(&id) else {
+            return format!("#{id}");
+        };
+        let name = match keyword(inst) {
+            "" => "複合の実体",
+            k => k,
+        };
+        format!("#{id} {name}({} 行目)", line_at(text, p))
+    };
+    let mut path: Vec<String> = cycle.iter().map(|&id| label(id)).collect();
+    path.push(format!("#{}", cycle[0]));
+    let what = if cycle.len() == 1 {
+        "実体が自分自身を指しています"
+    } else {
+        "実体の参照が輪になっています"
+    };
+    Some(format!(
+        "STEP が壊れています({what}: {})。書いたソフトで書き出し直してください",
+        path.join(" → ")
+    ))
+}
+
+/// 実体 `#id = …` の番号と、本体が指す番号(文字列と注釈の中の `#` は数えない)。
+fn instance_refs(chunk: &[u8]) -> Option<(u64, Vec<u64>)> {
+    let eq = chunk.iter().position(|&c| c == b'=')?;
+    let id = std::str::from_utf8(&chunk[1..eq])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let s = &chunk[eq + 1..];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        match s[i] {
+            b'\'' => {
+                i += 1;
+                while i < s.len() {
+                    if s[i] == b'\'' {
+                        if s.get(i + 1) == Some(&b'\'') {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            b'/' if s.get(i + 1) == Some(&b'*') => {
+                i = s[i + 2..]
+                    .windows(2)
+                    .position(|w| w == b"*/")
+                    .map_or(s.len(), |k| i + 2 + k + 1);
+            }
+            b'#' => {
+                let start = i + 1;
+                let mut end = start;
+                while s.get(end).is_some_and(u8::is_ascii_digit) {
+                    end += 1;
+                }
+                if let Some(n) = std::str::from_utf8(&s[start..end])
+                    .ok()
+                    .and_then(|d| d.parse().ok())
+                {
+                    out.push(n);
+                }
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Some((id, out))
+}
+
+/// 参照の輪を 1 つ探す(番号の小さい実体から、深さ優先で呼び出しを重ねずにたどる)。
+/// 無い番号を指す参照は読み手が誤りにするので、ここでは飛ばす。
+fn find_cycle(refs: &HashMap<u64, Vec<u64>>) -> Option<Vec<u64>> {
+    // 0: まだ、1: たどっている途中、2: 済み
+    let mut state: HashMap<u64, u8> = HashMap::with_capacity(refs.len());
+    let mut ids: Vec<u64> = refs.keys().copied().collect();
+    ids.sort_unstable();
+    for root in ids {
+        if state.get(&root).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        // (実体, 次に見る参照の位置)
+        let mut stack: Vec<(u64, usize)> = vec![(root, 0)];
+        state.insert(root, 1);
+        while let Some(top) = stack.last_mut() {
+            let id = top.0;
+            let out = &refs[&id];
+            if top.1 >= out.len() {
+                state.insert(id, 2);
+                stack.pop();
+                continue;
+            }
+            let to = out[top.1];
+            top.1 += 1;
+            if !refs.contains_key(&to) {
+                continue;
+            }
+            match state.get(&to).copied().unwrap_or(0) {
+                0 => {
+                    state.insert(to, 1);
+                    stack.push((to, 0));
+                }
+                1 => {
+                    let from = stack.iter().position(|(i, _)| *i == to).unwrap_or(0);
+                    return Some(stack[from..].iter().map(|(i, _)| *i).collect());
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 fn assumed_mm(warning: &str) -> LengthUnit {
     LengthUnit {
         mm: 1.0,
@@ -477,6 +612,31 @@ mod tests {
              REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY') );\n\
              #80=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );\nENDSEC;\nEND-ISO-10303-21;\n"
         )
+    }
+
+    #[test]
+    fn a_reference_loop_is_found_with_its_numbers_and_lines() {
+        // 正しい参照(文字列と注釈の中の # は数えない)は輪にならない
+        let fine = step(
+            "#10=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );",
+            "#10",
+        );
+        assert_eq!(reference_loop(&fine), None);
+        let quoted = "ISO-10303-21;\nDATA;\n#1=PRODUCT('#1','/* #1 */',$,(#2));\n#2=PRODUCT_CONTEXT('',#3,'');\n#3=APPLICATION_CONTEXT('');\nENDSEC;\n";
+        assert_eq!(reference_loop(quoted), None);
+        // 自分を指す曲線
+        let own = "ISO-10303-21;\nDATA;\n#5=CARTESIAN_POINT('',(0.,0.,0.));\n#7=SURFACE_CURVE('',#7,(#5),.CURVE_3D.);\nENDSEC;\n";
+        let m = reference_loop(own).unwrap();
+        assert!(m.contains("自分自身"), "{m}");
+        assert!(m.contains("#7 SURFACE_CURVE(4 行目) → #7"), "{m}");
+        // 2 つで互いを指す曲線(複合の実体も名前の代わりに分かる文で出す)
+        let pair = "ISO-10303-21;\nDATA;\n#7=TRIMMED_CURVE('',#8,(),(),.T.,.UNSPECIFIED.);\n#8=( BOUNDED_CURVE() CURVE() TRIMMED_CURVE('',#7,(),(),.T.,.UNSPECIFIED.) );\nENDSEC;\n";
+        let m = reference_loop(pair).unwrap();
+        assert!(m.contains("輪"), "{m}");
+        assert!(
+            m.contains("#7 TRIMMED_CURVE(3 行目) → #8 複合の実体(4 行目) → #7"),
+            "{m}"
+        );
     }
 
     #[test]

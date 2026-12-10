@@ -440,6 +440,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
     };
     let mut equations = Vec::new();
     let mut traits = Vec::new();
+    let mut guards: Vec<Guard> = b.points.values().map(|&p| Guard::Within(p)).collect();
     for e in &sketch.entities {
         let owner = e.id().to_string();
         match e {
@@ -448,6 +449,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 let (pa, pb) = (b.point(&owner, *a)?, b.point(&owner, *end)?);
                 entity_vars.insert(*id, vec![pa.0, pa.0 + 1, pb.0, pb.0 + 1]);
                 traits.push(Trait::Direction(pa, pb));
+                guards.push(Guard::Span(pa, pb));
             }
             Entity::Circle {
                 id, center, radius, ..
@@ -457,6 +459,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 b.radii.insert(*id, Radius::Var(x0.len()));
                 entity_vars.insert(*id, vec![c.0, c.0 + 1, x0.len()]);
                 traits.push(Trait::Positive(x0.len()));
+                guards.push(Guard::Size(x0.len()));
                 x0.push(*radius);
             }
             Entity::Arc {
@@ -475,6 +478,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 entity_vars.insert(*id, vec![c.0, c.0 + 1, s.0, s.0 + 1, t.0, t.0 + 1]);
                 equations.push((None, Residual::ArcEnd(c, s, t)));
                 traits.push(Trait::Sweep(c, s, t));
+                guards.push(Guard::Span(c, s));
             }
             Entity::Ellipse {
                 id,
@@ -492,6 +496,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 // 中の式: 長軸と短軸は直角。短軸の端は長軸の同じ側に保つ(短半径が 0 を越えて裏返らない)
                 equations.push((None, Residual::Dot(c, ma, c, mi)));
                 traits.push(Trait::CrossSign(c, ma, c, mi));
+                guards.extend([Guard::Span(c, ma), Guard::Span(c, mi)]);
                 let mut vars = vec![c.0, c.0 + 1, ma.0, ma.0 + 1, mi.0, mi.0 + 1];
                 if let Some((s, e)) = ends {
                     let (s, e) = (b.point(&owner, *s)?, b.point(&owner, *e)?);
@@ -1024,6 +1029,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         circles,
         entity_vars,
         traits,
+        guards,
         rounds: {
             let mut r: Vec<(EntityId, Radius)> = b.radii.iter().map(|(k, v)| (*k, *v)).collect();
             r.sort_by_key(|(k, _)| *k);

@@ -1440,6 +1440,62 @@ int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double*
     });
 }
 
+static bool face_normal_at(SmFace* f, const SmPoint3d& p, SmVector3d& n);
+
+int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double out[3], double* dist)
+{
+    return guarded([&] {
+        const SmTArray<SmFace*> faces = faces_of(B(brep));
+        if (face >= faces.GetSize())
+            throw Failure{"面の番号が範囲の外です"};
+        SmPoint3d cp;
+        check(SmApiFaceClosestPoint(faces[ULONG(face)], SmPoint3d(p[0], p[1], p[2]), cp, *dist), "面のいちばん近い点");
+        put(out, cp);
+    });
+}
+
+int jc_edge_near(const JcBrep* brep, const double at[3], size_t* out)
+{
+    return guarded([&] {
+        SmTArray<SmEdge*> edges;
+        B(brep)->GetEdges(edges);
+        const SmPoint3d q(at[0], at[1], at[2]);
+        double best = 0;
+        bool found = false;
+        for (ULONG i = 0; i < edges.GetSize(); ++i)
+        {
+            if (!edges[i]->GetCurve())
+                continue;
+            SmPoint3d cp;
+            double t = 0, d = 0;
+            if (SmApiEdgeClosestPoint(edges[i], q, cp, t, d) != SM_SUCCESS)
+                continue;
+            if (!found || d < best)
+            {
+                best = d;
+                *out = i;
+                found = true;
+            }
+        }
+        if (!found)
+            throw Failure{"辺が見つかりません"};
+    });
+}
+
+int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double out[3], double* dist)
+{
+    return guarded([&] {
+        SmTArray<SmEdge*> edges;
+        B(brep)->GetEdges(edges);
+        if (edge >= edges.GetSize())
+            throw Failure{"辺の番号が範囲の外です"};
+        SmPoint3d cp;
+        double t = 0;
+        check(SmApiEdgeClosestPoint(edges[ULONG(edge)], SmPoint3d(p[0], p[1], p[2]), cp, t, *dist), "辺のいちばん近い点");
+        put(out, cp);
+    });
+}
+
 int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count)
 {
     *out = nullptr;
@@ -1532,9 +1588,21 @@ int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count)
             if (down == up)
                 continue;
             const SmVector3d rad = unit(sub3(mid, ctr));
-            const bool inside = on(fa, along(mid, rad, -d));
-            if (inside == on(fa, along(mid, rad, d)))
-                continue;
+            // 平面が円の内側か外側か。平面に垂直な曲面の外向きの法線は半径の向き(外か中心か)を向き、
+            // 出っ張りなら平面は法線と逆の側、引っ込みなら法線の側にある。平面の面は歯車では輪郭の辺を
+            // 全部縁に持ち、点が面の上かを聞くと縁を全部たどるので、法線で決まる時は聞かない
+            // (歯車のボディで円の辺の判定が debug で 6 秒かかっていた)。決まらない時だけ面に聞く
+            SmVector3d nr;
+            const double toward = face_normal_at(fb, mid, nr) ? dot(unit(nr), rad) : 0;
+            bool inside;
+            if (std::fabs(toward) > 0.5)
+                inside = down ? toward > 0 : toward < 0;
+            else
+            {
+                inside = on(fa, along(mid, rad, -d));
+                if (inside == on(fa, along(mid, rad, d)))
+                    continue;
+            }
             JcArcEdge o;
             o.f0 = uint32_t(face_index(faces, fa));
             o.f1 = uint32_t(face_index(faces, fb));
@@ -1592,6 +1660,154 @@ int jc_face_normal(const JcBrep* brep, size_t face, const double p[3], double ou
         if (!face_normal_at(faces[ULONG(face)], SmPoint3d(p[0], p[1], p[2]), n))
             throw Failure{"面の向きを求められません。面を張り直してください"};
         out[0] = n.x; out[1] = n.y; out[2] = n.z;
+    });
+}
+
+// 面 f0 と f1 の境目の辺(両側がこの 2 つの面の辺がちょうど 1 本の時だけ)。
+static SmEdge* edge_between(const SmBrep* b, SmFace* f0, SmFace* f1)
+{
+    SmTArray<SmEdge*> edges;
+    b->GetEdges(edges);
+    SmEdge* found = nullptr;
+    for (ULONG i = 0; i < edges.GetSize(); ++i)
+    {
+        SmTArray<SmFace*> ef;
+        edges[i]->GetFaces(ef);
+        if (ef.GetSize() != 2 || ef[0] == ef[1] || !edges[i]->GetCurve())
+            continue;
+        if (!((ef[0] == f0 && ef[1] == f1) || (ef[0] == f1 && ef[1] == f0)))
+            continue;
+        if (found)
+            throw Failure{"両側の面が同じ辺が 2 本以上あり、辺が 1 本に決まりません"};
+        found = edges[i];
+    }
+    if (!found)
+        throw Failure{"2 つの面の境目の辺がありません"};
+    return found;
+}
+
+int jc_edge_jets(const JcBrep* brep, size_t f0, size_t f1, size_t count, double* out)
+{
+    return guarded([&] {
+        if (count < 2)
+            throw Failure{"辺の点は 2 つ以上にしてください"};
+        const SmBrep* b = B(brep);
+        const SmTArray<SmFace*> faces = faces_of(b);
+        if (f0 >= faces.GetSize() || f1 >= faces.GetSize())
+            throw Failure{"面の番号が範囲の外です"};
+        if (f0 == f1)
+            throw Failure{"辺の両側に同じ面を指しています"};
+        SmFace* fa = faces[ULONG(f0)];
+        SmEdge* e = edge_between(b, fa, faces[ULONG(f1)]);
+        const SmCurve* c = e->GetCurve();
+        double t0 = 0, t1 = 0;
+        if (SmApiEdgeParameterRange(e, t0, t1) != SM_SUCCESS || !(t1 > t0))
+            throw Failure{"辺の媒介変数の範囲を求められません"};
+        // 長さで等しい間隔にするため、細かく区切った速さを台形で足して、長さから媒介変数を引く表を作る
+        const size_t n = std::max<size_t>(256, count * 16);
+        std::vector<double> ts(n + 1), lens(n + 1, 0.0), speeds(n + 1);
+        for (size_t k = 0; k <= n; ++k)
+        {
+            ts[k] = t0 + (t1 - t0) * double(k) / double(n);
+            SmVector3d pd[2];
+            check(c->Evaluate(ts[k], 1, TRUE, pd, FALSE), "辺の曲線の評価");
+            speeds[k] = std::sqrt(dot(pd[1], pd[1]));
+            if (k > 0)
+                lens[k] = lens[k - 1] + (speeds[k - 1] + speeds[k]) / 2 * (ts[k] - ts[k - 1]);
+        }
+        const double total = lens[n];
+        if (!(total > 0))
+            throw Failure{"長さが 0 の辺です"};
+        std::vector<SmVector3d> jets(count * 3);
+        size_t seg = 0;
+        for (size_t k = 0; k < count; ++k)
+        {
+            const double want = total * double(k) / double(count - 1);
+            while (seg + 1 < n && lens[seg + 1] < want)
+                ++seg;
+            const double span = lens[seg + 1] - lens[seg];
+            const double a = span > 0 ? std::clamp((want - lens[seg]) / span, 0.0, 1.0) : 0.0;
+            const double t = k == 0 ? t0 : k + 1 == count ? t1 : ts[seg] + (ts[seg + 1] - ts[seg]) * a;
+            SmVector3d pd[3];
+            check(c->Evaluate(t, 2, TRUE, pd, FALSE), "辺の曲線の 2 階の微分");
+            jets[k * 3] = pd[0];
+            jets[k * 3 + 1] = pd[1];
+            jets[k * 3 + 2] = pd[2];
+        }
+        // 向き: 面 f0 の外から見て f0 が左になる向き。左は外向きの法線 n と進む向き t で n × t なので、
+        // 面の中へ向かう向き in から t = in × n。真ん中の点で、辺に垂直な 2 つの向きのうち面 f0 の
+        // 上に乗る方を in にする
+        const size_t m = count / 2;
+        const SmPoint3d mid(jets[m * 3].x, jets[m * 3].y, jets[m * 3].z);
+        const SmVector3d tm = unit(jets[m * 3 + 1]);
+        SmVector3d na;
+        if (!face_normal_at(fa, mid, na))
+            throw Failure{"面の向きを求められず、辺の向きを決められません"};
+        SmVector3d in = unit(cross(na, tm));
+        const double eps = std::min(0.01, total * 0.01);
+        auto on_face = [&](const SmVector3d& d) {
+            SmPoint3d q(mid.x + d.x * eps, mid.y + d.y * eps, mid.z + d.z * eps), cp;
+            double dist = 0;
+            return SmApiFaceClosestPoint(fa, q, cp, dist) == SM_SUCCESS && dist < eps * 0.1;
+        };
+        if (!on_face(in))
+        {
+            in = SmVector3d(-in.x, -in.y, -in.z);
+            if (!on_face(in))
+                throw Failure{"辺のどちらの側に面があるかを決められません"};
+        }
+        const bool flip = dot(jets[m * 3 + 1], cross(in, na)) < 0;
+        for (size_t k = 0; k < count; ++k)
+        {
+            // 逆向きにたどる時は、並びを逆にして 1 階の微分の符号を変える(2 階の微分は変わらない)
+            const size_t from = flip ? count - 1 - k : k;
+            const SmVector3d& p = jets[from * 3];
+            SmVector3d d1 = jets[from * 3 + 1];
+            if (flip)
+                d1 = SmVector3d(-d1.x, -d1.y, -d1.z);
+            const SmVector3d& d2 = jets[from * 3 + 2];
+            double* o = out + k * 9;
+            o[0] = p.x; o[1] = p.y; o[2] = p.z;
+            o[3] = d1.x; o[4] = d1.y; o[5] = d1.z;
+            o[6] = d2.x; o[7] = d2.y; o[8] = d2.z;
+        }
+    });
+}
+
+int jc_face_jets(const JcBrep* brep, size_t face, const double* points, size_t count, double* out)
+{
+    return guarded([&] {
+        const SmTArray<SmFace*> faces = faces_of(B(brep));
+        if (face >= faces.GetSize())
+            throw Failure{"面の番号が範囲の外です"};
+        SmFace* f = faces[ULONG(face)];
+        const SmSurface* s = f->GetSurface();
+        if (!s)
+            throw Failure{"面に曲面がありません"};
+        const double sg = outward_sign(f);
+        for (size_t k = 0; k < count; ++k)
+        {
+            const SmPoint3d p(points[k * 3], points[k * 3 + 1], points[k * 3 + 2]);
+            SmPoint3d cp;
+            SmTArray<SmPoint2d> uvs;
+            double dist = 0;
+            if (SmApiSurfaceClosestPoint(s, p, cp, uvs, dist) != SM_SUCCESS || uvs.GetSize() == 0)
+                throw Failure{"面の上のいちばん近い点を求められません"};
+            const SmPoint2d uv(uvs[0].x, uvs[0].y);
+            SmPoint3d q;
+            SmVector3d su, sv, suv, suu, svv, n;
+            check(s->Evaluate2ndDerivatives(uv, TRUE, TRUE, q, su, sv, suv, suu, svv), "面の 2 階の偏微分");
+            check(s->EvaluateNormal(uv, TRUE, TRUE, n), "面の法線");
+            n = unit(n);
+            const SmVector3d o3[7] = {SmVector3d(q.x, q.y, q.z), su, sv, suu, suv, svv,
+                                      SmVector3d(n.x * sg, n.y * sg, n.z * sg)};
+            for (int i = 0; i < 7; ++i)
+            {
+                out[k * 21 + i * 3] = o3[i].x;
+                out[k * 21 + i * 3 + 1] = o3[i].y;
+                out[k * 21 + i * 3 + 2] = o3[i].z;
+            }
+        }
     });
 }
 
@@ -1907,8 +2123,13 @@ int jc_mesh(const JcBrep* brep, double chord, double angle_deg, JcMesh** out)
         params.dCurveAngleTolDeg = angle_deg;
         params.dSurfaceAngleTolDeg = angle_deg;
         SmPolyBrep* raw = nullptr;
-        check(SmApiTessellate(b, raw, params), "三角形への分割");
+        // 網にできない面があっても、ほかの面の網は残す(1 枚のためにボディ全体を画面から消さない)。
+        // 網にできなかった面の数は failed_faces で返し、全部の面が駄目な時だけ誤りにする
+        SmTArray<SmTessellationFailure> failures;
+        check(SmApiTessellate(b, raw, params, TRUE, &failures), "三角形への分割");
         std::unique_ptr<SmPolyBrep> poly(raw);
+        if (!poly || (faces.GetSize() > 0 && failures.GetSize() >= faces.GetSize()))
+            throw Failure{"どの面も三角形に分けられません"};
 
         std::vector<float> pos, nor;
         std::vector<uint32_t> tris, tface;
@@ -2007,6 +2228,7 @@ int jc_mesh(const JcBrep* brep, double chord, double angle_deg, JcMesh** out)
             if (dst && !v.empty())
                 std::memcpy(dst, v.data(), sizeof(T) * v.size());
         };
+        m->failed_faces = failures.GetSize();
         m->vertex_count = pos.size() / 3;
         copy(pos, m->positions);
         copy(nor, m->normals);

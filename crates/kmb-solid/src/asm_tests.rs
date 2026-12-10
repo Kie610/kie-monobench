@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 mod motion_tests;
 mod occurrence_tests;
+mod ring_tests;
 
 /// 長方形 `[x, y, w, h]` を高さ `t` に押し出し、`z` だけ上げた箱。最後の機能を返す。
 fn block(b: &mut DocBuilder, name: &str, [x, y, w, h]: [f64; 4], t: f64, z: f64) -> FeatureId {
@@ -196,6 +197,7 @@ fn lid_and_knob_tagged(
             feature: lid,
             point: [0.0, 20.0, 12.0],
             axis: [1.0, 0.0, 0.0],
+            at: None,
         },
         Some(boxed),
     );
@@ -205,6 +207,7 @@ fn lid_and_knob_tagged(
             feature: knob,
             point: [15.0, 10.0, 12.0],
             axis: [0.0, 0.0, 1.0],
+            at: None,
         },
         Some(lid),
     );
@@ -333,9 +336,7 @@ fn hinge_moves_the_lid_and_the_knob_on_it_and_finds_interference() {
         clash[0].volume > 100.0 && clash[1].volume < 1.0,
         "{clash:?}"
     );
-    let Some(Ok(Outcome::Table { table, .. })) = AsmCommands.run(INTERFERENCE, &t.cx()) else {
-        panic!()
-    };
+    let table = interference_table_of(&t.cx());
     assert_eq!(table.rows.len(), 2, "{table:?}");
     assert_eq!(table.marks.len(), 2);
     assert!(
@@ -425,9 +426,7 @@ fn coincident_faces_are_listed_when_asked() {
         args: &args,
         ..t.cx()
     };
-    let Some(Ok(Outcome::Table { table, .. })) = AsmCommands.run(INTERFERENCE, &cx) else {
-        panic!()
-    };
+    let table = interference_table_of(&cx);
     assert_eq!(table.rows.len(), 2);
     assert!(table.options[0].on);
     assert_eq!(table.rows[0][4], "面の一致");
@@ -954,6 +953,7 @@ fn snap_joint_follows_a_moved_base_and_refuses_a_moved_part() {
             feature: plate,
             point: [0.0, 0.0, 0.0],
             axis: [1.0, 0.0, 0.0],
+            at: None,
         },
         None,
     );
@@ -1191,9 +1191,7 @@ fn interference_lists_a_shape_only_body_as_unchecked_with_the_reason() {
     assert!(clashes.is_empty(), "{clashes:?}");
     assert_eq!(unchecked.len(), 1, "{unchecked:?}");
     assert!(unchecked[0].reason.contains("網のボディ"), "{unchecked:?}");
-    let Some(Ok(Outcome::Table { table, .. })) = AsmCommands.run(INTERFERENCE, &t.cx()) else {
-        panic!()
-    };
+    let table = interference_table_of(&t.cx());
     assert!(table.note.contains("調べていません"), "{}", table.note);
 }
 
@@ -1509,4 +1507,12 @@ fn a_constraint_solves_its_rows_together_and_moves_the_post() {
             .iter()
             .any(|f| f.type_id == kmb_asm::constraint::CONSTRAINT)
     );
+}
+
+/// 干渉の操作を動かして表を受け取る(操作は時間のかかる仕事を返すので、その場で最後まで走らせる)。
+fn interference_table_of(cx: &kmb_core::Context<'_>) -> kmb_core::Table {
+    let Some(Ok(Outcome::Job(job))) = AsmCommands.run(INTERFERENCE, cx) else {
+        panic!("干渉は時間のかかる仕事を返す")
+    };
+    job(&kmb_core::JobControl::new()).table.expect("干渉の表").1
 }

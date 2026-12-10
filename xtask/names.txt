@@ -10,6 +10,7 @@ anim.view	kmb-asm
 anim.visibility	kmb-asm
 asm.bom	kmb-asm
 asm.bom_csv	kmb-asm
+asm.closing_joint@1	kmb-asm
 asm.constraint@1	kmb-asm
 asm.contact_reach	kmb-asm
 asm.contacts	kmb-asm
@@ -122,6 +123,8 @@ cad.timeline.read_latest_bodies	kmb-cad
 cad.timeline.read_latest_body	kmb-cad
 cad.timeline.roll_back	kmb-cad
 cad.visibility	kmb-cad
+cad.wrap	kmb-cad-wrap
+cad.wrap@1	kmb-cad-wrap
 cam.adaptive2d@1	kmb-strategy-adaptive2d
 cam.add.adaptive	kmb-cam-commands
 cam.add.chamfer	kmb-cam-commands
@@ -257,6 +260,7 @@ flow.wing@1	kmb-flow
 hrtf.compute	kmb-hrtf
 hrtf.compute@1	kmb-hrtf
 hrtf.process	kmb-hrtf
+inspect.point_side	kmb-session
 io.export_3mf	kmb-io-stl
 io.export_obj	kmb-io-stl
 io.export_step	kmb-io-stl
@@ -266,6 +270,9 @@ io.export_stl_each	kmb-io-stl
 io.export_view_dxf	kmb-io-view
 io.export_view_dxf_hidden	kmb-io-view
 io.export_view_svg	kmb-io-view
+mech.cam	kmb-cad-gear
+mech.cam@1	kmb-cad-gear
+mech.cam_follower@1	kmb-cad-gear
 params.apply_batch	kmb-session
 render.animation_video	kmb-io-render
 render.appearance	kmb-io-render

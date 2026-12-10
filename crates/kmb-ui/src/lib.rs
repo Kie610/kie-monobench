@@ -18,7 +18,9 @@ mod dock_ui;
 pub mod drive;
 mod editor;
 mod field_text;
+mod text;
 pub use field_text::translated_field;
+pub use text::translated_text;
 mod fonts;
 mod frame_ui;
 mod gesture;
@@ -40,7 +42,7 @@ pub mod theme;
 pub mod themes;
 mod titlebar_ui;
 mod window_state;
-pub use named_parameter_text::named_parameter_error;
+pub use named_parameter_text::{Texts, named_parameter_error};
 use window_state::Tone;
 mod workspace;
 
@@ -70,7 +72,8 @@ pub use commands_ui::{Command, CommandId};
 pub use doc_ui::StepUp;
 pub use editor::{
     APP_ADD_PARAM, APP_EDITS, APP_FINISH, APP_PARAMS, APP_RECOMPUTE, APP_REDO, APP_RUN, APP_SEARCH,
-    APP_UNDO, EditorHost, EditorTool, FeatureEditor, ToolGroup,
+    APP_UNDO, EditorHost, EditorTool, FeatureEditor, FeatureMark, FeaturePresentation,
+    FeaturePresentationState, ToolGroup,
 };
 pub use feature_ui::with_unit_of;
 pub use files_ui::{Dialogs, NoDialogs, RecentAction, Sample, Unsaved};
@@ -286,6 +289,7 @@ impl Workspace {
                 registry,
                 message: None,
                 message_tone: Tone::Info,
+                kept_settings: Default::default(),
                 extensions,
                 background,
                 repaint: None,
@@ -332,6 +336,7 @@ impl Workspace {
                 doc_tab: 0,
                 tab_seq: 0,
                 kernel_factory: None,
+                was_focused: true,
             },
             docking: dock_ui::Docking {
                 tree: None,
@@ -778,7 +783,11 @@ impl Workspace {
         self.shortcuts(ui.ctx());
         self.view_keys(ui.ctx());
         self.log_message();
-        self.autosave_tick(std::time::SystemTime::now());
+        if let Some(wait) = self.autosave_tick(std::time::SystemTime::now()) {
+            // 何もしない間も次の自動保存の時に起きる(常には回さない)
+            ui.ctx().request_repaint_after(wait);
+        }
+        self.elsewhere_tick(ui.ctx());
         let pref = self.win.layout.brightness.preference();
         if ui.ctx().options(|o| o.theme_preference) != pref {
             ui.ctx().set_theme(pref);
@@ -957,7 +966,11 @@ mod wide_toolbar_tests;
 mod mass_progress_tests;
 
 #[cfg(test)]
+mod link_insert_stop_tests;
+#[cfg(test)]
 mod mass_progress_live_tests;
+#[cfg(test)]
+mod recompute_stop_live_tests;
 
 #[cfg(test)]
 mod editor_settings_tests;

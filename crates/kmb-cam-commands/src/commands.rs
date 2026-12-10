@@ -1075,6 +1075,8 @@ impl CamCommands {
                         .chain(rest.lines().map(String::from))
                         .collect();
                     JobReport {
+                        change: None,
+                        table: None,
                         ok: r.is_ok(),
                         text: summary.replace('\n', " "),
                         info: json!({

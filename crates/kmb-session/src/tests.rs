@@ -45,6 +45,46 @@ fn saving_replaces_the_file_and_keeps_the_previous_version() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// 書く中身を次に開けない文書は保存を断り、元のファイル・.bak・版の履歴をそのまま残す。
+/// 見本は入れ子の深すぎる機能のデータ(文字にはなるが、JSON の読み手は 128 段より深く読まない)。
+#[test]
+fn saving_refuses_a_document_that_could_not_be_opened_again() {
+    let d = temp("unreadable");
+    let p = d.join("部品.kmb");
+    save(&p, &doc_with("1 mm")).unwrap();
+    save(&p, &doc_with("2 mm")).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    let bak = std::fs::read(backup_path(&p)).unwrap();
+    let versions = history::list(&p).len();
+    let mut doc = doc_with("3 mm");
+    let mut data = serde_json::json!(1);
+    for _ in 0..200 {
+        data = serde_json::json!([data]);
+    }
+    let id = doc.alloc_feature_id();
+    doc.apply(Transaction::new(
+        "深い",
+        vec![Op::InsertFeature {
+            index: None,
+            entry: kmb_core::FeatureEntry {
+                id,
+                type_id: "test.deep@1".into(),
+                name: "深い".into(),
+                data,
+                suppressed: false,
+                pin_bodies: false,
+            },
+        }],
+    ))
+    .unwrap();
+    let e = save(&p, &doc).unwrap_err();
+    assert!(e.contains("開けない"), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), before, "元のファイルを残す");
+    assert_eq!(std::fs::read(backup_path(&p)).unwrap(), bak, ".bak も残す");
+    assert_eq!(history::list(&p).len(), versions, "版の履歴に足さない");
+    std::fs::remove_dir_all(&d).ok();
+}
+
 // 同じフォルダで続けて確かめる:
 // - 最近のファイルは新しい順で重ならず、壊れたファイルは空として読む
 // - 留める・外す・一覧を消すができ、前の版の recent.json も読める
@@ -119,19 +159,92 @@ fn settings_of_unknown_modules_are_reported_and_kept() {
     let d = temp("settings");
     let ext = kmb_core::Extensions::default();
     // 設定のファイルがなければ何もしない
-    assert!(load_settings(&ext, &d).is_empty());
+    assert!(load_settings(&ext, &d).0.is_empty());
     std::fs::write(d.join(SETTINGS_FILE), r#"{"other.module": {"a": 1}}"#).unwrap();
-    let problems = load_settings(&ext, &d);
+    let (problems, mut kept) = load_settings(&ext, &d);
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("other.module"), "{problems:?}");
     // 書く時も、知らない設定は消さない
-    save_settings(&ext, &d).unwrap();
+    assert_eq!(
+        kept.ids().count(),
+        0,
+        "知らない設定は控えずにファイルの値を残す"
+    );
+    save_settings(&ext, &d, &mut kept).unwrap();
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(d.join(SETTINGS_FILE)).unwrap()).unwrap();
     assert_eq!(v["other.module"]["a"], 1);
     // 壊れたファイルは理由を返す
     std::fs::write(d.join(SETTINGS_FILE), "{").unwrap();
-    assert_eq!(load_settings(&ext, &d).len(), 1);
+    assert_eq!(load_settings(&ext, &d).0.len(), 1);
+}
+
+/// 設定を 1 つ持つ試験用のモジュール(`test.size` は数だけを受ける。既定は 5)。
+struct SizeSetting(std::sync::Mutex<f64>);
+
+impl kmb_core::Extension for SizeSetting {
+    fn actions(&self, _: &kmb_core::Context<'_>) -> Vec<kmb_core::Action> {
+        Vec::new()
+    }
+
+    fn run(
+        &self,
+        _: &str,
+        _: &kmb_core::Context<'_>,
+    ) -> Option<Result<kmb_core::Outcome, kmb_core::Problem>> {
+        None
+    }
+
+    fn settings(&self) -> Vec<kmb_core::Settings> {
+        let v = *self.0.lock().unwrap();
+        vec![kmb_core::Settings {
+            id: "test.size".into(),
+            label: "大きさ".into(),
+            group: "design".into(),
+            notes: Vec::new(),
+            fields: Vec::new(),
+            value: serde_json::json!(v),
+            default: serde_json::json!(5.0),
+            role: None,
+        }]
+    }
+
+    fn set_settings(&self, id: &str, value: &serde_json::Value) -> Option<Result<(), String>> {
+        (id == "test.size").then(|| {
+            let v = value.as_f64().ok_or("数ではありません")?;
+            *self.0.lock().unwrap() = v;
+            Ok(())
+        })
+    }
+}
+
+/// 確かめること: 設定のファイルの中でモジュールが断った値(型の違いなど)は、次に設定を書いても
+/// 既定の値で上書きせず、元の値のまま残る。読んだ後にその設定を変えたら、変えた値を書く。
+#[test]
+fn a_refused_setting_is_kept_until_it_is_changed() {
+    let d = temp("refused-setting");
+    let ext = kmb_core::Extensions(vec![std::sync::Arc::new(SizeSetting(
+        std::sync::Mutex::new(5.0),
+    ))]);
+    std::fs::write(d.join(SETTINGS_FILE), r#"{"test.size": "大きい"}"#).unwrap();
+    let read = |d: &std::path::Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(d.join(SETTINGS_FILE)).unwrap()).unwrap()
+    };
+    let (problems, mut kept) = load_settings(&ext, &d);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("test.size"), "{problems:?}");
+    // ほかの設定を書いても、断った値は既定の 5 で上書きしない
+    save_settings(&ext, &d, &mut kept).unwrap();
+    assert_eq!(read(&d)["test.size"], "大きい");
+    save_settings(&ext, &d, &mut kept).unwrap();
+    assert_eq!(read(&d)["test.size"], "大きい", "2 回目も残る");
+    // 読んだ後に変えたら、変えた値を書き、控えから外す
+    ext.set_settings("test.size", &serde_json::json!(7.0))
+        .unwrap();
+    save_settings(&ext, &d, &mut kept).unwrap();
+    assert_eq!(read(&d)["test.size"], 7.0);
+    assert_eq!(kept.ids().count(), 0);
+    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
@@ -478,7 +591,7 @@ fn a_broken_settings_file_is_kept_aside_before_it_is_replaced() {
     let ext = kmb_core::Extensions::default();
     let broken = r#"{"cam.machine": {"id": "carvera-air", "#;
     std::fs::write(d.join(SETTINGS_FILE), broken).unwrap();
-    save_settings(&ext, &d).unwrap();
+    save_settings(&ext, &d, &mut Default::default()).unwrap();
     let kept: Vec<_> = std::fs::read_dir(&d)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -495,7 +608,7 @@ fn a_broken_settings_file_is_kept_aside_before_it_is_replaced() {
     serde_json::from_str::<serde_json::Value>(&text).unwrap();
     // 読める設定を書き直す時は、直前の中身を .bak に残す
     std::fs::write(d.join(SETTINGS_FILE), r#"{"other.module": {"a": 1}}"#).unwrap();
-    save_settings(&ext, &d).unwrap();
+    save_settings(&ext, &d, &mut Default::default()).unwrap();
     let bak = std::fs::read_to_string(backup_path(&d.join(SETTINGS_FILE))).unwrap();
     assert_eq!(bak, r#"{"other.module": {"a": 1}}"#);
     std::fs::remove_dir_all(&d).ok();
@@ -595,6 +708,231 @@ fn the_data_folder_of_the_old_name_is_carried_over_once_and_kept() {
     assert!(!carry_over(&d.join("none"), &fresh).unwrap());
     assert!(!fresh.exists());
     std::fs::remove_dir_all(d).ok();
+}
+
+fn semantic_guard_refuses_before_save(expr: &str, suffix: &str) {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    let before = h.doc().to_json();
+    let result = h.set_param("w", expr);
+    if result.is_ok() {
+        let dir = temp(&format!("semantic-guard-{suffix}"));
+        let path = dir.join("shape.json");
+        save(&path, h.doc()).unwrap();
+        let saved = load(&path).unwrap();
+        assert_eq!(
+            saved.data().param_by_name("w").unwrap().expr,
+            expr,
+            "誤った式の保存まで通る"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(result.is_err(), "誤った式を保存前に断る: {expr}");
+    assert_eq!(h.doc().to_json(), before, "誤りなら文書を変えない");
+}
+
+#[test]
+fn semantic_guard_refuses_unknown_names_before_saving() {
+    semantic_guard_refuses_before_save("missing_name + 1 mm", "unknown");
+}
+
+#[test]
+fn semantic_guard_refuses_incompatible_units_before_saving() {
+    semantic_guard_refuses_before_save("1 mm + 1 deg", "units");
+}
+
+#[test]
+fn semantic_guard_refuses_a_self_reference_before_saving() {
+    semantic_guard_refuses_before_save("w + 1 mm", "cycle");
+}
+
+#[test]
+fn semantic_guard_refuses_an_invalid_configuration_cell_before_saving() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    h.run(
+        "cad.config.add_column",
+        None,
+        None,
+        &serde_json::json!({"param":"w"}),
+    )
+    .unwrap();
+    h.run(
+        "cad.config.add_row",
+        None,
+        None,
+        &serde_json::json!({"name":"row"}),
+    )
+    .unwrap();
+    let before = h.doc().to_json();
+    let result = h.run(
+        "cad.config.set",
+        None,
+        None,
+        &serde_json::json!({"row":"row","column":1,"value":"missing_name + 1 mm"}),
+    );
+    let problem = result.unwrap_err();
+    assert_eq!(problem.kind, kmb_core::ProblemKind::Input);
+    assert_eq!(h.doc().to_json(), before);
+}
+
+#[test]
+fn semantic_guard_rejects_a_new_parameter_without_consuming_an_id() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    let before = h.doc().to_json();
+    let mark = h.mark();
+    let why = h.add_param("new_value", "missing_name + 1 mm").unwrap_err();
+    assert!(why.contains("missing_name"), "{why}");
+    assert_eq!(h.doc().to_json(), before);
+    assert_eq!(h.mark(), mark);
+    h.add_param("new_value", "w * 2").unwrap();
+    let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+    assert_eq!(
+        h.param_id("new_value").unwrap().0,
+        before["next_id"].as_u64().unwrap()
+    );
+}
+
+struct GuardDimensions(serde_json::Value);
+impl kmb_core::Feature for GuardDimensions {
+    fn inputs(&self) -> Result<Vec<kmb_core::InputRef>, kmb_core::EvalError> {
+        Ok(vec![])
+    }
+    fn evaluate(
+        &self,
+        _: &mut kmb_core::EvalCtx<'_>,
+    ) -> Result<kmb_core::Outputs, kmb_core::EvalError> {
+        for key in ["size", "extra"] {
+            let q = kmb_core::eval_str(self.0[key].as_str().unwrap(), &|_| None)?;
+            kmb_core::ParamUnit::Length
+                .check(q.dim)
+                .map_err(kmb_core::EvalError::InvalidData)?;
+        }
+        Ok(Default::default())
+    }
+    fn model_params(&self) -> Vec<kmb_core::ModelParam> {
+        vec![kmb_core::ModelParam {
+            key: "size".into(),
+            name: "size_dim".into(),
+            expr: self.0["size"].as_str().unwrap().into(),
+            label: "寸法".into(),
+        }]
+    }
+    fn set_model_param(&self, name: &str, expr: &str) -> Option<serde_json::Value> {
+        if name != "size_dim" {
+            return None;
+        }
+        let mut data = self.0.clone();
+        data["size"] = expr.into();
+        Some(data)
+    }
+}
+
+fn guard_modules() -> kmb_core::Modules {
+    let module = kmb_core::Module::new("test", |r| {
+        r.register_described(
+            kmb_core::Descriptor::new("test.sized@1", kmb_core::category::SOLID, "寸法の見本")
+                .field(kmb_core::Field::expr("extra", "追加の長さ").length()),
+            |data| Ok(Box::new(GuardDimensions(data.clone()))),
+        );
+    });
+    kmb_core::Modules::assemble(vec![module], std::sync::Arc::new(kmb_core::NullKernel))
+}
+
+fn guard_dimensions() -> (Headless, kmb_core::FeatureId) {
+    let mut h = Headless::new(guard_modules());
+    let id = h
+        .add_feature(
+            "test.sized@1",
+            Some("寸法の見本"),
+            serde_json::json!({"size":"2 mm","extra":"3 mm"}),
+        )
+        .unwrap();
+    (h, id)
+}
+
+#[test]
+fn semantic_guard_refuses_bad_model_dimension_expressions() {
+    let (mut h, _) = guard_dimensions();
+    let before = h.doc().to_json();
+    for expr in ["30 deg", "missing_name", "size_dim + 1 mm"] {
+        assert!(h.set_model_param("size_dim", expr).is_err(), "{expr}");
+        assert_eq!(h.doc().to_json(), before);
+    }
+}
+
+#[test]
+fn semantic_guard_refuses_bad_feature_value_expressions() {
+    let (mut h, id) = guard_dimensions();
+    let before = h.doc().to_json();
+    for expr in ["30 deg", "1 mm + 1 deg"] {
+        assert!(h.set_value(id, "extra", expr).is_err(), "{expr}");
+        assert_eq!(h.doc().to_json(), before);
+    }
+}
+
+#[test]
+fn semantic_guard_keeps_legacy_errors_readable_and_allows_repair() {
+    let (h, id) = guard_dimensions();
+    let mut data = h.doc().data().clone();
+    data.features[0].data["size"] = "30 deg".into();
+    data.features[0].data["extra"] = "30 deg".into();
+    let json = serde_json::to_string(&data).unwrap();
+    let doc = Document::from_json(&json).unwrap();
+    let saved = doc.to_json();
+    let mut h = Headless::with_document(guard_modules(), doc, None);
+    assert_eq!(h.doc().to_json(), saved);
+    assert!(h.report().error_count() > 0);
+    let rows = crate::params::feature_values(h.doc().data(), &h.modules().registry, h.report());
+    assert!(matches!(
+        rows[0].status,
+        kmb_core::ParamStatus::Error { .. }
+    ));
+    h.set_value(id, "extra", "4 mm").unwrap();
+    h.set_model_param("size_dim", "5 mm").unwrap();
+    assert_eq!(h.report().error_count(), 0);
+}
+
+#[test]
+fn semantic_guard_legacy_parameter_errors_do_not_block_comments_or_other_rows() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("missing_name"), None);
+    h.set_param_info(
+        "w",
+        None,
+        &crate::edit::ParamInfo {
+            comment: Some("直す必要のある式".into()),
+            unit: None,
+        },
+    )
+    .unwrap();
+    h.add_param("other", "2 mm").unwrap();
+    assert_eq!(h.doc().data().params[0].expr, "missing_name");
+    assert!(matches!(
+        h.report().params[0].status,
+        kmb_core::ParamStatus::Error { .. }
+    ));
+    h.set_param("w", "3 mm").unwrap();
+    assert_eq!(h.report().error_count(), 0);
+}
+
+#[test]
+fn semantic_guard_importing_bad_new_rows_keeps_the_document_and_id_counter() {
+    let mut h = Headless::with_document(kmb_bundle::modules(), doc_with("10 mm"), None);
+    let before = h.doc().to_json();
+    let mark = h.mark();
+    let bad = "row,expr\nw,20 mm\nfresh,missing_name + 1 mm\n";
+    assert!(h.import_params(bad, crate::param_io::Format::Csv).is_err());
+    assert_eq!(h.doc().to_json(), before);
+    assert_eq!(h.mark(), mark);
+    let done = h
+        .import_params(
+            "row,expr\nw,20 mm\nfresh,w * 2\n",
+            crate::param_io::Format::Csv,
+        )
+        .unwrap();
+    assert_eq!((done.added, done.changed), (1, 1));
+    assert_eq!(h.mark(), mark + 1);
+    assert!(
+        matches!(h.report().params.iter().find(|p| p.name=="fresh").unwrap().status,kmb_core::ParamStatus::Ok { value } if value.value==40.0)
+    );
 }
 
 #[test]
@@ -842,4 +1180,159 @@ fn preparing_a_native_document_keeps_its_path_and_unknown_sections() {
     assert_eq!(opened.report().error_count(), 0);
     assert_eq!(opened.recomputes(), 1);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// ほかのソフトに掴まれた時を作る偽の動き。`held` 回だけ `fail` の誤りで失敗し、その後は本物の動き。
+struct Held {
+    step: &'static str,
+    held: usize,
+    fail: fn() -> std::io::Error,
+    windows: bool,
+    waits: Vec<Duration>,
+}
+
+impl Held {
+    fn new(step: &'static str, held: usize, fail: fn() -> std::io::Error) -> Held {
+        Held {
+            step,
+            held,
+            fail,
+            windows: true,
+            waits: Vec::new(),
+        }
+    }
+    fn hit(&mut self, step: &str) -> std::io::Result<()> {
+        if step == self.step && self.held > 0 {
+            self.held -= 1;
+            return Err((self.fail)());
+        }
+        Ok(())
+    }
+}
+
+impl retry::Steps for Held {
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.hit("write")?;
+        std::fs::write(path, bytes)
+    }
+    fn copy(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.hit("copy")?;
+        std::fs::copy(from, to).map(|_| ())
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.hit("rename")?;
+        std::fs::rename(from, to)
+    }
+    fn sleep(&mut self, d: Duration) {
+        self.waits.push(d);
+    }
+    fn windows(&self) -> bool {
+        self.windows
+    }
+}
+
+fn sharing_violation() -> std::io::Error {
+    std::io::Error::from_raw_os_error(32)
+}
+
+fn temp_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect()
+}
+
+#[test]
+fn a_file_held_for_a_moment_is_still_saved() {
+    // 確かめること: 書く・`.bak` へ写す・置き換えるのどれかで、ほかのソフトが一瞬ファイルを掴んで
+    // いても、少し待って試し直し、保存が通る(元は `.bak` に残る)。
+    for step in ["write", "copy", "rename"] {
+        let d = temp(&format!("held-{step}"));
+        let f = d.join("部品.kmb");
+        std::fs::write(&f, "元").unwrap();
+        let mut held = Held::new(step, 2, sharing_violation);
+        write_atomic_with(&f, "新".as_bytes(), true, &mut held).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "新", "{step}");
+        assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), "元");
+        assert_eq!(held.waits.len(), 2, "{step}: 2 回待って 3 回目で通る");
+        assert!(temp_files(&d).is_empty(), "{step}");
+    }
+}
+
+#[test]
+fn a_file_held_too_long_stops_with_the_reason_and_keeps_what_was_written() {
+    // 確かめること: 置き換えが掴まれたままなら、2 秒を超えない間だけ試してから理由を出して止まる。
+    // 元のファイルはそのままで、書いた中身は一時ファイルに残る(作業を失わない)。
+    let d = temp("held-long");
+    let f = d.join("部品.kmb");
+    std::fs::write(&f, "元").unwrap();
+    let mut held = Held::new("rename", usize::MAX, sharing_violation);
+    let e = write_atomic_with(&f, "新".as_bytes(), true, &mut held).unwrap_err();
+    assert!(e.contains("ほかのソフト"), "{e}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "元");
+    let tmp = temp_files(&d);
+    assert_eq!(tmp.len(), 1, "{tmp:?}");
+    assert!(e.contains(&tmp[0]), "一時ファイルの場所を言う: {e}");
+    assert_eq!(std::fs::read_to_string(d.join(&tmp[0])).unwrap(), "新");
+    let total: Duration = held.waits.iter().sum();
+    assert!(held.waits.len() >= 3, "{:?}", held.waits);
+    assert!(total <= Duration::from_secs(2), "{total:?}");
+}
+
+#[test]
+fn other_errors_stop_at_once() {
+    // 確かめること: 場所が無い誤りと、Windows 以外の拒否は待たずにすぐ止め、一時ファイルを残さない。
+    let d = temp("held-other");
+    let f = d.join("部品.kmb");
+    let mut gone = Held::new("rename", 1, || std::io::ErrorKind::NotFound.into());
+    assert!(write_atomic_with(&f, b"x", false, &mut gone).is_err());
+    assert!(gone.waits.is_empty());
+    let mut denied = Held::new("rename", 1, || std::io::ErrorKind::PermissionDenied.into());
+    denied.windows = false;
+    assert!(write_atomic_with(&f, b"x", false, &mut denied).is_err());
+    assert!(denied.waits.is_empty());
+    assert!(temp_files(&d).is_empty());
+}
+
+#[test]
+fn only_errors_of_a_held_file_are_tried_again() {
+    // 確かめること: 試し直すのは Windows の共有違反・ロック違反・拒否だけ。
+    use std::io::{Error, ErrorKind};
+    assert!(retry::is_held(&Error::from_raw_os_error(32), true));
+    assert!(retry::is_held(&Error::from_raw_os_error(33), true));
+    assert!(retry::is_held(&ErrorKind::PermissionDenied.into(), true));
+    assert!(!retry::is_held(&ErrorKind::PermissionDenied.into(), false));
+    assert!(!retry::is_held(&Error::from_raw_os_error(32), false));
+    assert!(!retry::is_held(&ErrorKind::NotFound.into(), true));
+    assert!(!retry::is_held(&ErrorKind::StorageFull.into(), true));
+    let total: u64 = retry::WAITS_MS.iter().sum();
+    assert!(total <= 2000, "{total}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_holds_on_windows_is_saved_once_it_lets_go() {
+    // 確かめること: 本物の Windows で、ほかのプログラムが共有を許さずに開いているファイルへ保存すると、
+    // 待つ間に手放されれば保存が通る。手放すのは最初の待ちの中で行う(時間に頼らない)。
+    use std::os::windows::fs::OpenOptionsExt;
+    struct LetGo(Option<std::fs::File>);
+    impl retry::Steps for LetGo {
+        fn sleep(&mut self, _: Duration) {
+            self.0 = None;
+        }
+    }
+    let d = temp("held-windows");
+    let f = d.join("部品.kmb");
+    std::fs::write(&f, "元").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&f)
+        .unwrap();
+    let mut steps = LetGo(Some(held));
+    write_atomic_with(&f, "新".as_bytes(), true, &mut steps).unwrap();
+    assert!(steps.0.is_none(), "掴まれている間は失敗して待った");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "新");
+    assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), "元");
 }

@@ -217,14 +217,14 @@ pub fn profile_of(sketch: &Sketch, sol: &Solution, plane: Plane) -> (Profile, Ve
     )
 }
 
-/// 線で囲まれた一番小さな領域の全部(押し出しで 1 つずつ選べる)。
+/// 線で囲まれた一番小さな領域の全部(押し出しで 1 つずつ選べる)。写した線(面の縁など)は、描いた線に
+/// 触れる物では描いた線の囲む領域を割らない([`keep_drawn_whole`])。
 pub fn faces_of(sketch: &Sketch, sol: &Solution, plane: Plane) -> ProfileFaces {
     let (segs, spans) = drawn_spans(sketch, sol);
     let a = Arrangement::with_curves(&segs, &spans);
     ProfileFaces {
         plane,
-        faces: a
-            .faces
+        faces: keep_drawn_whole(sketch, &segs, &spans, a.faces)
             .into_iter()
             .map(|f| ProfileFace {
                 key: f.key,
@@ -232,6 +232,129 @@ pub fn faces_of(sketch: &Sketch, sol: &Solution, plane: Plane) -> ProfileFaces {
             })
             .collect(),
     }
+}
+
+/// 写した線(投影)のうち、描いた線に触れる物(つながった写した線のまとまりごとに見る)は、描いた線が
+/// 囲む領域を割らない。面に置いたスケッチは面の縁を押し出せる輪郭として写すので、縁をまたいで描いた形が
+/// 縁で分かれ、描いた形の一部しか選べなくなるのを防ぐ。描いた線の囲みの外では写した線も領域を作る
+/// (面の残りや、縁から縁へ引いた線で分けた面を選べる)。描いた線に触れない写した線(描いた四角の中の
+/// 穴の縁など)は、描いた線と同じに領域を割る。
+fn keep_drawn_whole(
+    sketch: &Sketch,
+    segs: &[(EntityId, Segment)],
+    spans: &[Option<Span>],
+    all: Vec<Face>,
+) -> Vec<Face> {
+    let projected: std::collections::BTreeSet<EntityId> =
+        sketch.projections.iter().map(|p| p.entity).collect();
+    let is_projected = |i: usize| projected.contains(&segs[i].0);
+    let touch = |i: usize, j: usize| {
+        let (s, t) = (&segs[i].1, &segs[j].1);
+        crossings(s, t)
+            .into_iter()
+            .any(|p| param_on(s, p).is_some() && param_on(t, p).is_some())
+    };
+    let n = segs.len();
+    let (mine, drawn): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| is_projected(i));
+    if mine.is_empty() || drawn.is_empty() {
+        return all;
+    }
+    // 写した線を、触れ合う物どうしのまとまりにする
+    let mut group: Vec<usize> = (0..n).collect();
+    fn root(g: &mut [usize], i: usize) -> usize {
+        let mut r = i;
+        while g[r] != r {
+            r = g[r];
+        }
+        g[i] = r;
+        r
+    }
+    for (k, &i) in mine.iter().enumerate() {
+        for &j in &mine[k + 1..] {
+            if touch(i, j) {
+                let (a, b) = (root(&mut group, i), root(&mut group, j));
+                group[a] = b;
+            }
+        }
+    }
+    let roots: Vec<usize> = (0..n).map(|i| root(&mut group, i)).collect();
+    let attached: std::collections::BTreeSet<usize> = mine
+        .iter()
+        .filter(|&&i| drawn.iter().any(|&j| touch(i, j)))
+        .map(|&i| roots[i])
+        .collect();
+    if attached.is_empty() {
+        return all;
+    }
+    let keep: Vec<usize> = (0..n)
+        .filter(|&i| !is_projected(i) || !attached.contains(&roots[i]))
+        .collect();
+    let ks: Vec<(EntityId, Segment)> = keep.iter().map(|&i| segs[i].clone()).collect();
+    let kp: Vec<Option<Span>> = keep.iter().map(|&i| spans[i].clone()).collect();
+    let mut out = Arrangement::with_curves(&ks, &kp).faces;
+    let whole = out.len();
+    // 描いた線(と触れない写した線)の囲みの外の領域は、写した線を含めて分けた物を使う
+    for f in all {
+        let inside = interior_point(&f.region)
+            .is_some_and(|p| out[..whole].iter().any(|g| region_contains(&g.region, p)));
+        if !inside {
+            out.push(f);
+        }
+    }
+    out.sort_by_key(|f| {
+        f.region
+            .outer
+            .edges
+            .iter()
+            .map(|e| natural_key(&e.name))
+            .min()
+    });
+    out
+}
+
+/// 領域の内側の点。高さを変えた横の線で領域を切り、いちばん長く中を通る区間の真ん中を使う(縁から
+/// 離れた点なので、折れ線の粗さで内外を取り違えない)。
+fn interior_point(r: &Region) -> Option<P2> {
+    let loops: Vec<Vec<P2>> = std::iter::once(&r.outer)
+        .chain(&r.holes)
+        .map(|l| l.polyline())
+        .collect();
+    let ys = loops[0].iter().map(|p| p[1]);
+    let lo = ys.clone().fold(f64::MAX, f64::min);
+    let hi = ys.fold(f64::MIN, f64::max);
+    if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    for frac in [0.5137, 0.3119, 0.7243, 0.1733, 0.8597] {
+        let y = lo + (hi - lo) * frac;
+        let mut xs: Vec<f64> = Vec::new();
+        for l in &loops {
+            for k in 0..l.len() {
+                let (p, q) = (l[k], l[(k + 1) % l.len()]);
+                if (p[1] <= y) != (q[1] <= y) {
+                    xs.push(p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]));
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        let best = xs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+        if let Some(w) = best
+            && w[1] - w[0] > 1e-9
+        {
+            return Some([(w[0] + w[1]) / 2.0, y]);
+        }
+    }
+    None
+}
+
+/// 点 `p` が領域の中(外周の中で、穴の外)か。
+fn region_contains(r: &Region, p: P2) -> bool {
+    point_in_polygon(p, &r.outer.polyline())
+        && !r.holes.iter().any(|h| point_in_polygon(p, &h.polyline()))
 }
 
 /// 閉じていない輪郭の端(どの線ともつながらない線の端)の位置。補助線は数えない。押し出せない理由を図の上の印で見せるのに使う。

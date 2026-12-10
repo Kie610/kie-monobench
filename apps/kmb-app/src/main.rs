@@ -17,6 +17,7 @@
 //! 窓が開く前に止まる誤りは、ログに加えて OS の窓で知らせる。デバッグ版は端末に出す。
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ime;
 mod surface;
 #[cfg(windows)]
 mod win_start;
@@ -163,6 +164,13 @@ struct App {
     minimized: bool,
     /// 最小化する前の窓の位置と大きさ(最小化を解除すると戻る状態)
     placement: Option<Placement>,
+    /// 描画の装置を失った印(surface)
+    loss: surface::DeviceLoss,
+    /// ソフトウェア描画で動いているか・安全モードか(装置を失った後の開き直し方を決める)
+    cpu: bool,
+    safe_mode: bool,
+    /// 描かない段でも入力方式(変換中の語)を切らないよう、描いた段の値を覚える
+    ime: ime::ImeHold,
 }
 
 /// eframe が窓の位置と大きさを保存する鍵
@@ -304,6 +312,15 @@ impl Bench {
 impl eframe::App for App {
     // 最小化中の eframe は ui を呼ばず logic だけを呼ぶので、最小化はここで見る
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ime.logic(ctx);
+        // 描画の装置を失った: 同じ装置では描けないので、変更を写しに残して開き直す
+        if self.loss.take() {
+            let shared = self.workspace.clone();
+            let mut workspace = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            restart_after_device_loss(&mut workspace, self.cpu, self.safe_mode);
+        }
         self.minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         if !self.minimized {
             self.placement = Placement::of(ctx).or(self.placement);
@@ -354,7 +371,9 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let started = std::time::Instant::now();
+        self.ime.ui_start(ui.ctx());
         workspace.ui(ui);
+        self.ime.ui_end(ui.ctx());
         log::trace!(
             "1 フレームの画面作り: {:.2} ms",
             started.elapsed().as_secs_f64() * 1000.0
@@ -394,6 +413,25 @@ fn main() -> Result<(), String> {
     if let Some(i) = args.iter().position(|a| a == "--safe-mode") {
         args.remove(i);
         safe_mode = true;
+    }
+    // JC を開いている時に文書を開いた(エクスプローラーなど): 動いている画面へ開く頼みを渡して終える。
+    // 窓が開く前に止まった起動に数えないよう、起動の記録より前で渡す
+    if let Some(i) = args.iter().position(|a| a == startup::NEW_WINDOW_ARG) {
+        args.remove(i);
+    } else if !safe_mode
+        && let Some(dir) = kmb_session::default_data_dir()
+        && let Some(file) = startup::file_to_pass(&args)
+    {
+        // 渡した先の画面が窓を前に出せるよう許す(Windows は前にいる起動だけが許せる)
+        #[cfg(windows)]
+        win_start::allow_other_to_come_forward();
+        match kmb_session::live::pass_open(&dir, &file) {
+            Ok(_) => {
+                log::info!("動いている画面へ開く頼みを渡した: {}", file.display());
+                return Ok(());
+            }
+            Err(e) => log::info!("動いている画面へ渡さず自分で開く: {e}"),
+        }
     }
     // 読めない設定は退け、窓が開く前に止まった起動を数える
     let data_dir = kmb_session::default_data_dir();
@@ -441,6 +479,18 @@ fn main() -> Result<(), String> {
                  (設定の「描画」で替えられます): {e}"
             )
         });
+    }
+    // 描画の装置を失って開き直した時は、そのことと変更の戻し方を知らせる
+    if surface::lost_before(std::env::var(surface::LOST_ENV).ok().as_deref()) > 0 {
+        notes.push(format!(
+            "描画の装置を失ったので、開き直しました。変更のあった文書は開始画面の自動保存の写しから、\
+             ほかの文書は最近使ったファイルから開けます{}",
+            if cpu {
+                "(ソフトウェア描画で動いています。次に普通に起動すると GPU に戻ります)"
+            } else {
+                ""
+            }
+        ));
     }
     if safe_mode {
         notes.push(
@@ -555,6 +605,7 @@ fn main() -> Result<(), String> {
     win_start::before_window();
     let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let created_in_app = created.clone();
+    let loss = surface::DeviceLoss::default();
     let result = eframe::run_native(
         "kie-monobench",
         options,
@@ -570,7 +621,7 @@ fn main() -> Result<(), String> {
             let choice = std::env::var("JC_VIEW3D").unwrap_or_default();
             if let Some(rs) = &cc.wgpu_render_state {
                 // 描画の誤りで落ちず、次の回に描き直す
-                surface::install_device_handlers(&cc.egui_ctx, &rs.device);
+                surface::install_device_handlers(&cc.egui_ctx, &rs.device, &loss);
                 if safe_mode || choice == "cpu" {
                     log::info!("3D のビューは CPU で描く");
                 } else {
@@ -611,6 +662,10 @@ fn main() -> Result<(), String> {
                 frames: 0,
                 minimized: false,
                 placement: None,
+                loss,
+                cpu,
+                safe_mode,
+                ime: ime::ImeHold::default(),
             }))
         }),
     );
@@ -621,6 +676,57 @@ fn main() -> Result<(), String> {
         Err(e) => fail("kieMonoBench が止まりました", &e.to_string()),
         Ok(()) => Ok(()),
     }
+}
+
+/// 描画の装置を失った(surface)。同じ装置では二度と描けず、窓の描き手は装置を作り直せないので、
+/// 変更のある文書を自動保存の写しに残してから、作り直した装置で開き直す(開始画面から写しを戻せる)。
+/// 開き直しても失えばソフトウェア描画で開き直し、それでも失えば写しを残したことを窓で知らせて終える。
+/// 描けない窓で未保存の確かめを出しても答えられないので、窓を閉じる手順は通らずにこの起動を終える。
+fn restart_after_device_loss(workspace: &mut Workspace, cpu: bool, safe_mode: bool) -> ! {
+    let saved = workspace.write_recovery_now();
+    match &saved {
+        Ok(n) => log::info!("描画装置を失ったので、変更のある文書 {n} 件を写しに残した"),
+        Err(e) => log::error!("描画装置を失った後、変更を写しに残せない: {e}"),
+    }
+    let before = surface::lost_before(std::env::var(surface::LOST_ENV).ok().as_deref());
+    let plan = surface::restart_plan(cpu, before);
+    log::warn!("描画装置を失ったので開き直す: {plan:?}(これまでに {before} 回)");
+    if plan != surface::Restart::Stop
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let mut child = std::process::Command::new(exe);
+        child
+            .arg(startup::NEW_WINDOW_ARG)
+            .env(surface::LOST_ENV, (before + 1).to_string());
+        if safe_mode {
+            child.arg("--safe-mode");
+        }
+        if plan == surface::Restart::Software {
+            child.env(startup::RENDERER_ENV, "cpu");
+        }
+        match child.spawn() {
+            Ok(_) => {
+                log::logger().flush();
+                std::process::exit(0);
+            }
+            Err(e) => log::error!("開き直せません: {e}"),
+        }
+    }
+    let detail = match saved {
+        Ok(n) => format!(
+            "変更のあった文書 {n} 件は自動保存の写しに残しました。起動し直すと開始画面から戻せます。"
+        ),
+        Err(e) => format!("変更を写しに残せませんでした: {e}"),
+    };
+    let _ = fail(
+        "描画の装置を失いました",
+        &format!(
+            "画面を描けなくなり、描き直せませんでした。{detail}\n\n\
+             グラフィックのドライバを確かめてから起動し直してください。"
+        ),
+    );
+    log::logger().flush();
+    std::process::exit(1)
 }
 
 /// 窓のアイコン。読めなければ付けない(OS の既定の絵になる)。
@@ -689,6 +795,7 @@ fn wgpu_options(
             // 自動は描画の部品の既定(環境変数 WGPU_POWER_PREF も効く)。ソフトウェアは下で選ぶ
             Device::Auto | Device::Software => {}
         }
+        setup.device_descriptor = std::sync::Arc::new(device_descriptor);
         if cpu {
             // 環境変数で描画の方式を絞っていても、ソフトウェアの装置がある方式を全部見る
             setup.instance_descriptor.backends = eframe::wgpu::Backends::all();
@@ -698,6 +805,51 @@ fn wgpu_options(
         }
     }
     (options, compiler)
+}
+
+/// 窓の描画装置に求める値。描画の部品の既定の値を、装置が出せる上限に収める(古い GPU・ドライバは
+/// 既定に届かず、装置を作れずに窓が開かなかった。ソフトウェアの装置でも同じ値を求めて失敗していた)。
+fn device_descriptor(adapter: &eframe::wgpu::Adapter) -> eframe::wgpu::DeviceDescriptor<'static> {
+    let info = adapter.get_info();
+    let (required_limits, lowered) = required_limits(&adapter.limits(), info.backend);
+    if lowered.is_empty() {
+        log::info!("描画装置 {} に求める値は既定のまま", info.name);
+    } else {
+        log::warn!(
+            "描画装置 {} の上限に合わせて、求める値を下げた: {}",
+            info.name,
+            lowered.join("、")
+        );
+    }
+    eframe::wgpu::DeviceDescriptor {
+        label: Some("egui wgpu device"),
+        required_limits,
+        ..Default::default()
+    }
+}
+
+/// 装置に求める上限の値と、装置の上限 `allowed` に合わせて下げた物(名前 求めた値→装置の値)。
+/// 求める値は描画の部品の既定と同じ(OpenGL は WebGL2 の段、ほかは既定。2D の絵の大きさは 4K の
+/// 画面のため 8192)で、装置が出せなければ出せる値まで下げる(揃えの値は上げる)。
+fn required_limits(
+    allowed: &eframe::wgpu::Limits,
+    backend: eframe::wgpu::Backend,
+) -> (eframe::wgpu::Limits, Vec<String>) {
+    use eframe::wgpu::{Backend, Limits};
+    let base = if backend == Backend::Gl {
+        Limits::downlevel_webgl2_defaults()
+    } else {
+        Limits::default()
+    };
+    let want = Limits {
+        max_texture_dimension_2d: 8192,
+        ..base
+    };
+    let mut lowered = Vec::new();
+    want.check_limits_with_fail_fn(allowed, false, |name, w, a| {
+        lowered.push(format!("{name} {w}→{a}"));
+    });
+    (want.or_worse_values_from(allowed), lowered)
 }
 
 /// 描画の API `a` だけを探すようにし、DirectX 12 ならシェーダーの作り方を決める。
@@ -884,6 +1036,49 @@ mod tests {
             self.0.remove(key);
         }
         fn flush(&mut self) {}
+    }
+
+    /// 古い GPU・ドライバ(上限が既定に届かない装置)でも、求める値が装置の上限に収まり、装置を作れる。
+    /// 上限の足りる装置には、前と同じ値を求める
+    #[test]
+    fn device_limits_fit_an_old_gpu() {
+        use eframe::wgpu::{Backend, Limits};
+        // 古い装置の例: 2D の絵は 4096 まで、頂点の段でストレージを読めず、束ねる数も少ない
+        let old = Limits {
+            max_texture_dimension_2d: 4096,
+            max_texture_dimension_1d: 4096,
+            max_storage_buffers_per_shader_stage: 4,
+            max_compute_workgroup_storage_size: 16352,
+            min_uniform_buffer_offset_alignment: 512,
+            ..Limits::downlevel_defaults()
+        };
+        for backend in [Backend::Dx12, Backend::Vulkan, Backend::Gl] {
+            let (want, lowered) = required_limits(&old, backend);
+            assert!(
+                want.check_limits(&old),
+                "{backend:?}: 装置の上限を超えて求めた(下げた物: {lowered:?})"
+            );
+        }
+        let (_, lowered) = required_limits(&old, Backend::Dx12);
+        assert!(
+            lowered
+                .iter()
+                .any(|l| l.starts_with("max_texture_dimension_2d 8192→4096"))
+        );
+        // 上限の足りる装置: 前と同じ(2D の絵の大きさ 8192、ほかは既定)で、下げた物は無い
+        let new = Limits {
+            max_texture_dimension_2d: 16384,
+            ..Limits::default()
+        };
+        let (want, lowered) = required_limits(&new, Backend::Dx12);
+        assert!(lowered.is_empty(), "{lowered:?}");
+        assert_eq!(
+            want,
+            Limits {
+                max_texture_dimension_2d: 8192,
+                ..Limits::default()
+            }
+        );
     }
 
     /// 外したモニターの位置やタスクバーの下に残った窓は、作業域の中へ戻す

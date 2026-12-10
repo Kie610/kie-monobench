@@ -609,6 +609,7 @@ impl Workspace {
             .copied()
             .find(|id| !self.is_companion(*id));
         if let Some(id) = last {
+            let camera = self.current_editor_view_camera();
             self.select(id);
             // 足したものは「作っている途中」: 編集パネルで値を直し、OK で決める。
             // キャンセル・Esc なら作る前へ戻す(押しただけで形が決まらないように)
@@ -617,6 +618,7 @@ impl Workspace {
             self.cur.work.begin_creation(id);
             self.cur.focus_new.set(Some(id));
             self.cur.editing = Some(id);
+            self.open_editor_view(id, camera);
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
             if let Some(p) = file {
                 self.report_imported(id, &p);
@@ -673,7 +675,7 @@ impl Workspace {
                 None
             }
             Outcome::Job(job) => {
-                self.start_task(job);
+                self.start_task(job, file);
                 None
             }
         }
@@ -876,7 +878,8 @@ impl Workspace {
             return;
         }
         if let Some(d) = &self.win.data_dir
-            && let Err(e) = kmb_session::save_settings(&self.win.extensions, d)
+            && let Err(e) =
+                kmb_session::save_settings(&self.win.extensions, d, &mut self.win.kept_settings)
         {
             log::warn!("設定を書けない: {e}");
             self.win.fail(e);
@@ -924,7 +927,10 @@ impl Workspace {
             _ if self.win.safe_mode => {
                 Some("安全モードなので、設定は今回だけ使い、ファイルには書きません".into())
             }
-            Some(d) => kmb_session::save_settings(&self.win.extensions, d).err(),
+            Some(d) => {
+                kmb_session::save_settings(&self.win.extensions, d, &mut self.win.kept_settings)
+                    .err()
+            }
             None => None,
         };
         true
@@ -966,11 +972,14 @@ impl Workspace {
     }
 
     /// 時間のかかる仕事を、画面では別のスレッドで行う。終わると結果を知らせに出す。
-    fn start_task(&mut self, job: kmb_core::Job) {
+    /// `file` は操作で選んだファイル(文書を変える仕事の終わりに、読み込んだ物として知らせる)。
+    pub(crate) fn start_task(&mut self, job: kmb_core::Job, file: Option<PathBuf>) {
         if self.cur.task.is_some() {
             self.win.message = Some("前の計算の途中です".into());
             return;
         }
+        self.cur.task_file = file;
+        self.cur.task_outdated = false;
         let ctl = std::sync::Arc::new(kmb_core::JobControl::new());
         self.cur.task_doc = self
             .cur
@@ -979,6 +988,7 @@ impl Workspace {
             .map(std::path::Path::to_path_buf)
             .map(|p| (p, self.is_modified()));
         if !self.win.background {
+            self.cur.task_ctl = Some(ctl.clone());
             self.task_done(job(&ctl));
             return;
         }
@@ -1054,6 +1064,8 @@ impl Workspace {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.win.fail("計算が途中で止まりました");
                 self.cur.task = None;
+                // 仕事が途中で落ちたので、待っていた挿入も行わない
+                self.next_insert(true);
             }
         }
     }
@@ -1068,9 +1080,16 @@ impl Workspace {
         }
     }
 
+    /// 仕事を終えた: 結果を受け取り、待っている挿入があれば次を始める。
+    fn task_done(&mut self, r: kmb_core::JobReport) {
+        let stopped = self.cur.task_ctl.as_ref().is_some_and(|c| c.cancelled());
+        self.take_report(r);
+        self.next_insert(stopped);
+    }
+
     /// 仕事の結果を知らせる。知らせの履歴の「計算中…」は結果に置き換え、
     /// 詳しい結果(`info` の `report` の行)があれば、読むための窓に出す(下の帯の 1 行では切れるので)。
-    fn task_done(&mut self, r: kmb_core::JobReport) {
+    fn take_report(&mut self, r: kmb_core::JobReport) {
         // 「中止しています…」などの途中の知らせも、結果に置き換える
         while self.win.history.last().is_some_and(|m| {
             ["計算中…", "中止しています…", "仕上げています…"].contains(&m.as_str())
@@ -1115,6 +1134,36 @@ impl Workspace {
             }
         }
         self.cur.task_doc = None;
+        // 表を作る仕事(干渉など)は表の窓に出す。調べている間に文書が変わったら、出した表を今の
+        // 文書で作り直す(古い文書で調べた行を、今の形の結果として見せ続けない)
+        if let Some(t) = r.table {
+            let (title, table) = *t;
+            self.open_table(title, table);
+            if std::mem::take(&mut self.cur.task_outdated) {
+                self.table_stale();
+            }
+        }
+        // 文書を変える仕事(部品の挿入など)は、終わった時にその変更を 1 回の取り消し単位で適用する
+        // (中止した仕事は変更を持たないので、文書も取り消しの履歴も変わらない)
+        if let Some(change) = r.change {
+            let before = self.cur.work.doc().undo_labels().len();
+            match change.and_then(|c| self.cur.work.apply_job_change(c)) {
+                Ok(added) => {
+                    self.after_change(Ok(()));
+                    let file = self.cur.task_file.take();
+                    let known = file.is_some();
+                    self.took_change(added, before, file);
+                    // 読み込んだファイルは、外形の大きさつきの知らせを出したので、仕事の文で上書きしない
+                    if known {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    self.win.fail(e.to_string());
+                    return;
+                }
+            }
+        }
         self.win.message = Some(text);
     }
 
@@ -1135,7 +1184,60 @@ impl Workspace {
 
     /// 機能の設定欄に出す要約(加工なら経路の長さと時間)。
     pub fn summary(&self, id: FeatureId) -> Option<String> {
-        self.win.extensions.summary(&self.context(), id)
+        let summary = self.win.extensions.summary(&self.context(), id)?;
+        match self.presentation_from_summary(id, &summary) {
+            None => Some(summary),
+            Some(crate::FeaturePresentationState::Ready(presentation)) => Some(presentation.text),
+            Some(crate::FeaturePresentationState::Unavailable) => None,
+        }
+    }
+
+    /// 要約を持つ機能の、編集器が宣言した行の説明と印。
+    pub(crate) fn feature_presentation(&self, id: FeatureId) -> Option<crate::FeaturePresentation> {
+        let summary = self.win.extensions.summary(&self.context(), id)?;
+        match self.presentation_from_summary(id, &summary)? {
+            crate::FeaturePresentationState::Ready(presentation) => Some(presentation),
+            crate::FeaturePresentationState::Unavailable => None,
+        }
+    }
+
+    /// 開いて直している機能の名前と、編集器が出した今の状態。閉じた選びには出さない。
+    pub(crate) fn editing_presentation(&self) -> Option<(String, Option<crate::FeatureMark>)> {
+        let id = self.cur.editing?;
+        let entry = self.cur.work.doc().data().feature(id)?;
+        Some(match self.feature_presentation(id) {
+            Some(state) => (format!("{} · {}", entry.name, state.text), Some(state.mark)),
+            None => (entry.name.clone(), None),
+        })
+    }
+
+    fn presentation_from_summary(
+        &self,
+        id: FeatureId,
+        summary: &str,
+    ) -> Option<crate::FeaturePresentationState> {
+        let entry = self.cur.work.doc().data().feature(id)?;
+        let unavailable = self.cur.work.is_recomputing()
+            || !matches!(
+                self.cur.work.report().feature(id),
+                Some(kmb_core::FeatureStatus::Ok { .. })
+            );
+        let cx = self.context();
+        let text = |key: &str, dof: usize| self.win.t_with(key, &[("dof", (dof as f64).into())]);
+        self.cur
+            .editors
+            .iter()
+            .filter(|editor| editor.handles(&entry.type_id))
+            .find_map(|editor| {
+                editor.feature_presentation(&cx, entry, self.is_editing(id), summary, &text)
+            })
+            .map(|state| {
+                if unavailable {
+                    crate::FeaturePresentationState::Unavailable
+                } else {
+                    state
+                }
+            })
     }
 
     /// 実行ボタンで解く機能(解析の研究)の様子。

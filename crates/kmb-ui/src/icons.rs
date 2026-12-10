@@ -120,6 +120,11 @@ const PATHS: &[(&str, &str)] = &[
     // 面をオフセット: 曲がった面と、外へ出す矢印と、動かした先の面
     ("offset_face", "M3 20c4-7 14-7 18 0"),
     ("textf", "M3 18l4-12h14l-4 12z"),
+    // 巻き付け(円柱と、面に巻いた字が変わる部分)
+    (
+        "wrapface",
+        "M7 5a5 2 0 1 0 10 0a5 2 0 1 0 -10 0M7 5v14M17 5v14M7 19a5 2 0 0 0 10 0",
+    ),
     (
         "mesh-import",
         "M3 18L7 5l9 2 5 11H3zM7 5l4 13 5-11M12 2v7M9 6l3 3 3-3",
@@ -596,6 +601,7 @@ const ACCENTS: &[(&str, IconRole, &str)] = &[
     ("sketch", IconRole::Make, "M4 20c4-3 8 1 16-3"), // スケッチを作成
     ("sketch3d", IconRole::Make, "M8 15c2-7 6-1 11-9"), // 3D スケッチを追加
     ("textf", IconRole::Make, "M10 9h7M13.5 9v6"),    // 面に文字
+    ("wrapface", IconRole::Make, "M9 10.5q3 1.4 6 0M12 11.2v5.3"), // 巻き付け
     ("extrude", IconRole::Make, "M12 3v9M9 6l3-3 3 3"), // 押し出し
     ("hole", IconRole::Make, "M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"), // 穴
     (

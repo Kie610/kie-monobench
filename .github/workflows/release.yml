@@ -127,7 +127,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/smlib-cache
-          key: smlib-${{ runner.os }}-${{ hashFiles('crates/smlib-sys/build.rs', 'third_party/smlibpy-patches/**', 'third_party/usd-brep/VERSION') }}
+          key: smlib-${{ runner.os }}-${{ hashFiles('crates/smlib-sys/build.rs', 'third_party/smlibpy-patches/**', 'third_party/smlib-patches/**', 'third_party/usd-brep/VERSION') }}
           restore-keys: smlib-${{ runner.os }}-
 
       - name: cargo xtask release

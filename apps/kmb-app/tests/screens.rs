@@ -670,6 +670,42 @@ fn write_lasso_screens() {
     }
 }
 
+/// 確かめること: 開いている文書のファイルがほかで書き換えられた後に保存すると、3D のビューの上に
+/// 知らせの札(読み直す・このまま保存・あとで)が出る。前は札の出ない同じ画面。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT にほかで書き換えられた時の札の前後の写真を書く"]
+fn write_elsewhere_screens() {
+    let Ok(dir) = std::env::var("JC_SCREENS_OUT") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = std::env::temp_dir().join(format!("kmb-elsewhere-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let file = tmp.join(format!("板.{}", kmb_core::DOCUMENT_EXTENSION));
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        kmb_session::save(&file, &kmb_samples::reference_document()).unwrap();
+        let mut ws = Workspace::new(
+            kmb_session::load(&file).unwrap(),
+            Some(file.clone()),
+            kmb_bundle::modules(),
+        );
+        ws.layout_mut().brightness = brightness;
+        let mut screen = Screen::sized(ws, Some([1280.0, 800.0]));
+        screen.write(&dir, &format!("elsewhere-{theme}-before"));
+        // ほか(CLI・AI)が同じファイルを書き換える
+        let mut cli = kmb_session::Headless::open(kmb_bundle::modules(), &file).unwrap();
+        cli.add_param("cli", "3 mm").unwrap();
+        cli.save(None).unwrap();
+        screen.h.state_mut().save();
+        screen.settle();
+        screen.write(&dir, &format!("elsewhere-{theme}-after"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// 確かめること: 設定の部品から入れた操作表示を、暗明とビューの幅・字の倍率で比べる。
 #[test]
 #[ignore = "道具: JC_SCREENS_OUT に操作の表示の前後の写真を書く"]
@@ -2734,5 +2770,325 @@ fn write_pack_menu_screen() {
         if pack {
             screen.write(&dir, &format!("pack-menu-{name}"));
         }
+    }
+}
+
+fn flow_arrow_document(kind: &str) -> (kmb_core::Document, kmb_core::FeatureId) {
+    let mut b = kmb_samples::sample::DocBuilder::new();
+    let mut sketch = kmb_samples::sample::SketchBuilder::xy();
+    let point = sketch.fixed_point(0.0, 0.0);
+    sketch.rectangle(point, "12 mm", "12 mm", [0.0, 0.0, 12.0, 12.0]);
+    let profile = b.sketch("物体の輪郭", sketch);
+    let body = b.feature(
+        "solid.extrude@1",
+        "流れの中の物体",
+        serde_json::json!({"profile":profile,"distance":"12 mm"}),
+    );
+    let study = b.feature(
+        kind,
+        "流れの研究",
+        serde_json::json!({
+            "bodies":[body],"size":"2 mm","speed":"1","end":"0.0004","frames":"2","arrows":"4 mm"
+        }),
+    );
+    (b.finish("流れの矢印"), study)
+}
+
+struct FlowArrowScratch(std::path::PathBuf);
+impl FlowArrowScratch {
+    fn new() -> Self {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self(std::env::temp_dir().join(format!("flow-arrows-{}-{nonce}", std::process::id())))
+    }
+}
+impl Drop for FlowArrowScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// MCPの画面の道具をTCPの待ち受けから流し、描画しながら答えを待つ。
+fn flow_arrow_ui_call(
+    screen: &mut Screen,
+    dir: &std::path::Path,
+    tool: &str,
+    args: serde_json::Value,
+) {
+    let dir = dir.to_owned();
+    let tool = tool.to_owned();
+    let request = std::thread::spawn(move || kmb_session::live::call(&dir, &tool, args));
+    let started = std::time::Instant::now();
+    while !request.is_finished() {
+        screen.h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(started.elapsed().as_secs() < 20, "画面の要求の時間切れ");
+    }
+    let reply = request.join().unwrap().unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    screen.settle();
+}
+
+fn flow_arrow_solved_screen(
+    kind: &str,
+    brightness: kmb_ui::layout::Brightness,
+    dir: &std::path::Path,
+) -> Screen {
+    let (doc, study) = flow_arrow_document(kind);
+    let mut ws = Workspace::new(doc, None, kmb_bundle::modules()).with_data_dir(dir.to_owned());
+    ws.layout_mut().ai_live = true;
+    ws.layout_mut().brightness = brightness;
+    ws.layout_mut().appearance.language = "ja".into();
+    ws.layout_mut().space = Space::Simulation;
+    ws.select(study);
+    let mut screen = Screen::sized(ws, Some([1280.0, 900.0]));
+    assert!(screen.h.state().live_port().is_some());
+    // 選んだ研究を編集パネルで開き、実行のボタンを押す。
+    flow_arrow_ui_call(
+        &mut screen,
+        dir,
+        "ui_key",
+        serde_json::json!({"keys":"Return"}),
+    );
+    flow_arrow_ui_call(
+        &mut screen,
+        dir,
+        "ui_click",
+        serde_json::json!({"target":"▶  実行"}),
+    );
+    let started = std::time::Instant::now();
+    while !screen
+        .h
+        .state()
+        .actions()
+        .iter()
+        .any(|a| a.id == "study.view.arrows")
+    {
+        screen.h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let state = screen.h.state().run_state(study).unwrap();
+        assert_ne!(state.tone, kmb_core::RunTone::Failed, "{}", state.detail);
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "研究の結果が出ません: {}",
+            state.detail
+        );
+    }
+    screen.settle();
+    if screen.h.query_by_label("矢印を出す").is_none() {
+        flow_arrow_ui_call(
+            &mut screen,
+            dir,
+            "ui_key",
+            serde_json::json!({"keys":"Return"}),
+        );
+    }
+    flow_arrow_ui_call(
+        &mut screen,
+        dir,
+        "ui_expect",
+        serde_json::json!({"target":"矢印を出す","state":"exists"}),
+    );
+    // 流体の範囲も見えるよう、結果を含む全体を収める。
+    if screen.h.query_by_label("全体表示").is_some() {
+        flow_arrow_ui_call(
+            &mut screen,
+            dir,
+            "ui_click",
+            serde_json::json!({"target":"全体表示"}),
+        );
+    }
+    screen
+}
+
+#[test]
+fn flow_arrows_toggle_through_mcp_ui_tools_without_changing_the_document() {
+    for kind in ["flow.section@1", "flow.volume@1"] {
+        let scratch = FlowArrowScratch::new();
+        let mut screen =
+            flow_arrow_solved_screen(kind, kmb_ui::layout::Brightness::Dark, &scratch.0);
+        let before = screen.h.state().document().to_json();
+        let count = |s: &Screen| {
+            s.h.state()
+                .overlay()
+                .shape
+                .as_ref()
+                .unwrap()
+                .mesh
+                .triangles
+                .len()
+        };
+        let hidden = count(&screen);
+        flow_arrow_ui_call(
+            &mut screen,
+            &scratch.0,
+            "ui_click",
+            serde_json::json!({"target":"矢印を出す"}),
+        );
+        assert!(count(&screen) > hidden, "矢印の網が増える");
+        if screen.h.query_by_label("矢印を隠す").is_none() {
+            flow_arrow_ui_call(
+                &mut screen,
+                &scratch.0,
+                "ui_key",
+                serde_json::json!({"keys":"Return"}),
+            );
+        }
+        flow_arrow_ui_call(
+            &mut screen,
+            &scratch.0,
+            "ui_click",
+            serde_json::json!({"target":"矢印を隠す"}),
+        );
+        assert_eq!(count(&screen), hidden);
+        assert_eq!(screen.h.state().document().to_json(), before);
+        screen.h.state_mut().live_disconnect();
+    }
+}
+
+/// 再計算を止める写真の長い機能: [`STOP_ARMED`] の間は、止める印を見るまで計算を続ける。
+struct LongForShot;
+static STOP_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+impl kmb_core::Feature for LongForShot {
+    fn inputs(&self) -> Result<Vec<kmb_core::InputRef>, kmb_core::EvalError> {
+        Ok(vec![])
+    }
+    fn evaluate(
+        &self,
+        ctx: &mut kmb_core::EvalCtx<'_>,
+    ) -> Result<kmb_core::Outputs, kmb_core::EvalError> {
+        let began = std::time::Instant::now();
+        while STOP_ARMED.load(std::sync::atomic::Ordering::SeqCst) && !ctx.stopping() {
+            assert!(began.elapsed().as_secs() < 30, "止める印が届かない");
+            std::thread::yield_now();
+        }
+        if ctx.stopping() {
+            return Err(kmb_core::EvalError::Other("止めた".into()));
+        }
+        Ok(kmb_core::Outputs::new())
+    }
+}
+
+/// 確かめること: 時間のかかる再計算の下の帯(計算中の「中止」、止めた後の「再計算」)を、暗明で撮る。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT に再計算を止める下の帯の写真を書く"]
+fn write_recompute_stop_screens() {
+    use std::sync::atomic::Ordering;
+    let dir = std::env::var("JC_SCREENS_OUT").expect("写真の出力先");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        let mut modules = kmb_bundle::modules();
+        Arc::get_mut(&mut modules.registry)
+            .expect("作った直後の表")
+            .register("test.long_for_shot@1", |_| Ok(Box::new(LongForShot)));
+        let mut doc = kmb_samples::reference_document();
+        let id = doc.alloc_feature_id();
+        doc.apply(kmb_core::Transaction::new(
+            "長い計算",
+            vec![kmb_core::Op::InsertFeature {
+                index: None,
+                entry: kmb_core::FeatureEntry {
+                    id,
+                    type_id: "test.long_for_shot@1".into(),
+                    name: "長い計算".into(),
+                    data: serde_json::json!({}),
+                    suppressed: false,
+                    pin_bodies: false,
+                },
+            }],
+        ))
+        .unwrap();
+        let mut ws = Workspace::open(doc, None, true, modules);
+        ws.layout_mut().brightness = brightness;
+        // 開いた時の計算の最後の機能が長い計算になる。札が出るまで待つ
+        STOP_ARMED.store(true, Ordering::SeqCst);
+        let mut s = Screen::sized(ws, Some([1280.0, 800.0]));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        s.settle();
+        s.write(&dir, &format!("recompute-stop-{theme}-1-running"));
+        // 押すのは画面の試験(recompute_stop_live_tests)が人と同じ入力で確かめる。ここは撮るだけ
+        assert!(
+            s.h.query_by_label("中止").is_some(),
+            "計算中の下の帯に中止が無い"
+        );
+        assert!(s.h.state_mut().stop_recompute());
+        while s.h.state().is_busy() {
+            s.settle();
+        }
+        STOP_ARMED.store(false, Ordering::SeqCst);
+        s.settle();
+        s.write(&dir, &format!("recompute-stop-{theme}-2-stopped"));
+        assert!(
+            s.h.query_by_label("再計算").is_some(),
+            "止めた後の下の帯に再計算が無い"
+        );
+        s.h.state_mut().recompute_again();
+        while s.h.state().is_busy() {
+            s.settle();
+        }
+        s.settle();
+        s.write(&dir, &format!("recompute-stop-{theme}-3-again"));
+    }
+}
+
+/// 確かめること: 大きな文書をリンクで挿入する間の下の帯(進み具合と「中止」)と、中止した後を、暗明で撮る。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT にリンクで挿入を止める下の帯の写真を書く"]
+fn write_link_insert_stop_screens() {
+    use std::sync::atomic::Ordering;
+    let dir = std::env::var("JC_SCREENS_OUT").expect("写真の出力先");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::path::Path::new(&dir).join("大きな部品.json");
+    let mut big = kmb_samples::reference_document();
+    big.apply_edits(
+        "長い計算",
+        vec![kmb_core::Edit::Insert {
+            type_id: "test.long_for_shot@1".into(),
+            name: "長い計算".into(),
+            data: serde_json::json!({}),
+        }],
+    )
+    .unwrap();
+    std::fs::write(&src, big.to_json()).unwrap();
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        let mut modules = kmb_bundle::modules();
+        Arc::get_mut(&mut modules.registry)
+            .expect("作った直後の表")
+            .register("test.long_for_shot@1", |_| Ok(Box::new(LongForShot)));
+        let mut ws = Workspace::open(kmb_samples::reference_document(), None, true, modules);
+        ws.layout_mut().brightness = brightness;
+        let mut s = Screen::sized(ws, Some([1280.0, 800.0]));
+        while s.h.state().is_busy() {
+            s.settle();
+        }
+        s.settle();
+        s.write(&dir, &format!("link-insert-stop-{theme}-0-before"));
+        // 組み込む文書の最後の機能が長い計算になる。進みの帯が出るまで待つ
+        STOP_ARMED.store(true, Ordering::SeqCst);
+        s.h.state_mut()
+            .run_action_with("asm.link_insert", Some(src.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        s.settle();
+        s.write(&dir, &format!("link-insert-stop-{theme}-1-running"));
+        // 押すのは画面の試験(link_insert_stop_tests)が人と同じ入力で確かめる。ここは撮るだけ
+        assert!(
+            s.h.query_by_label("中止").is_some(),
+            "挿入中の下の帯に中止が無い"
+        );
+        s.h.state_mut().cancel_task();
+        while s.h.state().is_running() {
+            s.settle();
+        }
+        STOP_ARMED.store(false, Ordering::SeqCst);
+        s.settle();
+        s.write(&dir, &format!("link-insert-stop-{theme}-2-stopped"));
     }
 }

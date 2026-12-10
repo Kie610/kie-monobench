@@ -426,11 +426,39 @@ impl Sketch {
         } else {
             typed
         };
-        let id = self.add_constraint(with_value(&kind, value));
+        let kind = with_value(&kind, value);
+        if !preview.reference
+            && let Some(why) = self.dimension_refusal(&kind, values)
+        {
+            return Err(why.fallback);
+        }
+        let id = self.add_constraint(kind);
         if let Some(c) = self.constraints.iter_mut().find(|c| c.id == id) {
             c.reference = preview.reference;
         }
         Ok((id, preview))
+    }
+
+    /// 形を決める寸法 `kind`(値の式つき)を足すと、線・円が点に潰れる・点が飛ぶ・必ず潰れる
+    /// 選び方なら、その理由([`crate::refusal`])。式がほかのパラメータを引くなどで、ここで
+    /// 値を求められない時は `None`(足した後の確かめに任せる)。
+    pub fn dimension_refusal(
+        &self,
+        kind: &K,
+        values: &HashMap<ConstraintId, f64>,
+    ) -> Option<kmb_core::WarningMessage> {
+        if let Some(why) = self.degenerate_why(kind) {
+            return Some(why);
+        }
+        // 足す寸法だけを持つ写しで式を求める(同じスケッチのほかの寸法の名前は引かない)
+        let mut lone = self.clone();
+        lone.constraints.clear();
+        let id = lone.add_constraint(kind.clone());
+        let value = crate::dimension_values(&lone, &|_| None)
+            .ok()?
+            .get(&id)
+            .copied()?;
+        crate::collapse::refusal(self, values, kind, Some(value))
     }
 
     /// 寸法を形を決める寸法(`driving` が真)か参照寸法にする。形を決める寸法へ戻すと

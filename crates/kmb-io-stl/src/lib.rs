@@ -119,3 +119,6 @@ mod tests {
 
 #[cfg(test)]
 mod step_tests;
+
+#[cfg(test)]
+mod thin_tests;

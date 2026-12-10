@@ -41,12 +41,14 @@ mod inertia;
 mod instances;
 mod math;
 mod profile;
+mod wrap;
 
 pub use curve::*;
 pub use inertia::*;
 pub use instances::*;
 pub use math::*;
 pub use profile::*;
+pub use wrap::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -520,6 +522,83 @@ pub struct BoundarySegment {
 /// 形状を扱わない機能だけなら [`NullKernel`] で動く。
 ///
 /// `tag` は面の名前の接頭辞で、ふつうは機能の ID(例: `f3`)を渡す。
+/// いちばん近い点を求める相手([`Kernel::closest_point`])。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShapePart {
+    /// ボディのすべての面(いちばん近い面を答える)
+    Body,
+    /// 名前の面(境目で切った面の中だけ)
+    Face { name: String },
+    /// 点 `at` を通る辺(`at` にいちばん近い辺。表示用の網の稜線の点で指す)
+    Edge { at: P3 },
+}
+
+/// [`Kernel::closest_point`] の答え。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosestPoint {
+    /// 形の上のいちばん近い点
+    pub point: P3,
+    /// 聞いた点からの距離
+    pub distance: f64,
+    /// その点のある面の名前(辺を聞いた時は `None`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
+    /// その点での面の外向きの法線(長さ 1。辺を聞いた時と、求められない時は `None`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<P3>,
+}
+
+/// 点がボディのどこにあるか([`Kernel::classify_point`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointSide {
+    Inside,
+    Outside,
+    /// 面の上(許容差の中)
+    Boundary,
+}
+
+/// 曲線の 1 点の評価: 位置と、媒介変数による 1 階・2 階の微分([`Kernel::edge_jets`])。曲率は
+/// 媒介変数の取り方によらないので、微分の大きさは媒介変数の速さのまま返す。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CurveJet {
+    pub p: P3,
+    pub d1: P3,
+    pub d2: P3,
+}
+
+/// 面の 1 点の評価([`Kernel::face_jets`]): 位置、媒介変数 (u, v) による 1 階・2 階の偏微分、立体の
+/// 外へ向く単位の法線。偏微分は面の媒介変数のままで、裏表は `outward` だけが持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SurfaceJet {
+    pub p: P3,
+    pub su: P3,
+    pub sv: P3,
+    pub suu: P3,
+    pub suv: P3,
+    pub svv: P3,
+    pub outward: P3,
+}
+
+impl SurfaceJet {
+    /// 偏微分から求めた単位の法線を、`outward` と同じ側に向けた物。偏微分が平行(面の特異な点)
+    /// なら `None`。
+    pub fn normal(&self) -> Option<P3> {
+        let n = cross(self.su, self.sv);
+        let len = dot(n, n).sqrt();
+        if len < 1e-12 {
+            return None;
+        }
+        let s = if dot(n, self.outward) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(scale(n, s / len))
+    }
+}
+
 pub trait Kernel: Send + Sync {
     fn name(&self) -> &str;
 
@@ -806,6 +885,22 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("らせんの掃引".into()))
     }
 
+    /// 平らな座標 (s, a) の領域 `regions` を `wrap` で円筒へ巻き付け、軸から `from`〜`to` の
+    /// 厚みにした閉じた立体(`0 < from < to`)。輪の向きは [`Profile`] と同じ(外は反時計回り、
+    /// 穴は時計回り)。面は、外の円筒の面を `{tag}:top`、内の円筒の面を `{tag}:bottom`、
+    /// 辺から立つ壁を押し出しの側面と同じく `{tag}:side:{辺の名前}` と名付ける。
+    fn wrap_solid(
+        &self,
+        regions: &[Region],
+        wrap: &CylinderWrap,
+        from: f64,
+        to: f64,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let _ = (regions, wrap, from, to, tag);
+        Err(KernelError::Unsupported("円筒への巻き付け".into()))
+    }
+
     /// 断面 `sections`(順に並べた、閉じた輪郭 1 つずつ)をなめらかにつないだ立体(ロフト)。
     /// 断面に穴があれば、どの断面にも同じ数の穴を置き、穴どうしもつないで中空にする(前の断面の穴に
     /// いちばん近い穴を同じ穴とみなす)。`rails`(0〜2 本)は、断面に触れながら形の外側を導くガイドレール。
@@ -857,9 +952,67 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("面の名前の付け替え".into()))
     }
 
+    /// 形 `shape` の `part` の上で、点 `p` にいちばん近い点。形そのもの(表示用の網でなく)で求める。
+    /// 測る道具が、網で見つけた近い所を詰めて、曲がった面・辺の距離を正しく出すのに使う。
+    fn closest_point(
+        &self,
+        shape: ShapeHandle,
+        part: &ShapePart,
+        p: P3,
+    ) -> Result<ClosestPoint, KernelError> {
+        let _ = (shape, part, p);
+        Err(KernelError::Unsupported("いちばん近い点".into()))
+    }
+
+    /// 点 `p` がボディ `shape` の内・外・面の上(`tolerance` mm の中)のどれか。面のボディは断る。
+    fn classify_point(
+        &self,
+        shape: ShapeHandle,
+        p: P3,
+        tolerance: f64,
+    ) -> Result<PointSide, KernelError> {
+        let _ = (shape, p, tolerance);
+        Err(KernelError::Unsupported("点の内外".into()))
+    }
+
+    /// 辺の曲線を、辺に沿って等しい間隔(長さで)の `count` 点(両端を含む。2 以上)で評価する。
+    /// 辺は両側の面の名前の組 `faces`([`EdgeInfo::faces`] と同じ見分け方)で指し、同じ組の辺が
+    /// 無い・2 本以上ある時は断る(黙って別の辺を選ばない)。向きは `faces[0]` の外から見て
+    /// `faces[0]` が左になる向き(面の縁を反時計回りに回る向き)にそろえる。曲率のくしと辺の
+    /// つながりの検査が使う。
+    fn edge_jets(
+        &self,
+        shape: ShapeHandle,
+        faces: &[String; 2],
+        count: usize,
+    ) -> Result<Vec<CurveJet>, KernelError> {
+        let _ = (shape, faces, count);
+        Err(KernelError::Unsupported("辺の曲線の評価".into()))
+    }
+
+    /// 面 `face` の下地の曲面の上で、点 `points` のそれぞれにいちばん近い点の評価(並びは
+    /// `points` と同じ)。辺のつながりの検査が辺の上の点で両側の面を評価するのに使う。境目で
+    /// 切った面の内側に限らない(辺の上の点が境目の外へ少しはみ出しても、曲面の続きで評価する)。
+    fn face_jets(
+        &self,
+        shape: ShapeHandle,
+        face: &str,
+        points: &[P3],
+    ) -> Result<Vec<SurfaceJet>, KernelError> {
+        let _ = (shape, face, points);
+        Err(KernelError::Unsupported("面の微分の評価".into()))
+    }
+
     /// `live` にない形状を捨ててよいことを伝える。再計算のたびに呼ばれる。
     fn retain(&self, live: &HashSet<ShapeHandle>) {
         let _ = live;
+    }
+
+    /// 同じ種類の、形を持たない新しいカーネル(作れなければ `None`)。操作の時間のかかる仕事が、
+    /// 別の文書(リンクで挿入する部品など)を文書の計算と並べて計算するのに使う。同じカーネルで
+    /// 計算すると、その間に終わった文書の再計算([`Kernel::retain`])が仕事の作った形を捨てるため。
+    fn fresh(&self) -> Option<Box<dyn Kernel>> {
+        None
     }
 }
 

@@ -106,11 +106,117 @@ pub fn body_edge_refs(
     shape: ShapeHandle,
     plane: &Plane,
 ) -> Vec<RefItem> {
-    refs_of(kernel, feature, shape, plane, false)
+    let mut out: Vec<RefItem> = refs_of(kernel, feature, shape, plane, false)
         .into_iter()
         .filter(|r| !matches!(r.source, ProjectionSource::Vertex { .. }))
-        .collect()
+        .collect();
+    // ロフトの端の面などは、まっすぐな辺や円の辺も曲がった辺として来る(両側が平面と、それに垂直な円筒の
+    // 面でないため)。折れ線が直線か平面に平行な円に乗る物だけを線と円弧に戻し、ほかは今まで通り写さない
+    for e in kernel.curve_edges(shape).unwrap_or_default() {
+        out.extend(curve_refs(&e, feature, plane));
+    }
+    out
 }
+
+/// 曲がった辺の折れ線がまっすぐなら線、平面に平行な円に乗れば円弧(と中心)に写す。どちらでもなければ空。
+/// 乗っているかの許容は辺の大きさに [`CURVE_FIT`] を掛けた値(寸法に比例させ、大きさで外れ方が変わらない)。
+pub(crate) fn curve_refs(
+    e: &kmb_core::EdgeInfo,
+    feature: FeatureId,
+    plane: &Plane,
+) -> Vec<RefItem> {
+    let pts = &e.curve;
+    if pts.len() < 2 {
+        return vec![];
+    }
+    let size = pts
+        .iter()
+        .map(|p| {
+            let d = sub(*p, pts[0]);
+            dot(d, d).sqrt()
+        })
+        .fold(0.0, f64::max);
+    if size < 1e-9 {
+        return vec![];
+    }
+    let tol = size * CURVE_FIT;
+    let source = || ProjectionSource::Edge {
+        feature,
+        faces: e.faces.clone(),
+    };
+    let (a3, b3) = (pts[0], pts[pts.len() - 1]);
+    // まっすぐか: どの点も両端を結ぶ線から tol 以内
+    let chord = sub(b3, a3);
+    let len = dot(chord, chord).sqrt();
+    if len > tol
+        && pts.iter().all(|p| {
+            let d = sub(*p, a3);
+            let t = dot(d, chord) / len;
+            (dot(d, d) - t * t).max(0.0).sqrt() <= tol
+        })
+    {
+        let (a, b) = (plane.to_local(a3), plane.to_local(b3));
+        if (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6 {
+            return vec![];
+        }
+        return vec![RefItem {
+            source: source(),
+            shape: RefShape::Line(a, b),
+        }];
+    }
+    // 円か: どの点も平面から同じ高さで、平面の上で 1 つの円に乗る(斜めの円は楕円になるので写さない)
+    let n = plane.normal();
+    let h0 = dot(sub(a3, plane.origin), n);
+    if pts
+        .iter()
+        .any(|p| (dot(sub(*p, plane.origin), n) - h0).abs() > tol)
+    {
+        return vec![];
+    }
+    let local: Vec<P2> = pts.iter().map(|p| plane.to_local(*p)).collect();
+    let k = local.len();
+    if k < 3 {
+        return vec![];
+    }
+    let (p0, p1, p2) = (local[0], local[k / 3], local[(2 * k) / 3]);
+    let Some(center) = crate::draw::circumcenter(p0, p1, p2) else {
+        return vec![];
+    };
+    let r = |p: P2| (p[0] - center[0]).hypot(p[1] - center[1]);
+    let radius = r(p0);
+    if local.iter().any(|p| (r(*p) - radius).abs() > tol) {
+        return vec![];
+    }
+    let (a, b) = (local[0], local[k - 1]);
+    let arc = if (a[0] - b[0]).hypot(a[1] - b[1]) <= tol {
+        None
+    } else {
+        // 折れ線の曲がる向きが反時計回りなら a から b へ
+        let turn = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
+        Some(if turn > 0.0 { (a, b) } else { (b, a) })
+    };
+    vec![
+        RefItem {
+            source: source(),
+            shape: RefShape::Circle {
+                center,
+                radius,
+                arc,
+            },
+        },
+        RefItem {
+            source: ProjectionSource::Center {
+                feature,
+                faces: e.faces.clone(),
+            },
+            shape: RefShape::Point(center),
+        },
+    ]
+}
+
+/// 曲がった辺の折れ線が直線・円に乗っているとみなす外れの、辺の大きさに対する比。カーネルの折れ線は
+/// 曲線の上の点なので、丸めの誤差より大きく、作図の寸法の桁より十分小さい値にする。
+const CURVE_FIT: f64 = 1e-7;
 
 fn refs_of(
     kernel: &dyn Kernel,
@@ -247,10 +353,14 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
         match (entity, item.shape) {
             (Entity::Point { id, .. }, RefShape::Point(p)) => sketch.set_point(id, p[0], p[1]),
             (Entity::Line { a, b, .. }, RefShape::Line(p, q)) => {
-                // 辺の向きが変わっても端が入れ替わらないよう、今の位置に近い向きで当てる
+                // 辺の向きが変わっても端が入れ替わらないよう、端の角の名前で当てる。名前で決まらない時
+                // だけ、今の位置に近い向きで当てる(線の向きに線の長さより大きく動くと、近さは両方の
+                // 当て方で同じになり決まらない)
                 let (pa, pb) = (point_of(sketch, a), point_of(sketch, b));
                 let d = |u: P2, v: P2| (u[0] - v[0]).hypot(u[1] - v[1]);
-                let (p, q) = if d(pa, p) + d(pb, q) <= d(pa, q) + d(pb, p) {
+                let named = end_order(sketch, &pr, [a, b], [p, q], refs);
+                let (p, q) = if named.unwrap_or_else(|| d(pa, p) + d(pb, q) <= d(pa, q) + d(pb, p))
+                {
                     (p, q)
                 } else {
                     (q, p)
@@ -293,6 +403,65 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
         }
     }
     lost
+}
+
+/// 写した辺の端 `ends` を、新しい位置 `at` のどちらへ当てるか(`Some(true)` なら順のまま)。端の角は、
+/// そこで交わる面の名前で見分ける: スケッチでは端の点を分け合うほかの写した辺・角の元の面、新しい形では
+/// その位置に端のある同じボディの辺と角の面(どちらも辺自身の 2 つの面を除く)。名前で決まらなければ無し。
+fn end_order(
+    sketch: &Sketch,
+    pr: &crate::Projection,
+    ends: [crate::EntityId; 2],
+    at: [P2; 2],
+    refs: &[RefItem],
+) -> Option<bool> {
+    let ProjectionSource::Edge { feature, faces } = &pr.source else {
+        return None;
+    };
+    let corner = |src: &ProjectionSource| -> Vec<String> {
+        match src {
+            ProjectionSource::Vertex { feature: f, faces } if f == feature => faces.clone(),
+            ProjectionSource::Edge { feature: f, faces } if f == feature => faces.to_vec(),
+            _ => vec![],
+        }
+    };
+    let own = |names: BTreeSet<String>| -> BTreeSet<String> {
+        names.into_iter().filter(|n| !faces.contains(n)).collect()
+    };
+    // スケッチの端の点を使うほかの写した要素の面
+    let old = |point: crate::EntityId| {
+        own(sketch
+            .projections
+            .iter()
+            .filter(|o| o.entity != pr.entity)
+            .filter(|o| {
+                o.entity == point
+                    || sketch
+                        .entity(o.entity)
+                        .is_some_and(|e| e.points().contains(&point))
+            })
+            .flat_map(|o| corner(&o.source))
+            .collect())
+    };
+    // 新しい形でその位置に端がある辺・角の面
+    let near = |u: P2, v: P2| (u[0] - v[0]).hypot(u[1] - v[1]) < 1e-6;
+    let new = |p: P2| {
+        own(refs
+            .iter()
+            .filter(|r| match r.shape {
+                RefShape::Point(x) => near(x, p),
+                RefShape::Line(x, y) => near(x, p) || near(y, p),
+                RefShape::Circle { .. } => false,
+            })
+            .flat_map(|r| corner(&r.source))
+            .collect())
+    };
+    let [ea, eb] = ends.map(old);
+    let [np, nq] = at.map(new);
+    let shared = |x: &BTreeSet<String>, y: &BTreeSet<String>| x.intersection(y).count();
+    let keep = shared(&ea, &np) + shared(&eb, &nq);
+    let swap = shared(&ea, &nq) + shared(&eb, &np);
+    (keep != swap).then_some(keep > swap)
 }
 
 /// 投影の固定目標と寸法を替え、更新前の形から近い解へ付いて行く。

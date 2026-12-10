@@ -178,8 +178,13 @@ fn skipped(name: &str) -> bool {
 
 /// 文書のファイルか(JSON で、最初の方に機能の一覧と保存形式の版がある)。
 pub fn is_document(path: &Path) -> bool {
+    // 拡張子の大文字と小文字は見分けない(保存の名前の決め方 crate::document_path と同じ)
     let ext = path.extension().and_then(|x| x.to_str());
-    if !ext.is_some_and(|x| kmb_core::DOCUMENT_EXTENSIONS.contains(&x)) {
+    if !ext.is_some_and(|x| {
+        kmb_core::DOCUMENT_EXTENSIONS
+            .iter()
+            .any(|d| x.eq_ignore_ascii_case(d))
+    }) {
         return false;
     }
     use std::io::Read;

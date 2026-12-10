@@ -693,6 +693,7 @@ fn rigid_group_moves_its_parts_together() {
             feature: tag_last,
             point: [40.0, 0.0, 0.0],
             axis: [0.0, 0.0, 1.0],
+            at: None,
         },
         None,
     );
@@ -737,6 +738,7 @@ fn planetary_link_drives_the_ring_and_planet_from_the_sun_and_carrier() {
         feature,
         point,
         axis: [0.0, 0.0, 1.0],
+        at: None,
     };
     let j_sun = t.joint(z_axis(sun, [0.0, 0.0, 0.0]), None);
     let j_arm = t.joint(z_axis(arm, [0.0, 0.0, 3.0]), None);

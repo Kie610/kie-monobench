@@ -179,6 +179,7 @@ pub struct JcMesh {
     pub edge_count: usize,
     pub edge_counts: *mut u32,
     pub edge_points: *mut f32,
+    pub failed_faces: usize,
 }
 
 /// 2 つの面の境目の辺(形を問わない)。折れ線は `jc_all_edges` の点の並びの `first..first + count`。
@@ -355,6 +356,29 @@ unsafe extern "C" {
     fn jc_free_buffer(p: *mut std::ffi::c_void);
     fn jc_face_normal(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
     fn jc_face_distance(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
+    fn jc_face_closest(
+        brep: *const JcBrep,
+        face: usize,
+        p: *const f64,
+        out: *mut f64,
+        dist: *mut f64,
+    ) -> i32;
+    fn jc_edge_near(brep: *const JcBrep, at: *const f64, out: *mut usize) -> i32;
+    fn jc_edge_closest(
+        brep: *const JcBrep,
+        edge: usize,
+        p: *const f64,
+        out: *mut f64,
+        dist: *mut f64,
+    ) -> i32;
+    fn jc_edge_jets(brep: *const JcBrep, f0: usize, f1: usize, count: usize, out: *mut f64) -> i32;
+    fn jc_face_jets(
+        brep: *const JcBrep,
+        face: usize,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+    ) -> i32;
     fn jc_arc_edges(brep: *const JcBrep, out: *mut *mut JcArcEdge, count: *mut usize) -> i32;
     fn jc_mass(brep: *const JcBrep, relative_accuracy: f64, out: *mut JcMassProps) -> i32;
     fn jc_volume(brep: *const JcBrep, relative_accuracy: f64, out: *mut f64) -> i32;
@@ -799,7 +823,7 @@ impl Brep {
         Ok(v)
     }
 
-    /// 面 `face`(`faces` の添字)から点 `p` までの距離。
+    /// 面 `face`(`faces` の添字)の、点 `p` にいちばん近い所での外向きの法線。
     pub fn face_normal(&self, face: usize, p: [f64; 3]) -> Result<[f64; 3], String> {
         let mut n = [0.; 3];
         // SAFETY: 生きている形と、それぞれ3座標の読み書き可能な配列。
@@ -812,6 +836,65 @@ impl Brep {
         // SAFETY: 3 要素の配列を読み、出力へ書くだけ
         status(unsafe { jc_face_distance(self.0, face, p.as_ptr(), &mut d) })?;
         Ok(d)
+    }
+
+    /// 面 `face` の境目の中で、点 `p` にいちばん近い点と距離。
+    pub fn face_closest(&self, face: usize, p: [f64; 3]) -> Result<([f64; 3], f64), String> {
+        let (mut q, mut d) = ([0.; 3], 0.0);
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_face_closest(self.0, face, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
+        Ok((q, d))
+    }
+
+    /// 点 `at` にいちばん近い辺の番号([`Brep::edge_closest`] に渡す。形の辺の一覧の順)。
+    pub fn edge_near(&self, at: [f64; 3]) -> Result<usize, String> {
+        let mut i = 0usize;
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_edge_near(self.0, at.as_ptr(), &mut i) })?;
+        Ok(i)
+    }
+
+    /// 辺 `edge`([`Brep::edge_near`] の番号)の上で、点 `p` にいちばん近い点と距離。
+    pub fn edge_closest(&self, edge: usize, p: [f64; 3]) -> Result<([f64; 3], f64), String> {
+        let (mut q, mut d) = ([0.; 3], 0.0);
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_edge_closest(self.0, edge, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
+        Ok((q, d))
+    }
+
+    /// 面 `f0` と `f1`(`faces` の添字)の境目の辺を、長さで等しい間隔の `count` 点で評価する。点ごとに
+    /// 位置・1 階・2 階の微分。向きは面 `f0` の外から見て `f0` が左になる向き。
+    pub fn edge_jets(
+        &self,
+        f0: usize,
+        f1: usize,
+        count: usize,
+    ) -> Result<Vec<[[f64; 3]; 3]>, String> {
+        let mut out = vec![[[0.0; 3]; 3]; count];
+        // SAFETY: 生きている形と、count 点 × 9 個の書き込める配列([[f64; 3]; 3] は 9 個の f64 が並ぶ)
+        status(unsafe { jc_edge_jets(self.0, f0, f1, count, out.as_mut_ptr().cast()) })?;
+        Ok(out)
+    }
+
+    /// 面 `face` の曲面の上で、点のそれぞれにいちばん近い点の評価。点ごとに位置・su・sv・suu・suv・svv・
+    /// 外向きの単位の法線。
+    pub fn face_jets(
+        &self,
+        face: usize,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<[[f64; 3]; 7]>, String> {
+        let mut out = vec![[[0.0; 3]; 7]; points.len()];
+        // SAFETY: 生きている形と、点の数 × 3 個の読む配列と、点の数 × 21 個の書き込める配列
+        status(unsafe {
+            jc_face_jets(
+                self.0,
+                face,
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr().cast(),
+            )
+        })?;
+        Ok(out)
     }
 
     /// 2 つの面の境目の辺すべて。
@@ -919,6 +1002,7 @@ impl Brep {
             tri_face: slice_u(m.tri_face, m.triangle_count),
             edge_counts,
             edge_points: slice_f(m.edge_points, total * 3),
+            failed_faces: m.failed_faces,
         };
         unsafe { jc_mesh_free(p) };
         Ok(out)
@@ -933,6 +1017,8 @@ pub struct MeshData {
     pub tri_face: Vec<u32>,
     pub edge_counts: Vec<u32>,
     pub edge_points: Vec<f32>,
+    /// 網にできずに抜いた面の数(ほかの面の網は残す)
+    pub failed_faces: usize,
 }
 
 /// 形状を STEP(AP214、mm)の文字列にする。`names` は立体ごとの名前。

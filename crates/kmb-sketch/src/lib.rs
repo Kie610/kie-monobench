@@ -14,6 +14,7 @@ mod arrange;
 mod auto_constrain;
 mod chain;
 mod clip;
+mod collapse;
 mod commands;
 mod curve;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub use auto_constrain::{
     apply as apply_suggestions, auto_constrain, measured_values, with_origin,
 };
 pub use clip::Clip;
+pub use collapse::{COLLAPSE_MM, FAR_MM, collapse_after, collapse_reason, collapsed, refusal};
 pub use commands::{
     ADD_SKETCH, REDEFINE_PLANE, SKETCH_ON_FACE, SketchCommands, insert_feature, insert_file,
     insert_imported, picked_sketch_plane, selected_sketch,
@@ -384,6 +386,11 @@ impl Feature for Sketch {
             .map_err(EvalError::InvalidData)?;
         let sketch = &sketch;
         let solution = solve(sketch, &values).map_err(|e| EvalError::InvalidData(e.to_string()))?;
+        // 壊れたスプライン(点が足りない・節点が壊れている・点が重なる)は黙って消さず、このスケッチと
+        // その下流だけを誤りにする(ほかの機能は計算する)
+        if let Some(reason) = sketch.spline_fault(&solution) {
+            return Err(EvalError::InvalidData(reason));
+        }
         let (profile, _) = profile_of(&default_profile_sketch(sketch), &solution, plane);
         let faces = faces_of(sketch, &solution, plane);
         let curves = curves_of(sketch, &solution, plane);
@@ -525,15 +532,21 @@ pub fn module() -> kmb_core::Module {
 #[cfg(test)]
 mod auto_constrain_tests;
 #[cfg(test)]
+mod broken_spline_tests;
+#[cfg(test)]
 mod dimension_tests;
 #[cfg(test)]
 mod draw_core_tests;
+#[cfg(test)]
+mod face_projection_tests;
 #[cfg(test)]
 mod group_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]
 mod names_tests;
+#[cfg(test)]
+mod projected_outline_tests;
 #[cfg(test)]
 mod section_tests;
 #[cfg(test)]
@@ -545,3 +558,10 @@ mod tests;
 
 #[cfg(test)]
 mod plane_arg_help_tests;
+
+#[cfg(test)]
+mod constraint_summary_tests;
+#[cfg(test)]
+mod endpoint_trim_tests;
+#[cfg(test)]
+mod removal_connection_tests;

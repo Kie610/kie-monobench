@@ -9,6 +9,12 @@
 //!   言わない)。頼む側はそれと `live.json` の中身を比べ、どの鍵が古いかを言う([`call`] の誤り)。
 //! - MCP から来た要求は `roots`(AI に許したフォルダ)を添える。画面はその要求で動く操作の
 //!   ファイルの引数を、その中に限る([`crate::roots::Roots::confine_args`])。
+//!
+//! 文書を開く頼みの口([`Listener::start_open`]): AI の設定に関わらず、画面はいつも同じ形の口を
+//! もう 1 つ立て、番号と合い言葉をデータフォルダの `open.json` に書く。受けるのは [`OPEN_TOOL`]
+//! だけで、文書を変える頼みは受けない。JC を開いている時にエクスプローラーなどから文書を開くと、
+//! 2 つ目の起動は [`pass_open`] でこの口へ開く頼みを渡して終わり、1 つ目の画面がタブで開く。
+//! AI の口(`live.json`)と分けるのは、AI の口があるかどうかで AI の接続の入り切りを見ているため。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +37,8 @@ pub const APP_TOOLS: &[&str] = &[
     "set_value",
     "undo",
     "redo",
+    "stop",
+    "recompute",
     "actions",
     "run",
     "ui_find",
@@ -46,7 +54,10 @@ pub const APP_TOOLS: &[&str] = &[
     "running",
 ];
 
-/// 待ち受けの番号と合い言葉(`live.json`)。
+/// 文書を開く頼みの道具の名前(開く頼みの口が受ける、ただ 1 つの道具)。`args` は `{"path": 絶対パス}`。
+pub const OPEN_TOOL: &str = "open";
+
+/// 待ち受けの番号と合い言葉(`live.json`・`open.json`)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ticket {
     pub port: u16,
@@ -154,6 +165,11 @@ pub fn ticket_path(data_dir: &Path) -> PathBuf {
     data_dir.join("live.json")
 }
 
+/// 開く頼みの口の `open.json` の場所。
+pub fn open_ticket_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("open.json")
+}
+
 /// 起動ごとの合い言葉(32 桁の 16 進)。OS の乱数で種を作る `RandomState` を 2 つ使う。
 pub fn new_token() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -179,9 +195,10 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn write_ticket(data_dir: &Path, t: &Ticket) -> Result<(), String> {
-    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
-    let p = ticket_path(data_dir);
+fn write_ticket(p: &Path, t: &Ticket) -> Result<(), String> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     let s = serde_json::to_string_pretty(t).expect("JSON にできる");
     #[cfg(unix)]
     {
@@ -191,14 +208,14 @@ fn write_ticket(data_dir: &Path, t: &Ticket) -> Result<(), String> {
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&p)
+            .open(p)
             .map_err(|e| format!("{} に書けません: {e}", p.display()))?;
         f.write_all(s.as_bytes()).map_err(|e| e.to_string())
     }
     #[cfg(not(unix))]
     {
         // Windows は利用者ごとの %APPDATA% の下なので、ほかの利用者からは読めない
-        std::fs::write(&p, s).map_err(|e| format!("{} に書けません: {e}", p.display()))
+        std::fs::write(p, s).map_err(|e| format!("{} に書けません: {e}", p.display()))
     }
 }
 
@@ -211,10 +228,11 @@ pub struct Request {
     pub reply: mpsc::Sender<Result<Value, String>>,
 }
 
-/// 画面の待ち受け。落とすと止まり、`live.json` を消す。
+/// 画面の待ち受け。落とすと止まり、`live.json`(開く頼みの口は `open.json`)を消す。
 pub struct Listener {
     pub ticket: Ticket,
-    data_dir: PathBuf,
+    /// 番号と合い言葉を書いたファイル
+    file: PathBuf,
     stop: Arc<AtomicBool>,
     running: Running,
 }
@@ -271,9 +289,28 @@ impl Drop for RunningGuard {
 }
 
 impl Listener {
-    /// 待ち受けを始める。届いた要求は `tx` へ送り、`wake` で画面を起こす。
+    /// AI の口の待ち受けを始める。届いた要求は `tx` へ送り、`wake` で画面を起こす。
     pub fn start(
         data_dir: &Path,
+        tx: mpsc::Sender<Request>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Listener, String> {
+        Self::start_at(ticket_path(data_dir), None, tx, wake)
+    }
+
+    /// 開く頼みの口の待ち受けを始める([`OPEN_TOOL`] だけを `tx` へ送り、ほかは断る)。
+    pub fn start_open(
+        data_dir: &Path,
+        tx: mpsc::Sender<Request>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Listener, String> {
+        Self::start_at(open_ticket_path(data_dir), Some(OPEN_TOOL), tx, wake)
+    }
+
+    /// `file` に番号と合い言葉を書いて待ち受ける。`only` があれば、その道具だけを受ける。
+    fn start_at(
+        file: PathBuf,
+        only: Option<&'static str>,
         tx: mpsc::Sender<Request>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Listener, String> {
@@ -285,7 +322,7 @@ impl Listener {
             token: new_token(),
             pid: std::process::id(),
         };
-        write_ticket(data_dir, &ticket)?;
+        write_ticket(&file, &ticket)?;
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, token) = (stop.clone(), ticket.token.clone());
         let wake = Arc::new(wake);
@@ -297,7 +334,7 @@ impl Listener {
                     Ok((s, _)) => {
                         let (tx, token, wake) = (tx.clone(), token.clone(), wake.clone());
                         let running = running2.clone();
-                        std::thread::spawn(move || serve(s, &token, &tx, &*wake, &running));
+                        std::thread::spawn(move || serve(s, &token, only, &tx, &*wake, &running));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(50));
@@ -309,10 +346,13 @@ impl Listener {
                 }
             }
         });
-        log::info!("AI の接続: 127.0.0.1:{} で待ち受け", ticket.port);
+        match only {
+            None => log::info!("AI の接続: 127.0.0.1:{} で待ち受け", ticket.port),
+            Some(_) => log::info!("開く頼みの口: 127.0.0.1:{} で待ち受け", ticket.port),
+        }
         Ok(Listener {
             ticket,
-            data_dir: data_dir.to_path_buf(),
+            file,
             stop,
             running,
         })
@@ -327,12 +367,11 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let p = ticket_path(&self.data_dir);
         // ほかの画面が書き直した物は消さない
-        if read_ticket(&self.data_dir).is_some_and(|t| t == self.ticket) {
-            let _ = std::fs::remove_file(&p);
+        if read_ticket_at(&self.file).is_some_and(|t| t == self.ticket) {
+            let _ = std::fs::remove_file(&self.file);
         }
-        log::info!("AI の接続: 待ち受けをやめた");
+        log::info!("待ち受けをやめた: {}", self.file.display());
     }
 }
 
@@ -369,6 +408,7 @@ fn answer_wait(tool: &str, args: &Value) -> Duration {
 fn serve(
     s: TcpStream,
     token: &str,
+    only: Option<&str>,
     tx: &mpsc::Sender<Request>,
     wake: &dyn Fn(),
     running: &Running,
@@ -394,6 +434,17 @@ fn serve(
         let _ = write_line(
             &mut out,
             &json!({ "error": "合い言葉が違います", "refused": "token", "pid": std::process::id() }),
+        );
+        return;
+    }
+    // 開く頼みの口は、開く頼みのほかは受けない(文書を変える頼みをこの口から通さない)
+    if let Some(only) = only
+        && v["tool"] != only
+    {
+        log::warn!("開く頼みの口: {} を断った", v["tool"]);
+        let _ = write_line(
+            &mut out,
+            &json!({ "error": format!("この口は文書を開く頼み({only})だけを受けます") }),
         );
         return;
     }
@@ -452,7 +503,68 @@ fn write_line(out: &mut impl Write, v: &Value) -> std::io::Result<()> {
 
 /// `live.json` を読む(無いか読めなければ `None`)。
 pub fn read_ticket(data_dir: &Path) -> Option<Ticket> {
-    serde_json::from_str(&std::fs::read_to_string(ticket_path(data_dir)).ok()?).ok()
+    read_ticket_at(&ticket_path(data_dir))
+}
+
+fn read_ticket_at(p: &Path) -> Option<Ticket> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// 画面の `status` に添える、道具がどの JC に効くか(`target`)。画面の答えは、動いている画面の
+/// 今のタブの文書の物。
+pub fn screen_target() -> Value {
+    json!({
+        "jc": "screen",
+        "pid": std::process::id(),
+        "about": "動いている画面の kieMonoBench の、今のタブの文書に効きます",
+    })
+}
+
+/// 画面の無い JC(MCP の中)の `status` に添える、道具がどの JC に効くか(`target`)。`app` 以外の
+/// 道具はこの中の文書に効き、画面で開いている文書とは別。`screen` は、`app` の道具が届く動いている
+/// 画面があるか(`live.json` の番号へつながるか)。
+pub fn headless_target(data_dir: Option<&Path>) -> Value {
+    let screen = data_dir.and_then(read_ticket).map(|t| {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], t.port));
+        let up = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok();
+        json!({ "listening": up, "pid": t.pid })
+    });
+    json!({
+        "jc": "headless",
+        "pid": std::process::id(),
+        "about": "app 以外の道具は、この中の画面の無い kieMonoBench の文書に効きます(画面で開いている文書とは別)。\
+                  動いている画面へは app の道具で頼みます",
+        "screen": screen.unwrap_or_else(|| json!({ "listening": false })),
+    })
+}
+
+/// 動いている画面の開く頼みの口へ、`file` を開く頼みを渡す。届いて画面が受けたら `Ok`(画面の答え)。
+/// 動いている画面が無い・答えない時は `Err`(呼ぶ側は自分で開く)。`file` は呼ぶ側の作業フォルダに
+/// よらないよう、絶対パスにして渡す。
+pub fn pass_open(data_dir: &Path, file: &Path) -> Result<Value, String> {
+    let p = open_ticket_path(data_dir);
+    let t = read_ticket_at(&p).ok_or_else(|| format!("{} がありません", p.display()))?;
+    let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], t.port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+        .map_err(|e| format!("動いている画面につながりません({e}、{})", p.display()))?;
+    let _ = s.set_read_timeout(Some(QUICK_WAIT));
+    let req = json!({
+        "token": t.token,
+        "tool": OPEN_TOOL,
+        "args": { "path": file.display().to_string() },
+    });
+    write_line(&mut s, &req).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s)
+        .read_line(&mut line)
+        .map_err(|e| format!("画面の答えを読めません: {e}"))?;
+    let v: Value =
+        serde_json::from_str(&line).map_err(|_| "画面が答えずに閉じました".to_string())?;
+    match v.get("error") {
+        Some(e) => Err(e.as_str().unwrap_or("失敗しました").to_string()),
+        None => Ok(v.get("ok").cloned().unwrap_or(Value::Null)),
+    }
 }
 
 /// 動いている画面へ要求を送り、答えを受ける(人が書いた試験の台本など、フォルダを限らない頼み)。
@@ -644,6 +756,49 @@ mod tests {
 
     use super::*;
 
+    /// 確かめること: 2 つ目の起動が渡す開く頼みは、AI の口が無くても開く頼みの口から画面へ届き、
+    /// パスは絶対パスになる。開く頼みの口はほかの道具を断り、口が無ければ渡せない(自分で開く)。
+    #[test]
+    fn a_second_start_passes_the_file_to_the_open_port() {
+        let d = std::env::temp_dir().join(format!("kmb-live-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(pass_open(&d, Path::new("部品.kmb")).is_err());
+        let (tx, rx) = mpsc::channel::<Request>();
+        let l = Listener::start_open(&d, tx, || {}).unwrap();
+        assert!(read_ticket(&d).is_none(), "AI の口は立てない");
+        assert_eq!(
+            read_ticket_at(&open_ticket_path(&d)),
+            Some(l.ticket.clone())
+        );
+        let screen = std::thread::spawn(move || {
+            let r = rx.recv().unwrap();
+            r.reply
+                .send(Ok(json!({ "opened": r.args["path"] })))
+                .unwrap();
+            (r.tool, r.args)
+        });
+        let v = pass_open(&d, Path::new("部品.kmb")).unwrap();
+        let (tool, args) = screen.join().unwrap();
+        assert_eq!(tool, OPEN_TOOL);
+        let want = std::env::current_dir().unwrap().join("部品.kmb");
+        assert_eq!(args["path"], json!(want.display().to_string()));
+        assert_eq!(v["opened"], args["path"]);
+        // 文書を変える頼みはこの口から通さない
+        let mut s = TcpStream::connect(("127.0.0.1", l.ticket.port)).unwrap();
+        write_line(
+            &mut s,
+            &json!({ "token": l.ticket.token, "tool": "set_param", "args": {} }),
+        )
+        .unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        assert!(line.contains("文書を開く頼み"), "{line}");
+        drop(l);
+        assert!(!open_ticket_path(&d).exists());
+        assert!(pass_open(&d, Path::new("部品.kmb")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_request_with_the_token_reaches_the_screen_and_others_are_refused() {
         let d = std::env::temp_dir().join(format!("kmb-live-{}", std::process::id()));
@@ -681,7 +836,7 @@ mod tests {
         // 合い言葉が違えば断り、どの鍵が古いか(live.json の場所と書いた画面)を言う
         let mut bad = l.ticket.clone();
         bad.token = new_token();
-        write_ticket(&d, &bad).unwrap();
+        write_ticket(&ticket_path(&d), &bad).unwrap();
         let e = call(&d, "echo", json!({})).unwrap_err();
         assert!(e.contains("合い言葉が古い"), "{e}");
         assert!(
@@ -691,11 +846,11 @@ mod tests {
         assert!(e.contains(&ticket_path(&d).display().to_string()), "{e}");
         // 別の画面が書いた live.json(番号だけ今の画面と同じ)
         bad.pid = l.ticket.pid + 1;
-        write_ticket(&d, &bad).unwrap();
+        write_ticket(&ticket_path(&d), &bad).unwrap();
         let e = call(&d, "echo", json!({})).unwrap_err();
         assert!(e.contains(&format!("プロセス {}", l.ticket.pid)), "{e}");
         assert!(e.contains("別の画面"), "{e}");
-        write_ticket(&d, &l.ticket).unwrap();
+        write_ticket(&ticket_path(&d), &l.ticket).unwrap();
         screen.join().unwrap();
         // 止めると live.json を消す
         let port = l.ticket.port;
@@ -703,7 +858,7 @@ mod tests {
         assert!(read_ticket(&d).is_none());
         // 落ちた画面が残した live.json は、待ち受けが無いので古いと言う
         std::thread::sleep(Duration::from_millis(100));
-        write_ticket(&d, &bad).unwrap();
+        write_ticket(&ticket_path(&d), &bad).unwrap();
         let e = call(&d, "echo", json!({})).unwrap_err();
         assert!(e.contains("待ち受けている画面がありません"), "{port}: {e}");
         // 壊れた live.json と、無い時の探した場所

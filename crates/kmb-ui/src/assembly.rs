@@ -8,6 +8,6 @@ pub(crate) mod motion_ui;
 pub(crate) mod table_ui;
 
 #[cfg(test)]
-mod components_tests;
+pub(crate) mod components_tests;
 #[cfg(test)]
 mod joint_range_tests;

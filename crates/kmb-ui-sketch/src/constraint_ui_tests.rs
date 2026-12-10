@@ -131,16 +131,51 @@ fn a_line_drawn_the_other_way_is_not_turned_over_by_symmetry() {
     assert!(lines[1].0[0] > axis_x && lines[1].1[0] > axis_x);
 }
 
+/// 確かめること: 直角が付いた四角にポリゴンを付けると、辺の等しさと重なって頂点が 1 点に
+/// 集まる。その形は受け入れず、理由を出してスケッチを変えない。
+#[test]
+fn polygon_that_would_collapse_the_loop_is_refused() {
+    let mut h = empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::Line);
+    h.run();
+    for p in [
+        [1.19, 16.36],
+        [11.62, 15.32],
+        [10.57, 6.98],
+        [2.23, 8.54],
+        [1.19, 16.36],
+    ] {
+        click_at(&mut h, p);
+    }
+    press_key(&mut h, egui::Key::Escape);
+    press_key(&mut h, egui::Key::Escape);
+    let before = current_sketch(h.state());
+    assert!(
+        before
+            .constraints
+            .iter()
+            .any(|c| matches!(c.kind, kmb_sketch::ConstraintKind::Perpendicular { .. })),
+        "描いた時に直角が付く"
+    );
+    editor(h.state_mut()).set_tool(Tool::Constraint("ポリゴン"));
+    h.run();
+    click_at(&mut h, [6.4, 15.84]);
+    let notice = editor(h.state_mut()).editor.notice.clone();
+    assert!(notice.is_some_and(|n| n.contains("が点になるので付けません")));
+    assert_eq!(current_sketch(h.state()), before);
+}
+
 #[test]
 fn polygon_makes_a_closed_loop_regular() {
     let mut h = empty_sketch();
     editor(h.state_mut()).set_tool(Tool::Line);
     h.run();
-    // ゆがんだ四角を描いて閉じる
+    // ゆがんだ四角を描いて閉じる(どの角も直角に寄せない。直角の拘束が付くと、正方形の辺の
+    // 等しさと重なって解けず、全部の頂点が 1 点に集まる)
     for p in [
         [1.19, 16.36],
         [11.62, 15.32],
-        [10.57, 6.98],
+        [9.4, 7.6],
         [2.23, 8.54],
         [1.19, 16.36],
     ] {
@@ -178,6 +213,7 @@ fn polygon_makes_a_closed_loop_regular() {
     for l in &lens {
         assert!((l - lens[0]).abs() < 1e-6, "辺が等しい {lens:?}");
     }
+    assert!(lens[0] > 1.0, "辺が点に潰れていない {lens:?}");
     assert_eq!(h.state().report().error_count(), 0);
 }
 

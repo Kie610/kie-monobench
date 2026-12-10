@@ -2348,6 +2348,7 @@ dependencies = [
  "kmb-core",
  "kmb-interchange",
  "kmb-look",
+ "kmb-sketch-solver",
  "kmb-workspace-hack",
  "log",
  "serde",
@@ -2373,6 +2374,7 @@ dependencies = [
  "kmb-cad-revolve",
  "kmb-cad-surface",
  "kmb-cad-sweep",
+ "kmb-cad-wrap",
  "kmb-cam-commands",
  "kmb-cam-setup",
  "kmb-cam-tool",
@@ -2442,6 +2444,15 @@ dependencies = [
  "kmb-workspace-hack",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kmb-cad-curvature"
+version = "0.2.0"
+dependencies = [
+ "kmb-core",
+ "kmb-workspace-hack",
+ "serde",
 ]
 
 [[package]]
@@ -2569,6 +2580,18 @@ dependencies = [
 
 [[package]]
 name = "kmb-cad-sweep"
+version = "0.2.0"
+dependencies = [
+ "kmb-cad",
+ "kmb-core",
+ "kmb-interchange",
+ "kmb-workspace-hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kmb-cad-wrap"
 version = "0.2.0"
 dependencies = [
  "kmb-cad",
@@ -3156,6 +3179,7 @@ name = "kmb-sketch"
 version = "0.2.0"
 dependencies = [
  "i_overlay",
+ "kmb-bundle",
  "kmb-contract",
  "kmb-core",
  "kmb-interchange",
@@ -3212,6 +3236,7 @@ dependencies = [
  "kmb-bundle",
  "kmb-cad",
  "kmb-cad-boolean",
+ "kmb-cad-curvature",
  "kmb-cad-datum",
  "kmb-cad-edge",
  "kmb-cad-extrude",
@@ -3223,6 +3248,7 @@ dependencies = [
  "kmb-cad-revolve",
  "kmb-cad-surface",
  "kmb-cad-sweep",
+ "kmb-cad-wrap",
  "kmb-contract",
  "kmb-core",
  "kmb-interchange",
@@ -3606,6 +3632,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "kmb-contract",
  "kmb-core",
  "kmb-interchange",
  "kmb-look",

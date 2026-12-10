@@ -273,6 +273,9 @@ action-cam-view-gcode-tip = 書き出す前に中身を行番号つきで確か�
 
 ## ファイル
 
+action-inspect-point-side = 点の内外
+action-inspect-point-side-tip = 点が見えているボディの内・外・面の上のどれかと、いちばん近い面とそこでの外向きの向きを表に出す(点は数で指す)
+
 action-io-export-3mf = 3MF を書き出す…
 action-io-export-3mf-tip = 見えているボディを 3D プリンタ向けの 3MF にする。ボディごとの色(外観、無ければ材料)と、文書の長さの単位、設計の属性(部品名・作者など)も一緒に書く
 action-io-export-step = STEP を書き出す…
@@ -454,3 +457,10 @@ action-cad-import-iges = IGES を読み込む…
 action-cad-import-iges-tip = IGES の面と立体を設計へ挿入する。元のファイルが無くても開けるよう中身を文書に残す
 action-params-apply-batch = 式をまとめて適用
 action-params-apply-batch-tip = パラメータの表の複数の式を確かめ、すべて通れば1回の変更として適用する
+
+action-study-view-arrows = 矢印を出す
+action-study-view-arrows-tip = 一定の間隔の点から、速さと向きを矢印で出す・隠す
+action-mech-cam = カム
+action-mech-cam-tip = 平面と中心を選び、変位の線図からカムと従節を別のボディで作る
+action-cad-wrap = 巻き付け
+action-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする

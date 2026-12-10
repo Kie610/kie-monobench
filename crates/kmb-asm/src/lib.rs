@@ -17,6 +17,7 @@
 //! - モーション スタディ([`motion`])と接触セット([`contact`])。中身は文書の区画に持つ(形は変えない)。
 
 pub mod anim;
+pub mod closing;
 pub mod constraint;
 pub mod contact;
 pub mod fastener;
@@ -31,6 +32,7 @@ pub mod part;
 pub mod planetary;
 pub mod position;
 pub mod rigid;
+pub mod ring;
 pub mod snap;
 
 pub use fastener::{FASTENER, FASTENER_BODY, Fastener, FastenerBody};
@@ -85,6 +87,7 @@ pub fn register(reg: &mut Registry) {
     fastener::register(reg);
     position::register(reg);
     rigid::register(reg);
+    ring::register(reg);
     constraint::register(reg);
 }
 
@@ -337,43 +340,36 @@ fn origin_choices(cx: &Context<'_>) -> Vec<HandleChoice> {
     let mut out = Vec::new();
     let mut seen: Vec<(k::P3, k::P3)> = Vec::new();
     let near = |a: k::P3, b: k::P3| k::dot(k::sub(a, b), k::sub(a, b)) < 1e-8;
-    for e in cx.kernel.arc_edges(*h).unwrap_or_default() {
-        let Some(arc) = e.arc else { continue };
-        if seen
-            .iter()
-            .any(|(c, a)| near(*c, arc.center) && near(*a, arc.axis))
-        {
-            continue;
-        }
-        seen.push((arc.center, arc.axis));
-        let o = Origin {
-            feature: p.feature,
-            point: arc.center,
-            axis: arc.axis,
-        };
-        out.push(HandleChoice {
-            value: json!(o),
-            label: format!("円の中心(半径 {:.2} mm)", arc.radius),
-            outline: vec![e.polyline(48)],
-            group: 0,
-            sized: false,
-            color: None,
-        });
-    }
-    for e in cx.kernel.edges(*h).unwrap_or_default() {
-        let d = k::sub(e.b, e.a);
-        if k::dot(d, d) < 1e-12 {
-            continue;
+    // 選んだ辺の鍵も持たせる(計算のたびに同じ辺から軸を引き直す。snap::resolve_edge)
+    for (key, point, axis, e) in snap::edge_axes(cx.kernel.as_ref(), *h) {
+        let arc = e.arc.filter(|_| key.starts_with("arc:"));
+        if arc.is_some() {
+            if seen.iter().any(|(c, a)| near(*c, point) && near(*a, axis)) {
+                continue;
+            }
+            seen.push((point, axis));
         }
         let o = Origin {
             feature: p.feature,
-            point: e.a,
-            axis: k::normalize(d),
+            point,
+            axis,
+            at: Some(snap::Anchor {
+                feature: p.feature,
+                face: String::new(),
+                key,
+            }),
+        };
+        let (label, outline) = match arc {
+            Some(arc) => (
+                format!("円の中心(半径 {:.2} mm)", arc.radius),
+                vec![e.polyline(48)],
+            ),
+            None => ("辺(蝶番の軸・スライドの向き)".into(), vec![vec![e.a, e.b]]),
         };
         out.push(HandleChoice {
             value: json!(o),
-            label: "辺(蝶番の軸・スライドの向き)".into(),
-            outline: vec![vec![e.a, e.b]],
+            label,
+            outline,
             group: 0,
             sized: false,
             color: None,
@@ -459,146 +455,210 @@ pub fn joint_table(cx: &Context<'_>) -> kmb_core::Table {
     };
     let xyz = |v: k::P3| format!("{:.3}, {:.3}, {:.3}", v[0], v[1], v[2]);
     // 止めたジョイントも出す(AI が組立の決まりを読む時に抜けないように)
+    // 輪で決まるジョイント(輪を閉じるジョイントの輪の中で、値を決めていない物)
+    let by_ring = |id: FeatureId| ring::by_ring(cx, id);
+    let joint_row = |id: FeatureId, suppressed: bool, j: Joint| {
+        let name = cx
+            .data
+            .feature(id)
+            .map_or_else(String::new, |f| f.name.clone());
+        let kind = joint::KINDS
+            .iter()
+            .find(|(k, _)| serde_json::to_value(j.kind).ok() == Some(json!(k)))
+            .map_or("?", |(_, l)| l);
+        let bodies: Vec<String> = moved_roots(cx, &j).into_iter().map(body).collect();
+        let k = j.kind;
+        // 動きごとに (使う, 名前, 値, 下限, 上限, 戻る位置)。値はどれも打った式のまま出す
+        let moves = [
+            (
+                k.turns(),
+                "角度",
+                &j.angle,
+                &j.angle_min,
+                &j.angle_max,
+                &j.angle_rest,
+            ),
+            (
+                k.slides(),
+                "距離",
+                &j.distance,
+                &j.distance_min,
+                &j.distance_max,
+                &j.distance_rest,
+            ),
+            (
+                k.slides_x(),
+                "X",
+                &j.slide_x,
+                &j.slide_x_min,
+                &j.slide_x_max,
+                &j.slide_x_rest,
+            ),
+            (
+                k.slides_y(),
+                "Y",
+                &j.slide_y,
+                &j.slide_y_min,
+                &j.slide_y_max,
+                &j.slide_y_rest,
+            ),
+            (
+                k.tilts(),
+                "傾き",
+                &j.tilt,
+                &j.tilt_min,
+                &j.tilt_max,
+                &j.tilt_rest,
+            ),
+            (
+                k.tilts(),
+                "ひねり",
+                &j.twist,
+                &j.twist_min,
+                &j.twist_max,
+                &j.twist_rest,
+            ),
+        ];
+        let moves: Vec<_> = moves.into_iter().filter(|m| m.0).collect();
+        let mut value: Vec<String> = moves.iter().map(|m| format!("{} {}", m.1, m.2)).collect();
+        if by_ring(id) && !suppressed {
+            // 打った式は解き始めの値。今の値は輪を閉じた値
+            let now =
+                kmb_interchange::animation::drive_of(cx.report, id).map_or_else(String::new, |d| {
+                    if d.slide {
+                        format!("。今 {:.3} mm", d.value)
+                    } else {
+                        format!("。今 {:.3} deg", d.value.to_degrees())
+                    }
+                });
+            value = vec![format!("輪で決まる(式 {}{now})", value.join("・"))];
+        }
+        let limits: Vec<String> = moves
+            .iter()
+            .filter(|m| !m.3.is_empty() || !m.4.is_empty())
+            .map(|m| {
+                let end = |v: &String| {
+                    if v.is_empty() {
+                        "制限なし".to_string()
+                    } else {
+                        v.clone()
+                    }
+                };
+                format!("{} {}〜{}", m.1, end(m.3), end(m.4))
+            })
+            .collect();
+        let rest: Vec<String> = moves
+            .iter()
+            .filter(|m| !m.5.is_empty())
+            .map(|m| format!("{} {}", m.1, m.5))
+            .collect();
+        let link = match (j.drive_by, j.link_joint) {
+            (joint::DriveBy::Link, Some(from)) => {
+                let from_name = |f: FeatureId| cx.data.feature(f).map_or("", |f| f.name.as_str());
+                let second = j.link_joint2.map_or(String::new(), |f2| {
+                    format!(
+                        "、「{}」#{} が {} 動く時に {} を足す",
+                        from_name(f2),
+                        f2.0,
+                        j.link_lead2,
+                        j.link_follow2
+                    )
+                });
+                format!(
+                    "「{}」#{} が {} 動く時に {}{second}{}",
+                    from_name(from),
+                    from.0,
+                    j.link_lead,
+                    j.link_follow,
+                    if j.link_flip { "(逆向き)" } else { "" }
+                )
+            }
+            _ => String::new(),
+        };
+        vec![
+            id.0.to_string(),
+            name,
+            kind.to_string(),
+            label(&j.moving),
+            j.base
+                .as_ref()
+                .map_or_else(|| "地面(動かない)".into(), label),
+            bodies.join("、"),
+            xyz(j.origin),
+            xyz(if j.flip {
+                [-j.axis[0], -j.axis[1], -j.axis[2]]
+            } else {
+                j.axis
+            }),
+            value.join("・"),
+            limits.join("・"),
+            rest.join("・"),
+            link,
+            if suppressed { "止めている" } else { "" }.into(),
+        ]
+    };
+    let closing_row = |id: FeatureId, suppressed: bool, c: ring::ClosingJoint| {
+        let name = cx
+            .data
+            .feature(id)
+            .map_or_else(String::new, |f| f.name.clone());
+        let kind = joint::KINDS
+            .iter()
+            .find(|(k, _)| serde_json::to_value(c.kind).ok() == Some(json!(k)))
+            .map_or("?", |(_, l)| l);
+        let bodies: Vec<String> = c
+            .riders
+            .iter()
+            .map(|r| body(body_root(cx.data, cx.registry, r.body)))
+            .collect();
+        let from_name = |f: FeatureId| {
+            format!(
+                "「{}」#{}",
+                cx.data.feature(f).map_or("", |f| f.name.as_str()),
+                f.0
+            )
+        };
+        let drivers: Vec<String> = c.drivers.iter().map(|d| from_name(*d)).collect();
+        let ring: Vec<String> = c
+            .side_b
+            .iter()
+            .chain(&c.side_c)
+            .map(|d| from_name(*d))
+            .collect();
+        vec![
+            id.0.to_string(),
+            name,
+            format!("輪を閉じる({kind})"),
+            label(&c.moving),
+            c.base
+                .as_ref()
+                .map_or_else(|| "地面(動かない)".into(), label),
+            bodies.join("、"),
+            xyz(c.frame.origin),
+            xyz(c.frame.z),
+            format!("輪のジョイント {}", ring.join("・")),
+            String::new(),
+            String::new(),
+            format!("値を決める側 {}", drivers.join("・")),
+            if suppressed { "止めている" } else { "" }.into(),
+        ]
+    };
     let rows = cx
         .data
         .features
         .iter()
-        .filter(|f| f.type_id == JOINT)
-        .filter_map(|f| {
-            Some((
+        .filter_map(|f| match f.type_id.as_str() {
+            JOINT => Some(joint_row(
                 f.id,
                 f.suppressed,
                 serde_json::from_value::<Joint>(f.data.clone()).ok()?,
-            ))
-        })
-        .map(|(id, suppressed, j)| {
-            let name = cx
-                .data
-                .feature(id)
-                .map_or_else(String::new, |f| f.name.clone());
-            let kind = joint::KINDS
-                .iter()
-                .find(|(k, _)| serde_json::to_value(j.kind).ok() == Some(json!(k)))
-                .map_or("?", |(_, l)| l);
-            let bodies: Vec<String> = moved_roots(cx, &j).into_iter().map(body).collect();
-            let k = j.kind;
-            // 動きごとに (使う, 名前, 値, 下限, 上限, 戻る位置)。値はどれも打った式のまま出す
-            let moves = [
-                (
-                    k.turns(),
-                    "角度",
-                    &j.angle,
-                    &j.angle_min,
-                    &j.angle_max,
-                    &j.angle_rest,
-                ),
-                (
-                    k.slides(),
-                    "距離",
-                    &j.distance,
-                    &j.distance_min,
-                    &j.distance_max,
-                    &j.distance_rest,
-                ),
-                (
-                    k.slides_x(),
-                    "X",
-                    &j.slide_x,
-                    &j.slide_x_min,
-                    &j.slide_x_max,
-                    &j.slide_x_rest,
-                ),
-                (
-                    k.slides_y(),
-                    "Y",
-                    &j.slide_y,
-                    &j.slide_y_min,
-                    &j.slide_y_max,
-                    &j.slide_y_rest,
-                ),
-                (
-                    k.tilts(),
-                    "傾き",
-                    &j.tilt,
-                    &j.tilt_min,
-                    &j.tilt_max,
-                    &j.tilt_rest,
-                ),
-                (
-                    k.tilts(),
-                    "ひねり",
-                    &j.twist,
-                    &j.twist_min,
-                    &j.twist_max,
-                    &j.twist_rest,
-                ),
-            ];
-            let moves: Vec<_> = moves.into_iter().filter(|m| m.0).collect();
-            let value: Vec<String> = moves.iter().map(|m| format!("{} {}", m.1, m.2)).collect();
-            let limits: Vec<String> = moves
-                .iter()
-                .filter(|m| !m.3.is_empty() || !m.4.is_empty())
-                .map(|m| {
-                    let end = |v: &String| {
-                        if v.is_empty() {
-                            "制限なし".to_string()
-                        } else {
-                            v.clone()
-                        }
-                    };
-                    format!("{} {}〜{}", m.1, end(m.3), end(m.4))
-                })
-                .collect();
-            let rest: Vec<String> = moves
-                .iter()
-                .filter(|m| !m.5.is_empty())
-                .map(|m| format!("{} {}", m.1, m.5))
-                .collect();
-            let link = match (j.drive_by, j.link_joint) {
-                (joint::DriveBy::Link, Some(from)) => {
-                    let from_name =
-                        |f: FeatureId| cx.data.feature(f).map_or("", |f| f.name.as_str());
-                    let second = j.link_joint2.map_or(String::new(), |f2| {
-                        format!(
-                            "、「{}」#{} が {} 動く時に {} を足す",
-                            from_name(f2),
-                            f2.0,
-                            j.link_lead2,
-                            j.link_follow2
-                        )
-                    });
-                    format!(
-                        "「{}」#{} が {} 動く時に {}{second}{}",
-                        from_name(from),
-                        from.0,
-                        j.link_lead,
-                        j.link_follow,
-                        if j.link_flip { "(逆向き)" } else { "" }
-                    )
-                }
-                _ => String::new(),
-            };
-            vec![
-                id.0.to_string(),
-                name,
-                kind.to_string(),
-                label(&j.moving),
-                j.base
-                    .as_ref()
-                    .map_or_else(|| "地面(動かない)".into(), label),
-                bodies.join("、"),
-                xyz(j.origin),
-                xyz(if j.flip {
-                    [-j.axis[0], -j.axis[1], -j.axis[2]]
-                } else {
-                    j.axis
-                }),
-                value.join("・"),
-                limits.join("・"),
-                rest.join("・"),
-                link,
-                if suppressed { "止めている" } else { "" }.into(),
-            ]
+            )),
+            ring::CLOSING_JOINT => Some(closing_row(
+                f.id,
+                f.suppressed,
+                serde_json::from_value::<ring::ClosingJoint>(f.data.clone()).ok()?,
+            )),
+            _ => None,
         })
         .collect();
     Table {
@@ -644,11 +704,14 @@ struct Links {
 }
 
 impl Links {
-    /// 前のジョイントの動きを順に掛けた物(`ids` の中の、タイムラインの順)。
-    fn pose(cx: &Context<'_>, ids: impl Iterator<Item = FeatureId>) -> k::Matrix4 {
+    /// 前のジョイントの動きを順に掛けた物(`ids` の中の、タイムラインの順)。読めない物は飛ばす。
+    fn pose(cx: &Context<'_>, ids: &[FeatureId]) -> k::Matrix4 {
         let mut pose = k::IDENTITY;
         for id in ids {
-            if let Some(m) = cx.output(id, "transform").and_then(joint::transform_of) {
+            if let Some(m) = cx
+                .output(*id, "transform")
+                .and_then(|v| joint::pose_part(v, ids))
+            {
                 pose = joint::mul(&m, &pose);
             }
         }
@@ -723,6 +786,43 @@ fn links(cx: &Context<'_>, moving: &Part, base: Option<&Part>) -> Result<Links, 
             });
         }
     }
+    // 土台を動かす輪を閉じるジョイントも、新しく一緒に動く物を、土台と同じ輪のジョイントの組で動かす
+    for (id, c) in ring::closing_data(cx) {
+        if !follows.contains(&id) {
+            continue;
+        }
+        let at = data.index_of(id).unwrap_or(usize::MAX);
+        let riding: Vec<FeatureId> = c
+            .riders
+            .iter()
+            .map(|r| body_root(data, cx.registry, r.body))
+            .collect();
+        let with: Vec<FeatureId> = c
+            .side_b
+            .iter()
+            .chain(&c.side_c)
+            .filter(|j| follows.contains(j))
+            .copied()
+            .collect();
+        let mut c2 = c.clone();
+        for r in &set {
+            if riding.contains(r) || data.index_of(*r).is_none_or(|i| i > at) {
+                continue;
+            }
+            let body = heir_before(data, cx.registry, cx.report, *r, Some(id));
+            c2.riders.push(ring::Rider {
+                body,
+                with: with.clone(),
+                attached: part::attached_to(data, cx.registry, cx.report, &[body]),
+            });
+        }
+        if c2 != c {
+            edits.push(Edit::SetData {
+                id,
+                data: serde_json::to_value(&c2).map_err(|e| e.to_string())?,
+            });
+        }
+    }
     let bodies = set
         .iter()
         .map(|r| heir_before(data, cx.registry, cx.report, *r, None))
@@ -734,13 +834,24 @@ fn links(cx: &Context<'_>, moving: &Part, base: Option<&Part>) -> Result<Links, 
     })
 }
 
+/// 新しいジョイントの名前(ジョイントと輪を閉じるジョイントを通して数える)。
+fn joint_name(cx: &Context<'_>) -> String {
+    format!(
+        "ジョイント{}",
+        cx.count_of(JOINT) + cx.count_of(ring::CLOSING_JOINT) + 1
+    )
+}
+
 /// ジョイント `j` を足す変更(前のジョイントの直し `edits` も一緒に)。
 fn insert_joint(
     cx: &Context<'_>,
     j: &Joint,
     mut edits: Vec<Edit>,
 ) -> Result<Outcome, kmb_core::Problem> {
-    let name = format!("ジョイント{}", cx.count_of(JOINT) + 1);
+    let name = joint_name(cx);
+    let mut j = j.clone();
+    j.attached = part::attached_to(cx.data, cx.registry, cx.report, &j.bodies);
+    let j = &j;
     log::info!(
         "{name} を作る({:?}・{:?}、動かすボディ {} 個、前のジョイント {} 個を直す)",
         j.how,
@@ -785,14 +896,21 @@ fn new_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         }
         _ => None,
     };
+    // 動かす部品がもう別のジョイントで動いている(輪になる)時は、輪を閉じるジョイントにする
+    if let Some(c) = ring::find(cx, &moving, base.as_ref(), (origin.point, origin.axis))? {
+        return ring::insert(cx, &c);
+    }
     let l = links(cx, &moving, base.as_ref())?;
     // クリックした軸は、動かす部品の今の位置にある: その部品を動かしている前のジョイントの動きを
     // 戻して、作った位置の軸にする(動いていなければそのまま。土台の動きは `follows` で掛け直す)
-    let pose = Links::pose(cx, rigid::movers(cx, &[moving_root]).into_iter());
+    let movers = rigid::movers(cx, &[moving_root]);
+    let pose = Links::pose(cx, &movers);
     let back = joint::rigid_inverse(&pose);
     let origin = Origin {
         point: k::transform_point(&back, origin.point),
         axis: joint::apply_dir(&back, origin.axis),
+        // 前のジョイントで動く部品の辺は、今の形が作った位置と違うので引き直さない(座標のまま)
+        at: origin.at.filter(|_| movers.is_empty()),
         ..origin
     };
     let mut j = joint::new_joint(moving, base, l.bodies, &origin);
@@ -866,12 +984,13 @@ fn new_snap_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     }
     let l = links(cx, &moving, Some(&base))?;
     // 部品 2 の原点は今の位置にある: 土台を動かしている前のジョイントの動きを戻す
-    let back = joint::rigid_inverse(&Links::pose(cx, l.follows.iter().copied()));
+    let back = joint::rigid_inverse(&Links::pose(cx, &l.follows));
     let to_frame = Frame {
         origin: k::transform_point(&back, to.frame.origin),
         z: joint::apply_dir(&back, to.frame.z),
         x: joint::apply_dir(&back, to.frame.x),
     };
+    let (from_at, to_at) = (from.anchor(), to.anchor());
     let mut j = joint::new_snap_joint(
         moving,
         Some(base),
@@ -882,6 +1001,11 @@ fn new_snap_joint(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     if let Some((a, flip)) = joint::touching_alignment(&from.frame, &to.frame) {
         j.align_angle = format!("{a} deg");
         j.align_flip = flip;
+    }
+    // 計算のたびに同じ面の同じ取り方から原点を引き直す(元を直したリンクの部品でも同じ面に付く)
+    if let Some(s) = j.snap.as_mut() {
+        s.from_at = from_at;
+        s.to_at = to_at;
     }
     j.follows = l.follows;
     insert_joint(cx, &j, l.edits)
@@ -1335,6 +1459,11 @@ impl Extension for AsmCommands {
                 fastener::name_of(cx, gid, &f),
                 f.places.len()
             ));
+        }
+        if e.type_id == JOINT
+            && let Some(text) = ring::summary(cx, id)
+        {
+            return Some(text);
         }
         if e.type_id == constraint::CONSTRAINT {
             let c: constraint::Constraint = serde_json::from_value(e.data.clone()).ok()?;

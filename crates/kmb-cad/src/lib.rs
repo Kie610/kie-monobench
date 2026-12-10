@@ -5,6 +5,7 @@
 
 pub mod axis;
 mod chain;
+pub mod cylinder;
 mod face_profile;
 mod flush;
 mod inspect;
@@ -829,6 +830,12 @@ pub fn detached_join(
     (pieces(kernel, after)? > pieces(kernel, before)?).then(|| {
         "結合した形が対象のボディに付かず、離れた塊のまま同じボディに入っています。位置か大きさを見直してください".into()
     })
+}
+
+/// 形の離れた塊の数([`pieces`] と同じ数え方)。網が作れなければ `None`。切り取りで塊が
+/// 消えた・分かれたのを知らせる機能が使う。
+pub fn piece_count(kernel: &dyn kmb_core::Kernel, shape: ShapeHandle) -> Option<usize> {
+    pieces(kernel, shape)
 }
 
 /// 形の網の、頂点でつながる三角形の組の数(離れた塊ごとに 1 つ。空洞の殻も 1 つに数える)。

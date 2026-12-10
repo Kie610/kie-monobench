@@ -14,6 +14,9 @@ const BOX: &str = "test.placement_box@1";
 struct BoxShape {
     at: [f64; 3],
     size: [f64; 3],
+    /// 面の名前の頭(変えると、作り直した箱として面の名前がみな変わる)
+    #[serde(default)]
+    tag: Option<String>,
 }
 
 impl Feature for BoxShape {
@@ -48,7 +51,7 @@ impl Feature for BoxShape {
         };
         let shape = ctx
             .kernel()
-            .extrude(&profile, 0.0, h, "box")
+            .extrude(&profile, 0.0, h, self.tag.as_deref().unwrap_or("box"))
             .map_err(|e| EvalError::Kernel(e.to_string()))?;
         Ok(Outputs::from([("body".into(), Value::Shape(shape))]))
     }
@@ -58,6 +61,8 @@ struct Bench {
     doc: Document,
     modules: Modules,
     report: RecomputeReport,
+    /// 計算できない機能があっても止めない(誤りを確かめる試験)
+    lenient: bool,
 }
 
 impl Bench {
@@ -80,6 +85,7 @@ impl Bench {
             doc: Document::new(),
             modules,
             report: Default::default(),
+            lenient: false,
         };
         b.recompute();
         b
@@ -90,10 +96,12 @@ impl Bench {
             .doc
             .recompute(&self.modules.registry, self.modules.kernel.as_ref());
         assert!(
-            self.report
-                .features
-                .iter()
-                .all(|f| matches!(f.status, FeatureStatus::Ok { .. })),
+            self.lenient
+                || self
+                    .report
+                    .features
+                    .iter()
+                    .all(|f| matches!(f.status, FeatureStatus::Ok { .. })),
             "{:?}",
             self.report
         );
@@ -150,8 +158,16 @@ impl Bench {
                 ..self.cx()
             },
         )?;
-        let Outcome::Change { label, edits } = outcome else {
-            panic!("文書を変える操作")
+        let (label, edits) = match outcome {
+            Outcome::Change { label, edits } => (label, edits),
+            // リンクで挿入は時間のかかる仕事で、終わりに変更を返す
+            Outcome::Job(job) => {
+                let c = job(&kmb_core::JobControl::new())
+                    .change
+                    .expect("文書を変える仕事")?;
+                (c.label, c.edits)
+            }
+            _ => panic!("文書を変える操作"),
         };
         let ids = self.doc.apply_edits(&label, edits).unwrap();
         self.recompute();
@@ -174,8 +190,16 @@ impl Bench {
                 ..self.cx()
             },
         )?;
-        let Outcome::Change { label, edits } = outcome else {
-            panic!("文書を変える操作")
+        let (label, edits) = match outcome {
+            Outcome::Change { label, edits } => (label, edits),
+            // リンクで挿入は時間のかかる仕事で、終わりに変更を返す
+            Outcome::Job(job) => {
+                let c = job(&kmb_core::JobControl::new())
+                    .change
+                    .expect("文書を変える仕事")?;
+                (c.label, c.edits)
+            }
+            _ => panic!("文書を変える操作"),
         };
         let ids = self.doc.apply_edits(&label, edits).unwrap();
         self.recompute();
@@ -614,5 +638,155 @@ fn two_links_of_one_source_keep_the_joint_on_the_same_component() {
     );
     assert!(near(center(b.bounds(right[1])), [54.0, 2.0, 2.0]));
     assert!(near(center(b.bounds(left[1])), [4.0, 2.0, 1.5]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// ボディ `f` の、外向きが `n` でいちばん先にある平らな面の名前。
+fn face_toward(b: &Bench, f: FeatureId, n: [f64; 3]) -> String {
+    let Some(Value::Shape(h)) = b.cx().output(f, "body").cloned() else {
+        panic!("ボディ {f:?} の形がありません")
+    };
+    b.modules
+        .kernel
+        .faces(h)
+        .unwrap()
+        .into_iter()
+        .filter_map(|x| Some((x.planar?, x.name)))
+        .filter(|(p, _)| k::dot(k::normalize(p.normal), n) > 0.99)
+        .max_by(|(p, _), (q, _)| k::dot(p.point, n).total_cmp(&k::dot(q.point, n)))
+        .unwrap()
+        .1
+}
+
+/// ボディ `f` の面 `face` の上の原点の候補のうち、名前が `label` の物。
+fn snap_pick(b: &Bench, f: FeatureId, face: &str, label: &str) -> serde_json::Value {
+    crate::snap::choices(
+        &b.cx(),
+        &kmb_core::FacePick {
+            feature: f,
+            face: face.into(),
+        },
+    )
+    .into_iter()
+    .find(|c| c.label == label)
+    .unwrap_or_else(|| panic!("面 {face} に {label} がありません"))
+    .value
+}
+
+fn z_range(b: &Bench, f: FeatureId) -> [f64; 2] {
+    let r = b.bounds(f);
+    [r.0[2], r.1[2]]
+}
+
+#[test]
+fn link_update_keeps_the_joint_on_the_same_face_and_stops_when_the_face_is_gone() {
+    let dir = scratch("joint-face");
+    let path = dir.join("source.json");
+    let mut source = Bench::new();
+    let original = source.add_box([0.0; 3], [8.0, 4.0, 2.0]);
+    std::fs::write(&path, source.doc.to_json()).unwrap();
+    let mut b = Bench::new();
+    let base = b.add_box([20.0, 0.0, 0.0], [10.0, 10.0, 1.0]);
+    let link = b
+        .run_file(crate::link::LINK_INSERT, json!({}), None, Some(&path))
+        .unwrap();
+    let body = link[1];
+    // リンクした箱の上の面を、土台の上の面に向かい合わせで合わせる(箱は裏返って土台に載る)
+    let top = face_toward(&b, body, [0.0, 0.0, 1.0]);
+    let from = snap_pick(&b, body, &top, "面の中心");
+    let to = snap_pick(
+        &b,
+        base,
+        &face_toward(&b, base, [0.0, 0.0, 1.0]),
+        "面の中心",
+    );
+    let j = b
+        .run(NEW_SNAP_JOINT, json!({"from": from, "to": to}))
+        .unwrap()[0];
+    assert!(
+        near2(z_range(&b, body), [1.0, 3.0]),
+        "{:?}",
+        z_range(&b, body)
+    );
+    // 元の部品の箱を高くする: 選んだ上の面は同じ面のまま上がる
+    source.set(original, json!({"at":[0,0,0],"size":[8,4,3]}));
+    std::fs::write(&path, source.doc.to_json()).unwrap();
+    b.run_file(crate::link::LINK_UPDATE, json!({}), Some(link[0]), None)
+        .unwrap();
+    assert!(
+        near2(z_range(&b, body), [1.0, 4.0]),
+        "上の面が土台に付いたまま: {:?}",
+        z_range(&b, body)
+    );
+    // 元の部品の箱を作り直す(面の名前がみな変わる): 別の面に付け替えず、ジョイントだけを誤りにする
+    source.set(original, json!({"at":[0,0,0],"size":[8,4,3],"tag":"other"}));
+    std::fs::write(&path, source.doc.to_json()).unwrap();
+    b.lenient = true;
+    b.run_file(crate::link::LINK_UPDATE, json!({}), Some(link[0]), None)
+        .unwrap();
+    let status = |id: FeatureId| {
+        b.report
+            .features
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.status.clone())
+            .unwrap()
+    };
+    let FeatureStatus::Error { message } = status(j) else {
+        panic!("面が無いジョイントは誤り: {:?}", status(j))
+    };
+    assert!(message.contains(&top), "消えた面の名前を出す: {message}");
+    assert!(matches!(status(link[0]), FeatureStatus::Ok { .. }));
+    assert!(matches!(status(base), FeatureStatus::Ok { .. }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn near2(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
+}
+
+#[test]
+fn link_update_keeps_the_as_built_axis_on_the_same_edge() {
+    let dir = scratch("joint-edge");
+    let path = dir.join("source.json");
+    let mut source = Bench::new();
+    let original = source.add_box([0.0; 3], [8.0, 4.0, 2.0]);
+    std::fs::write(&path, source.doc.to_json()).unwrap();
+    let mut b = Bench::new();
+    let link = b
+        .run_file(crate::link::LINK_INSERT, json!({}), None, Some(&path))
+        .unwrap();
+    let body = link[1];
+    // 箱の上の面の、Y = 4 の X の向きの辺を蝶番の軸にする
+    let top = face_toward(&b, body, [0.0, 0.0, 1.0]);
+    let origin = crate::origin_choices(&Context {
+        picked: Some(&kmb_core::FacePick {
+            feature: body,
+            face: top,
+        }),
+        ..b.cx()
+    })
+    .into_iter()
+    .map(|c| c.value)
+    .find(|v| {
+        let (p, a) = (&v["point"], &v["axis"]);
+        (p[2].as_f64().unwrap() - 2.0).abs() < 1e-6
+            && (p[1].as_f64().unwrap() - 4.0).abs() < 1e-6
+            && a[0].as_f64().unwrap().abs() > 0.99
+    })
+    .expect("上の面の X の向きの辺");
+    let j = b.run(NEW_JOINT, json!({"origin": origin})).unwrap()[0];
+    let drive = |b: &Bench| kmb_interchange::animation::drive_of(&b.report, j).unwrap();
+    assert!((drive(&b).origin[2] - 2.0).abs() < 1e-6);
+    // 箱を高くすると、同じ辺(上の面の縁)は z = 3 に上がり、軸も付いて上がる
+    source.set(original, json!({"at":[0,0,0],"size":[8,4,3]}));
+    std::fs::write(&path, source.doc.to_json()).unwrap();
+    b.run_file(crate::link::LINK_UPDATE, json!({}), Some(link[0]), None)
+        .unwrap();
+    let o = drive(&b).origin;
+    assert!(
+        (o[2] - 3.0).abs() < 1e-6 && (o[1] - 4.0).abs() < 1e-6,
+        "軸が同じ辺に付いたまま: {o:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
