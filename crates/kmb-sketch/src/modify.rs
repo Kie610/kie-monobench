@@ -514,6 +514,10 @@ impl Sketch {
             }
             _ => {}
         }
+        let origin = self.split_from.get(&target).copied().unwrap_or(target);
+        for p in &pieces {
+            self.split_from.insert(*p, origin);
+        }
         self.retarget_pieces(target, &pieces);
         self.replace_curve(target, pieces[0]);
         pieces

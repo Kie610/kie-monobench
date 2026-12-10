@@ -29,6 +29,7 @@ pub mod ink;
 pub mod motion;
 pub mod role;
 pub mod segment;
+pub mod split;
 pub mod thread;
 pub mod visibility;
 pub mod wrap;

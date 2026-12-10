@@ -792,6 +792,11 @@ pub struct Sketch {
     /// 参照できる。[`crate::names`])
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub dim_names: std::collections::BTreeMap<ConstraintId, String>,
+    /// 破断で分けた片から、分ける前の一番元の線への対応。押し出しなどが領域を名前で選んだ後に線を
+    /// 破断しても、片を元の線の続きとして探せるようにする(片を消しても対応は残す。消した片が
+    /// 選んだ領域の名前に入っていることがあるため)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub split_from: std::collections::BTreeMap<EntityId, EntityId>,
     /// 次に配る番号の控え([`NextIds`])
     #[serde(default, skip_serializing_if = "NextIds::is_unset")]
     pub next_ids: NextIds,
@@ -836,6 +841,8 @@ struct SketchFile {
     #[serde(default)]
     dim_names: std::collections::BTreeMap<ConstraintId, String>,
     #[serde(default)]
+    split_from: std::collections::BTreeMap<EntityId, EntityId>,
+    #[serde(default)]
     next_ids: NextIds,
 }
 
@@ -850,6 +857,7 @@ impl From<SketchFile> for Sketch {
             centerlines: f.centerlines,
             patterns: f.patterns,
             dim_names: f.dim_names,
+            split_from: f.split_from,
             next_ids: f.next_ids,
         };
         s.upgrade();

@@ -34,6 +34,7 @@ pub(crate) fn rectangle(width: &str, height: &str) -> Sketch {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -142,6 +143,7 @@ fn circle_tangent_and_arc() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -217,6 +219,7 @@ fn angle_parallel_perpendicular_midpoint() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -547,6 +550,7 @@ fn profile_of_reversed_drawing_is_counter_clockwise() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -742,6 +746,7 @@ fn keyhole() -> Sketch {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -877,6 +882,7 @@ fn a_line_across_a_rectangle_splits_it_and_dangling_ends_are_dropped() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -921,6 +927,7 @@ fn two_overlapping_circles_make_three_faces() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
