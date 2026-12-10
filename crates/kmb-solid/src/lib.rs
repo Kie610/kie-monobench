@@ -104,6 +104,7 @@ mod tests;
 mod text_outline_tests;
 mod text_tests;
 mod thread_tests;
+mod unreached_tests;
 mod wrap_tests;
 
 #[cfg(test)]

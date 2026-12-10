@@ -985,11 +985,15 @@ impl Feature for Extrude {
             });
         }
         let body = body.ok_or_else(|| EvalError::InvalidData("道具がありません".into()))?;
-        if op == Operation::Join
-            && let Some(t) = self.target
-            && let Some(w) = kmb_cad::detached_join(kernel, body_of(ctx, t)?, body)
-        {
-            warnings.push(w);
+        let mut unreached = None;
+        if let Some(t) = self.target.filter(|_| op != Operation::New) {
+            let before = body_of(ctx, t)?;
+            if op == Operation::Join
+                && let Some(w) = kmb_cad::detached_join(kernel, before, body)
+            {
+                warnings.push(w);
+            }
+            unreached = kmb_cad::unreached(kernel, op, before, body);
         }
         let mut preview: Option<kmb_core::ToolPreview> = None;
         let mut parts = Vec::new();
@@ -1033,6 +1037,9 @@ impl Feature for Extrude {
         warnings.retain(|w| seen.insert(w.clone()));
         if !warnings.is_empty() {
             kmb_core::add_warnings(&mut out, warnings);
+        }
+        if let Some(m) = unreached {
+            kmb_core::add_warning_messages(&mut out, vec![m]);
         }
         Ok(out)
     }

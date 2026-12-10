@@ -15,6 +15,7 @@
 # feature-solid-import-iges-tip = Read IGES surfaces and solids, retaining open sheets and reporting faces that cannot be read.
 
 # TODO: feature-tool-clearance-warning
+# TODO: feature-boolean-unreached-warning
 
 # feature-mech-cam = Cam
 # feature-mech-cam-tip = Build cam and follower profiles from a displacement diagram and extrude them as separate bodies
