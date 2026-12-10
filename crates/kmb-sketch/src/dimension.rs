@@ -169,15 +169,21 @@ pub fn measure(sketch: &Sketch, sol: &Solution, kind: &K) -> Option<f64> {
     })
 }
 
-/// 測った値を寸法の式にする(長さは `mm`、角度は `deg`。小数 3 桁まで)。
-fn value_text(kind: &K, v: f64) -> String {
-    let (v, unit) = if kind.is_angle() {
-        (v.to_degrees(), "deg")
+/// 測った値を寸法の式にする。長さは表示の単位(`kmb_core::display_unit`)で、mm にして
+/// 0.001 mm まで残る桁で書く(例 `25.4 mm`、インチの設定では `1 in`)。角度は `deg` で
+/// 小数 3 桁まで。
+pub(crate) fn value_text(kind: &K, v: f64) -> String {
+    let (v, unit, digits) = if kind.is_angle() {
+        (v.to_degrees(), "deg", 3)
     } else {
-        (v, "mm")
+        let u = kmb_core::display_unit();
+        let digits = 3 + u.mm().log10().ceil().max(0.0) as usize;
+        (u.from_mm(v), u.name(), digits)
     };
-    let s = format!("{v:.3}");
-    format!("{} {unit}", s.trim_end_matches('0').trim_end_matches('.'))
+    let s = format!("{v:.digits$}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    let s = if s == "-0" { "0" } else { s };
+    format!("{s} {unit}")
 }
 
 /// 寸法の式に `value` を書き込んだ寸法。

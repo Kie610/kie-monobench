@@ -1097,3 +1097,35 @@ fn closed_curves_and_conics_break_too() {
     assert_eq!(pieces.len(), 2);
     assert!(solve_plain(&u).max_residual < 1e-7);
 }
+
+#[test]
+fn a_line_extended_onto_another_lines_end_joins_that_end() {
+    // 右へ延ばした先が、縦の線分の下の端そのもの
+    let mut s = Sketch::default();
+    let l = line(&mut s, [0.0, 0.0], [5.0, 0.0]);
+    let w = line(&mut s, [10.0, 0.0], [10.0, 8.0]);
+    let (corner, _) = line_ends(&s, w);
+    let points = s.entities.len();
+    assert!(s.extend(l, [4.0, 0.0]));
+    let (_, b) = line_ends(&s, l);
+    assert_eq!(b, corner, "縦の線分の端の点につなぐ");
+    assert_eq!(
+        s.entities.len(),
+        points - 1,
+        "新しい点を作らず、前の端の点は消す"
+    );
+    assert!(
+        !s.constraints
+            .iter()
+            .any(|c| matches!(c.kind, ConstraintKind::PointOnLine { .. })),
+        "端点を使うので線上の拘束は要らない"
+    );
+    // 途中に当たる時は今のまま(線上の点)
+    let (mut s, l, w) = walls();
+    assert!(s.extend(l, [4.0, 0.0]));
+    let (_, b) = line_ends(&s, l);
+    assert!(s.constraints.iter().any(|c| matches!(
+        c.kind,
+        ConstraintKind::PointOnLine { point, line } if point == b && line == w
+    )));
+}

@@ -601,6 +601,25 @@ fn sketch_outputs_profile_slot() {
 }
 
 #[test]
+fn a_dimension_value_is_written_in_the_display_unit() {
+    let s = rectangle("w", "h");
+    let v = values(&s, &[(6, 40.0), (7, 25.4)]);
+    let sol = solve(&s, &v).unwrap();
+    let kind = dimension_for(&s, &sol, &[e(14)]).unwrap();
+    kmb_core::set_display_unit(kmb_core::LengthUnit::In);
+    let inch = preview_dimension(&s, &v, &kind).unwrap().text;
+    // 自動の寸法も同じ書き方
+    let auto = crate::dimension::value_text(&kind, 10.0);
+    kmb_core::set_display_unit(kmb_core::LengthUnit::Mm);
+    assert_eq!(inch, "1 in");
+    assert_eq!(auto, "0.3937 in");
+    assert_eq!(preview_dimension(&s, &v, &kind).unwrap().text, "25.4 mm");
+    // 式の値は mm に直した数のまま
+    let q = kmb_core::eval_str(&inch, &|_| None).unwrap();
+    assert!((q.value - 25.4).abs() < 1e-9, "{q:?}");
+}
+
+#[test]
 fn a_dimension_already_determined_is_previewed_as_a_reference() {
     use ConstraintKind as K;
     let s = rectangle("w", "h");
@@ -1562,4 +1581,24 @@ fn dragging_a_tangent_line_moves_its_contact_only_as_required_by_constraints() {
         sol.points[&contact][0] < -1.0,
         "接線の拘束に従って円弧の上を移る"
     );
+}
+
+#[test]
+fn an_ordinary_line_is_hit_before_a_construction_line_on_top_of_it() {
+    let mut s = Sketch::default();
+    // 補助線を先に作る(作った順では補助線が先に来る)
+    let (a, b) = (s.add_point(0.0, 0.0), s.add_point(10.0, 0.0));
+    let aux = s.add_line(a, b);
+    s.toggle_construction(aux);
+    let (c, d) = (s.add_point(0.0, 0.0), s.add_point(10.0, 0.0));
+    let line = s.add_line(c, d);
+    let v = dimension_values(&s, &|_| None).unwrap();
+    let sol = solve(&s, &v).unwrap();
+    assert_eq!(s.hit_test(&sol, 5.0, 0.1, 0.5).unwrap().entity, line);
+    let hits: Vec<EntityId> = s
+        .hits(&sol, 5.0, 0.1, 0.5)
+        .into_iter()
+        .map(|h| h.entity)
+        .collect();
+    assert_eq!(hits, [line, aux]);
 }

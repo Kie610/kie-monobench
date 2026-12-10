@@ -123,6 +123,17 @@ pub(crate) fn aimed(editor: &Editor, w: [f64; 2]) -> [f64; 2] {
             (Some(len), None) => along(len),
             (None, None) => w,
         },
+        // 中点の線分: 中点から端へ、全長の半分。角度は X 軸から
+        (Tool::MidpointLine, _) => {
+            let u = h.fixed("角度").map_or(u, |deg| {
+                let (sin, cos) = deg.to_radians().sin_cos();
+                [cos, sin]
+            });
+            let half = h
+                .fixed("長さ")
+                .map_or((dx * u[0] + dy * u[1]).max(0.0), |v| v / 2.0);
+            [s[0] + u[0] * half, s[1] + u[1] * half]
+        }
         (Tool::Circle, 1) => h.fixed("直径").map_or(w, |v| along(v / 2.0)),
         // 長穴の 2 つ目: 全長は反対の先、中心からの長穴は片方の端の中心(中心の間の半分)
         (Tool::OverallSlot, 1) => h.fixed("全長").map_or(w, along),

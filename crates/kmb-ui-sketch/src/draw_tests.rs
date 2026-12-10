@@ -51,6 +51,33 @@ fn the_second_line_angle_is_measured_from_the_previous_line() {
 }
 
 #[test]
+fn midpoint_line_takes_the_typed_length_and_angle() {
+    let mut h = empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::MidpointLine);
+    h.run();
+    click_at(&mut h, [1.19, 11.15]);
+    move_to(&mut h, [6.4, 11.15]);
+    h.run();
+    // 全長 30 と、Tab で角度 90 を打って Enter
+    type_text(&mut h, "30");
+    press_key(&mut h, egui::Key::Tab);
+    type_text(&mut h, "90");
+    press_enter(&mut h);
+    let ls = lines(&h);
+    assert_eq!(ls.len(), 1);
+    let (p, q) = line_ends(&h, ls[0]);
+    let (d0, d1) = (q[0] - p[0], q[1] - p[1]);
+    assert!((d0.hypot(d1) - 30.0).abs() < 1e-6, "長さ {}", d0.hypot(d1));
+    assert!(d0.abs() < 1e-6, "縦の線 {d0} {d1}");
+    // 打った長さが寸法として残る
+    let s = current_sketch(h.state());
+    assert!(s.constraints.iter().any(|c| matches!(
+        &c.kind,
+        kmb_sketch::ConstraintKind::Length { line, value } if *line == ls[0] && value == "30 mm"
+    )));
+}
+
+#[test]
 fn dragging_from_the_line_end_draws_a_tangent_arc_and_the_line_continues() {
     let mut h = empty_sketch();
     editor(h.state_mut()).set_tool(Tool::Line);

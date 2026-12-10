@@ -69,7 +69,10 @@ impl Field {
 /// 道具と段ごとの欄(名前と種類)。欄のない道具・段は `None`。
 pub(crate) fn spec(tool: Tool, step: usize) -> Option<&'static [(&'static str, Unit)]> {
     Some(match (tool, step) {
-        (Tool::Line, s) if s >= 1 => &[("長さ", Unit::Mm), ("角度", Unit::Deg)],
+        // 中点の線分の長さは全長(中点から端までの 2 倍)
+        (Tool::Line | Tool::MidpointLine, s) if s >= 1 => {
+            &[("長さ", Unit::Mm), ("角度", Unit::Deg)]
+        }
         (Tool::Circle | Tool::TwoPointCircle, 1) => &[("直径", Unit::Mm)],
         (Tool::Rectangle | Tool::CenterRectangle, 1) => &[("幅", Unit::Mm), ("高さ", Unit::Mm)],
         (Tool::RoundedRectangle, 1) => {
@@ -444,6 +447,22 @@ mod tests {
             "固定した値があれば Enter で作る"
         );
         assert_eq!(h.dim("幅").as_deref(), Some("4 mm"));
+    }
+
+    #[test]
+    fn midpoint_line_has_length_and_angle_and_tab_locks_them() {
+        let mut h = Hud::default();
+        h.sync(Tool::MidpointLine, 0);
+        assert!(h.fields.is_empty(), "中点を決める前は欄が無い");
+        h.sync(Tool::MidpointLine, 1);
+        h.keys(&[egui::Event::Text("30".into()), key(egui::Key::Tab, false)]);
+        assert!(h.fields[0].locked);
+        assert_eq!(h.active, 1);
+        assert_eq!(h.fixed("長さ"), Some(30.0));
+        h.keys(&[egui::Event::Text("90".into())]);
+        assert_eq!(h.keys(&[key(egui::Key::Enter, false)]), Key::Enter);
+        assert_eq!(h.dim("長さ").as_deref(), Some("30 mm"));
+        assert_eq!(h.dim("角度").as_deref(), Some("90 deg"));
     }
 
     #[test]

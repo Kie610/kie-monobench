@@ -295,6 +295,7 @@ impl Sketch {
 
     /// 曲線 `target`(線分・円弧・楕円弧)の、`at` に近い端を、延ばした先で次に当たる曲線まで
     /// 延ばす(スケッチの延長)。延ばした端は新しい点にして、当たった曲線の上に拘束する。
+    /// 当たった所が曲線の端の点そのものなら、新しい点を作らずその端の点につなぐ。
     /// 前の端の点は、ほかに使われていなければ消す(その点への拘束も落ちる)。線分の長さの寸法と
     /// 長さの等しい拘束は、長さが変わるので外す。当たる物がない(円・スプライン・円錐曲線も)
     /// なら何もせず偽を返す。
@@ -302,8 +303,21 @@ impl Sketch {
         let Some(r) = self.reach(target, at) else {
             return false;
         };
-        let m = self.add_point(r.to[0], r.to[1]);
-        self.attach(m, r.by);
+        // 行き先が当たった曲線の端の点そのもの: その点を使う(線の途中なら新しい点を線上に)
+        let corner = self
+            .entity(r.by)
+            .and_then(Entity::ends)
+            .into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .find(|p| *p != r.end && self.pos(*p).is_some_and(|q| len(sub(q, r.to)) < 1e-6));
+        let m = match corner {
+            Some(p) => p,
+            None => {
+                let m = self.add_point(r.to[0], r.to[1]);
+                self.attach(m, r.by);
+                m
+            }
+        };
         let swap = |p: &mut EntityId| {
             if *p == r.end {
                 *p = m;
