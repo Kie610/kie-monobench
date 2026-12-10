@@ -206,6 +206,17 @@ impl Payload for SolveDiagnosis {
     const TYPE: &'static str = "sketch.diagnosis@1";
 }
 
+/// 破断で分けた片と元の線の対応を、出力の線の名前(`e21` → `e13`)にしたもの。
+fn split_curves(sketch: &Sketch) -> kmb_interchange::split::SplitCurves {
+    kmb_interchange::split::SplitCurves(
+        sketch
+            .split_from
+            .iter()
+            .map(|(piece, origin)| (format!("e{}", piece.0), format!("e{}", origin.0)))
+            .collect(),
+    )
+}
+
 /// 出力の値から、補助線も含めた線を取り出す。
 pub fn paths_of(v: &Value) -> Option<Vec<(EntityId, kmb_core::Segment)>> {
     Paths::from_value(v).map(|p| p.0)
@@ -404,6 +415,10 @@ impl Feature for Sketch {
             ("curves".to_string(), curves.to_value()),
             ("paths".to_string(), paths.to_value()),
             ("items".to_string(), items.to_value()),
+            (
+                kmb_interchange::split::SPLIT_OUTPUT.to_string(),
+                split_curves(sketch).to_value(),
+            ),
         ]
         .into();
         if let Some(reason) = inconsistency_reason(sketch, &solution) {
@@ -547,6 +562,8 @@ mod io_tests;
 mod names_tests;
 #[cfg(test)]
 mod projected_outline_tests;
+#[cfg(test)]
+mod region_split_tests;
 #[cfg(test)]
 mod section_tests;
 #[cfg(test)]
