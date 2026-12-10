@@ -765,6 +765,7 @@ pub fn register(reg: &mut Registry) {
         .collect();
     reg.register_described(
         kmb_core::Descriptor::new(GEAR, kmb_core::category::SKETCH, "歯車の輪郭")
+            .role(kmb_interchange::role::kind::GEAR_OUTLINE)
             .icon("gears")
             .hint("平面の上に歯車の輪郭を置く。モジュールと歯数から歯の形を作り、押し出し・2D 輪郭の加工・レーザーにそのまま使える")
             .aliases("はぐるま gear ぎあ へいはぐるま spur いんぼりゅーと involute")

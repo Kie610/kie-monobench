@@ -142,6 +142,10 @@ pub mod kind {
     /// 同じ部品を写さずに別の位置に置く(出現)。データ `{"of": 元のボディ, "place": [行列 16 個]}`
     /// (行の順。元の定義の座標から置き場所へ)。画面の部品の複製が、元を直すと付いて来る写しに使う
     pub const OCCURRENCE: KindRole = KindRole("occurrence");
+    /// 歯車の輪郭(諸元を出力 `gear` に出す元)。データの `phase`(1 枚目の歯の向きの式)・`x`・`y`
+    /// (平面の上の中心の式)・`anchor`(中心の点のあるスケッチ。あれば中心はその点で決まる)を読み書きできる。
+    /// 組立の歯車のかみ合わせが、2 つ目の歯車の回す角と中心を直すのに使う
+    pub const GEAR_OUTLINE: KindRole = KindRole("gear_outline");
 
     /// 全部(名前の重なりの試験に使う)。
     pub const ALL: &[KindRole] = &[
@@ -151,6 +155,7 @@ pub mod kind {
         COMPONENT_POSITION,
         DECAL,
         OCCURRENCE,
+        GEAR_OUTLINE,
     ];
 }
 
