@@ -1,6 +1,6 @@
 //! かさ歯車のボディ(kmb-cad-gear)の試験。確かめること: 外端の断面を頂点へ縮めてつないだ体積が錐台の
 //! 体積(外端の面積 × 頂点までの高さ / 3 × (1 − k³))で、ボスの円柱が足されること、諸元に円錐の角と
-//! 相手の歯数が入ること、歯の幅が R/3 を超えると注意が出ること。
+//! 相手の歯数が入ること。truck ではロフトに対応していない誤りになること。
 
 use super::tests::{TestKernel, assert_ok, close, final_mass, registry};
 use kmb_core::{FeatureStatus, Payload, Profile};
@@ -43,6 +43,12 @@ fn a_bevel_gear_body_is_a_frustum_toward_the_apex_with_a_boss() {
     let mut doc = b.finish("かさ歯車");
     let reg = registry();
     let report = doc.recompute(&reg, &*k);
+    if k.is_truck() {
+        // truck はロフトを作れないので、ボディは「対応していない」誤りで止まる
+        let status = format!("{:?}", report.feature(e));
+        assert!(status.contains("対応していません"), "{status}");
+        kmb_contract::skip!("truck はロフトに対応していない");
+    }
     assert_ok(&report);
     let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(g) else {
         unreachable!()
