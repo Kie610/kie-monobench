@@ -57,6 +57,17 @@ pub enum SpokeSection {
     Cross,
 }
 
+/// 輪郭のどの部分をボディにするか。がんぎ車は車とアンカーを別のボディにする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// 歯車(がんぎ車では車)
+    #[default]
+    Wheel,
+    /// がんぎ車と組むアンカー(輪郭の出力 `anchor`)
+    Anchor,
+}
+
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -71,7 +82,10 @@ fn width_default() -> String {
 pub struct GearBody {
     /// 歯車の輪郭の機能
     pub gear: FeatureId,
-    /// 歯の幅。空欄なら鎖車は鎖幅から決め、ほかの歯車は 10 mm。
+    /// ボディにする部分(がんぎ車の時だけアンカーを選べる)
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub part: Part,
+    /// 歯の幅(アンカーでは厚さ)。空欄なら鎖車は鎖幅から決め、ほかの歯車は 10 mm。
     #[serde(default = "width_default", skip_serializing_if = "String::is_empty")]
     pub width: String,
     /// 腕(ウェブ)の厚さ(空なら歯の幅)
@@ -102,6 +116,7 @@ impl GearBody {
     pub fn new(gear: FeatureId) -> Self {
         GearBody {
             gear,
+            part: Part::Wheel,
             width: width_default(),
             web: None,
             boss: None,
@@ -129,6 +144,62 @@ impl GearBody {
     }
 }
 
+impl GearBody {
+    /// アンカーのボディ: 輪郭の `anchor` を厚さだけ押し出す。歯車ではないので諸元は出さない。
+    fn anchor(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        let spec = GearSpec::from_value(ctx.output(self.gear, GEAR_OUTPUT)?).ok_or_else(|| {
+            EvalError::InvalidData(format!("{} は歯車の輪郭ではありません", self.gear))
+        })?;
+        if spec.kind != kmb_interchange::GearKind::EscapeWheel {
+            return Err(EvalError::InvalidData(
+                "アンカーのボディは、種類ががんぎ車の輪郭から作ってください".into(),
+            ));
+        }
+        let profile = Profile::from_value(ctx.output(self.gear, crate::ANCHOR_OUTPUT)?)
+            .ok_or_else(|| EvalError::InvalidData("アンカーの輪郭がありません".into()))?;
+        let width = if self.width.trim().is_empty() {
+            10.0
+        } else {
+            length(ctx, &self.width, "アンカーの厚さ")?
+        };
+        if !width.is_finite() || width <= 0.0 {
+            return Err(EvalError::InvalidData(
+                "アンカーの厚さは 0 より大きくしてください".into(),
+            ));
+        }
+        let mut warnings = Vec::new();
+        for (src, what) in [
+            (&self.web, "腕の厚さ"),
+            (&self.boss, "ボスの長さ"),
+            (&self.groove, "中央の溝の幅"),
+        ] {
+            if src.as_ref().is_some_and(|s| !s.trim().is_empty()) {
+                warnings.push(format!("{what}はアンカーでは使いません"));
+            }
+        }
+        if self.herringbone {
+            return Err(EvalError::Other(HELICAL_KIND_UNSUPPORTED.into()));
+        }
+        let (from, to) = match self.direction {
+            Side::Normal => (0.0, width),
+            Side::Reverse => (-width, 0.0),
+            Side::Symmetric => (-width / 2.0, width / 2.0),
+        };
+        let recipe = Recipe::Extrude {
+            operation: self.operation,
+            profile,
+            from,
+            to,
+            through: false,
+            stop: None,
+            taper: 0.0,
+        };
+        let mut out = finish(ctx, recipe, self.target)?;
+        kmb_core::add_warnings(&mut out, warnings);
+        Ok(out)
+    }
+}
+
 impl Exprs for GearBody {
     fn exprs_mut(&mut self) -> Vec<&mut String> {
         let mut v = Vec::new();
@@ -146,11 +217,17 @@ impl Exprs for GearBody {
 
 impl Feature for GearBody {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
-        let mut v = vec![
-            output(self.gear, "profile"),
-            output(self.gear, GEAR_OUTPUT),
-            output(self.gear, PARTS_OUTPUT),
-        ];
+        let mut v = match self.part {
+            Part::Wheel => vec![
+                output(self.gear, "profile"),
+                output(self.gear, GEAR_OUTPUT),
+                output(self.gear, PARTS_OUTPUT),
+            ],
+            Part::Anchor => vec![
+                output(self.gear, GEAR_OUTPUT),
+                output(self.gear, crate::ANCHOR_OUTPUT),
+            ],
+        };
         if self.width.trim().is_empty() {
             v.push(output(self.gear, crate::DEFAULT_WIDTH_OUTPUT));
         }
@@ -168,6 +245,9 @@ impl Feature for GearBody {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        if self.part == Part::Anchor {
+            return self.anchor(ctx);
+        }
         let not_gear =
             || EvalError::InvalidData(format!("{} は歯車の輪郭ではありません", self.gear));
         let mut profile =
@@ -445,6 +525,7 @@ pub fn register(reg: &mut Registry) {
             .hint("歯車の輪郭を歯の幅だけ押し出すかねじって立体にする。やまばは中央で左右の歯すじを合わせる")
             .aliases("はぐるま gear ぎあ ぼでぃ")
             .field(Field::output("gear", "歯車の輪郭", GEAR_OUTPUT))
+            .field(Field::choice("part", "作る部分", &[("wheel", "車"), ("anchor", "アンカー")]).help("がんぎ車の輪郭では、車とアンカーを別のボディにする。アンカーの厚さは歯の幅の欄で決める").only_reference_of_type("gear", crate::GEAR, "kind", "escape_wheel", "external"))
             .field(
                 Field::opt_expr("width", "歯の幅")
                     .length()

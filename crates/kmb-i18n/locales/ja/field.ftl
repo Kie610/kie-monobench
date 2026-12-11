@@ -2458,3 +2458,25 @@ field-cad-wrap-face = 円筒の面
 field-cad-wrap-kind = 種類
 field-cad-wrap-height = 高さ
 field-cad-wrap-height-help = 浮き彫りは面から盛り上げる高さ、彫り込みは面から掘る深さ
+
+# Escape wheel and anchor
+field-cad-gear-escape-diameter = 外径
+field-cad-gear-escape-diameter-help = 歯先の円の径。空なら 60 mm
+field-cad-gear-escape-rake = 歯の前の面の傾き
+field-cad-gear-escape-rake-help = 歯先での半径の線から歯の後ろへ倒す角。空なら 15 deg。0 deg 以上、45 deg 未満
+field-cad-gear-escape-impulse = 衝撃面の長さ
+field-cad-gear-escape-impulse-help = 歯先の斜めの面の長さ。空ならピッチの 0.25 倍
+field-cad-gear-escape-root-width = 歯の根の幅
+field-cad-gear-escape-root-width-help = 歯底の円の上で測る。空なら歯底の円の上のピッチの 0.3 倍
+field-cad-gear-embraced = 抱える歯の数
+field-cad-gear-embraced-help = アンカーが抱える歯の数。空なら 7.5。支点は車の中心から 外径/2 ÷ cos(抱える角/2) の所
+field-cad-gear-pallet-width = 爪の幅
+field-cad-gear-pallet-width-help = 空ならピッチの半分から逃げ(ピッチの 0.06 倍)を引いた値。ピッチの半分より小さくする
+field-cad-gear-lift = 持ち上げの角
+field-cad-gear-lift-help = 爪の衝撃面がアンカーを回す角。空なら 2 deg
+field-cad-gear-pivot-hole = 支点の穴の径
+field-cad-gear-pivot-hole-help = 空なら外径の 0.05 倍、0 なら穴なし
+field-cad-gear-crutch-hole = 振り竿の穴の径
+field-cad-gear-crutch-hole-help = 支点の上の柄の穴。空なら外径の 0.04 倍、0 なら穴なし
+field-cad-gear-body-part = 作る部分
+field-cad-gear-body-part-help = がんぎ車の輪郭では、車とアンカーを別のボディにする。アンカーの厚さは歯の幅の欄で決める

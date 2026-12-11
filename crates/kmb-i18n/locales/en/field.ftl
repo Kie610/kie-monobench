@@ -2458,3 +2458,25 @@ field-cad-wrap-face = Cylindrical Face
 field-cad-wrap-kind = Type
 field-cad-wrap-height = Height
 field-cad-wrap-height-help = Raised height for emboss, or cut depth for engrave, measured from the face
+
+# Escape wheel and anchor
+field-cad-gear-escape-diameter = Outside Diameter
+field-cad-gear-escape-diameter-help = Diameter of the tip circle. Empty uses 60 mm.
+field-cad-gear-escape-rake = Front Face Lean
+field-cad-gear-escape-rake-help = Angle the front face leans back from the radius at the tip. Empty uses 15 deg. At least 0 deg and less than 45 deg.
+field-cad-gear-escape-impulse = Impulse Face Length
+field-cad-gear-escape-impulse-help = Length of the slanted face at the tooth tip. Empty uses 0.25 times the pitch.
+field-cad-gear-escape-root-width = Tooth Root Width
+field-cad-gear-escape-root-width-help = Measured on the root circle. Empty uses 0.3 times the pitch on the root circle.
+field-cad-gear-embraced = Teeth Embraced
+field-cad-gear-embraced-help = Number of teeth the anchor spans. Empty uses 7.5. The pivot sits at outside diameter/2 ÷ cos(embrace angle/2) from the wheel center.
+field-cad-gear-pallet-width = Pallet Width
+field-cad-gear-pallet-width-help = Empty uses half the pitch minus the drop (0.06 times the pitch). Keep it below half the pitch.
+field-cad-gear-lift = Lift Angle
+field-cad-gear-lift-help = Angle the pallet impulse face turns the anchor. Empty uses 2 deg.
+field-cad-gear-pivot-hole = Pivot Hole Diameter
+field-cad-gear-pivot-hole-help = Empty uses 0.05 times the outside diameter; 0 means no hole.
+field-cad-gear-crutch-hole = Crutch Hole Diameter
+field-cad-gear-crutch-hole-help = Hole in the stem above the pivot. Empty uses 0.04 times the outside diameter; 0 means no hole.
+field-cad-gear-body-part = Part
+field-cad-gear-body-part-help = For an escape wheel outline, the wheel and the anchor become separate bodies. The face width field sets the anchor thickness.

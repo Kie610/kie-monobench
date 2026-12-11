@@ -2,6 +2,7 @@
 //! `kinds/` に 1 ファイルを足す。形を作れない種類は「まだ作れない」誤りにする(黙って別の形にしない)。
 
 pub mod bevel;
+pub mod escapement;
 mod internal;
 pub mod pulley;
 pub mod rack;
@@ -28,6 +29,8 @@ pub struct Params {
     pub root_round: f64,
     /// ローラーチェーンの寸法。鎖車だけで使う。
     pub chain: Option<sprocket::Chain>,
+    /// がんぎ車とアンカーの値。がんぎ車だけで使う。
+    pub escapement: Option<escapement::Escapement>,
     /// ラックの全長(空なら歯数 × 円ピッチ)
     pub rack_length: Option<f64>,
     /// ラックの歯底から背までの厚さ(空なら 2 × モジュール)
@@ -48,6 +51,7 @@ impl Default for Params {
             tip_round: 0.0,
             root_round: ROOT_ROUND,
             chain: None,
+            escapement: None,
             rack_length: None,
             rack_back: None,
             bevel: None,
@@ -83,8 +87,9 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
         GearKind::Internal => internal::outline(p),
         GearKind::Rack => rack::outline(p),
         GearKind::Bevel => bevel::outline(p),
+        GearKind::EscapeWheel => escapement::outline(p),
         other => Err(format!(
-            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
+            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
             other.label(),
             GearKind::External.label(),
             GearKind::Internal.label(),
@@ -93,7 +98,8 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
             GearKind::Sprocket.label(),
             GearKind::FlatPulley.label(),
             GearKind::VPulley.label(),
-            GearKind::RopeSheave.label()
+            GearKind::RopeSheave.label(),
+            GearKind::EscapeWheel.label()
         )),
     }
 }
@@ -110,5 +116,6 @@ pub fn available(kind: GearKind) -> bool {
             | GearKind::FlatPulley
             | GearKind::VPulley
             | GearKind::RopeSheave
+            | GearKind::EscapeWheel
     )
 }
