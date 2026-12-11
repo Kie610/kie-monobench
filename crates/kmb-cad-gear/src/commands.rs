@@ -39,7 +39,7 @@ fn args(body: bool) -> Vec<Arg> {
         Arg::vector("point", "中心(世界座標の mm。省くと平面の原点か面の代表点)"),
         Arg::choice("kind", "歯車の種類", &kinds).default(GearKind::External.key()),
         Arg::length("module", "モジュール。外歯・内歯は歯直角の値で、ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)").default(1.0),
-        Arg::integer("teeth", "歯数(平歯車は 3 以上、ラックは 1 以上)").default(20),
+        Arg::integer("teeth", "歯数(省くと 20、がんぎ車は 30。平歯車は 3 以上、ラックは 1 以上)"),
         Arg::choice(
             "rack_size",
             "ラックの長さの指定",
@@ -96,6 +96,15 @@ fn args(body: bool) -> Vec<Arg> {
         Arg::integer("starts", "ウォームの条数(ウォームホイールは相手のウォームの。省くと 1)"),
         Arg::length("worm_diameter", "ウォームのピッチ円の径(ウォームホイールは相手のウォームの。省くとモジュールの 10 倍)"),
         Arg::length("worm_length", "ウォームの長さ(省くと円ピッチの 6 倍)"),
+        Arg::length("escape_diameter", "がんぎ車の外径(省くと 60 mm)"),
+        Arg::angle("escape_rake", "がんぎ車の歯の前の面の傾き(省くと 15 deg)"),
+        Arg::length("escape_impulse", "がんぎ車の衝撃面の長さ(省くとピッチの 0.25 倍)"),
+        Arg::length("escape_root_width", "がんぎ車の歯の根の幅(省くと歯底のピッチの 0.3 倍)"),
+        Arg::number("embraced", "アンカーが抱える歯の数(省くと 7.5)", kmb_core::FieldUnit::Unitless),
+        Arg::length("pallet_width", "アンカーの爪の幅(省くとピッチの半分から逃げを引いた値)"),
+        Arg::angle("lift", "アンカーの持ち上げの角(省くと 2 deg)"),
+        Arg::length("pivot_hole", "アンカーの支点の穴の径(省くと外径の 0.05 倍、0 なら穴なし)"),
+        Arg::length("crutch_hole", "アンカーの振り竿の穴の径(省くと外径の 0.04 倍、0 なら穴なし)"),
     ]);
     if body {
         v.extend([
@@ -119,6 +128,7 @@ fn args(body: bool) -> Vec<Arg> {
             ),
             Arg::flag("herringbone", "やまばの歯すじにする"),
             Arg::length("groove", "やまばの中央の溝の幅(省くと 0 mm)"),
+            Arg::length("anchor_width", "がんぎ車のアンカーの厚さ(省くと 10 mm)"),
         ]);
     }
     v
@@ -172,6 +182,71 @@ fn mm(v: f64) -> String {
     format!("{} mm", (v * 1e4).round() / 1e4)
 }
 
+/// がんぎ車とアンカーの引数。がんぎ車なら欄に書いて形を作れるか確かめ、ほかの種類なら誤りにする。
+fn escape_args(
+    cx: &Context<'_>,
+    kind: GearKind,
+    teeth: u64,
+    gear: &mut serde_json::Value,
+) -> Result<(), Problem> {
+    const LENGTHS: [&str; 6] = [
+        "escape_diameter",
+        "escape_impulse",
+        "escape_root_width",
+        "pallet_width",
+        "pivot_hole",
+        "crutch_hole",
+    ];
+    const ANGLES: [&str; 2] = ["escape_rake", "lift"];
+    let given = LENGTHS
+        .iter()
+        .chain(&ANGLES)
+        .chain(&["embraced"])
+        .any(|key| cx.arg(key).is_some());
+    if kind != GearKind::EscapeWheel {
+        if given {
+            return Err("がんぎ車とアンカーの寸法は種類ががんぎ車の時だけ指定できます".into());
+        }
+        return Ok(());
+    }
+    let mut e = kinds::escapement::Escapement::default();
+    for key in LENGTHS {
+        if let Some(v) = cx.arg_f64(key)? {
+            gear[key] = json!(format!("{v} mm"));
+            match key {
+                "escape_diameter" => e.diameter = v,
+                "escape_impulse" => e.impulse = Some(v),
+                "escape_root_width" => e.root_width = Some(v),
+                "pallet_width" => e.pallet_width = Some(v),
+                "pivot_hole" => e.pivot_hole = Some(v),
+                _ => e.crutch_hole = Some(v),
+            }
+        }
+    }
+    for key in ANGLES {
+        if let Some(v) = cx.arg_f64(key)? {
+            gear[key] = json!(format!("{v} deg"));
+            if key == "lift" {
+                e.lift = v.to_radians();
+            } else {
+                e.rake = v.to_radians();
+            }
+        }
+    }
+    if let Some(v) = cx.arg_f64("embraced")? {
+        gear["embraced"] = json!(v.to_string());
+        e.embraced = v;
+    }
+    let p = kinds::Params {
+        teeth: u32::try_from(teeth).map_err(|_| "歯数が大きすぎます")?,
+        escapement: Some(e),
+        ..Default::default()
+    };
+    kinds::escapement::outline(&p)?;
+    kinds::escapement::anchor(&p)?;
+    Ok(())
+}
+
 fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
     let (plane, frame) = place(cx)?;
     let center = match cx.arg("point") {
@@ -195,7 +270,14 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
     if module <= 0.0 {
         return Err("モジュールは 0 より大きくしてください".into());
     }
-    let teeth = cx.arg("teeth").and_then(|v| v.as_u64()).unwrap_or(20);
+    let teeth =
+        cx.arg("teeth")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(if kind == GearKind::EscapeWheel {
+                30
+            } else {
+                20
+            });
     if teeth < if kind == GearKind::Rack { 1 } else { 3 } {
         return Err("歯数は平歯車と内歯車で 3 以上、ラックで 1 以上にしてください".into());
     }
@@ -252,6 +334,7 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
     if let Some(b) = bore.filter(|b| *b > 0.0) {
         gear["bore"] = json!(mm(b));
     }
+    escape_args(cx, kind, teeth, &mut gear)?;
     if kind == GearKind::Sprocket {
         let key = cx.arg_str("chain").unwrap_or("40");
         let size: crate::ChainSize =
@@ -616,6 +699,22 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
             name: format!("歯車のボディ{}", cx.count_of(GEAR_BODY) + 1),
             data,
         });
+        if kind == GearKind::EscapeWheel {
+            let mut anchor = json!({"gear": {"$new": 0}, "part": "anchor"});
+            if let Some(width) = cx.arg_f64("anchor_width")? {
+                if width <= 0.0 {
+                    return Err("アンカーの厚さは 0 より大きくしてください".into());
+                }
+                anchor["width"] = json!(format!("{width} mm"));
+            }
+            edits.push(Edit::Insert {
+                type_id: GEAR_BODY.into(),
+                name: format!("アンカーのボディ{}", cx.count_of(GEAR_BODY) + 2),
+                data: anchor,
+            });
+        } else if cx.arg("anchor_width").is_some() {
+            return Err("アンカーの厚さは種類ががんぎ車の時だけ指定できます".into());
+        }
     }
     Ok(Outcome::Change {
         label: if body {
