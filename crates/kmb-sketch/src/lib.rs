@@ -561,6 +561,8 @@ mod group_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]
+mod keep_drawn_tests;
+#[cfg(test)]
 mod names_tests;
 #[cfg(test)]
 mod projected_outline_tests;

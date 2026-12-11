@@ -3185,6 +3185,7 @@ dependencies = [
  "kmb-interchange",
  "kmb-sketch-solver",
  "kmb-workspace-hack",
+ "log",
  "proptest",
  "serde",
  "serde_json",
