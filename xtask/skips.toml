@@ -7,6 +7,8 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+a_two_start_worm_body_lies_between_the_root_and_tip_cylinders = "truck の回(らせんの掃引に対応していない。対応していない誤りだけ確かめる)"
+a_worm_wheel_is_cut_down_to_the_throat_in_the_middle = "truck の回(ウォームホイールは SMLib で作る。円環のブーリアンを確かめない)"
 rectangular_elliptic_and_cross_spokes_have_distinct_positive_actual_volumes = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 root_rounding_increases_actual_volume_for_all_three_sections = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 letters_emboss_on_a_rod_and_follow_its_diameter = "truck の回(円筒への巻き付けに対応していない。対応していない誤りだけ確かめる)"
