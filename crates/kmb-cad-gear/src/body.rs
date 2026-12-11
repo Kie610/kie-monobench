@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::hub::{PARTS_OUTPUT, Parts};
 
 mod swept;
+mod worm;
 
 pub const GEAR_BODY: &str = "cad.gear_body@1";
 
@@ -193,7 +194,8 @@ impl Feature for GearBody {
                 "歯の幅は 0 より大きくしてください".into(),
             ));
         }
-        let width = if spec.kind.is_pulley() {
+        let is_worm = spec.kind == kmb_interchange::GearKind::Worm;
+        let width = if spec.kind.is_pulley() || is_worm {
             let values: Vec<_> = profile
                 .regions
                 .iter()
@@ -212,6 +214,9 @@ impl Feature for GearBody {
         } else {
             specified_width
         };
+        if is_worm {
+            return self.worm(ctx, spec, width, specified_width);
+        }
         let parts = Parts::from_value(ctx.output(self.gear, PARTS_OUTPUT)?).ok_or_else(not_gear)?;
         let mut warnings = Vec::new();
         let (web, boss) = if spec.kind.is_pulley() {
@@ -303,6 +308,7 @@ impl Feature for GearBody {
             // ねじりと腕の断面のスイープは同時に作れない。黙ってどちらかを捨てない。
             return Err(EvalError::Other(HELICAL_SPOKE_SECTION_UNSUPPORTED.into()));
         }
+        let wheel = spec.kind == kmb_interchange::GearKind::WormWheel;
         let recipe = if spec.helix_angle != 0.0 {
             if spec.kind == kmb_interchange::GearKind::External
                 && self.herringbone
@@ -318,7 +324,11 @@ impl Feature for GearBody {
                 to,
                 self.herringbone,
                 gap,
-                self.operation,
+                if wheel {
+                    Operation::New
+                } else {
+                    self.operation
+                },
             )
             .map_err(EvalError::InvalidData)?
         } else if self.spoke_section != SpokeSection::Rectangle {
@@ -349,7 +359,30 @@ impl Feature for GearBody {
             }
             Recipe::Many { parts: recipes }
         };
-        let mut out = finish(ctx, recipe, self.target)?;
+        let mut out = if wheel {
+            if spec.helix_angle == 0.0 || spec.starts == 0 {
+                return Err(EvalError::InvalidData(
+                    "ウォームホイールの進み角がありません".into(),
+                ));
+            }
+            // 進み角 tan γ = m z₁ / d₁ から相手のウォームのピッチ円の径を戻す
+            let worm_diameter = spec.module * spec.starts as f64 / spec.helix_angle.tan();
+            let n = spec.axis.direction;
+            let base = [0, 1, 2].map(|i| spec.axis.origin[i] + n[i] * from);
+            let tool = worm::wheel_tool(
+                ctx,
+                &spec,
+                &recipe,
+                base,
+                width,
+                worm_diameter,
+                &kmb_cad::tag(ctx),
+            )?;
+            let body = worm::apply(ctx, tool, self.operation, self.target)?;
+            Outputs::from([("body".to_string(), kmb_core::Value::Shape(body))])
+        } else {
+            finish(ctx, recipe, self.target)?
+        };
         // 諸元の軸の点は歯の幅の始まりの側に置く
         let n = spec.axis.direction;
         spec.axis.origin = [0, 1, 2].map(|i| spec.axis.origin[i] + n[i] * from);
@@ -367,6 +400,46 @@ impl Feature for GearBody {
     }
 }
 
+impl GearBody {
+    /// ウォームのボディ。長さは輪郭の軸を含む断面の長さで、歯の幅の欄は使わない。
+    fn worm(
+        &self,
+        ctx: &EvalCtx<'_>,
+        mut spec: GearSpec,
+        length: f64,
+        specified: f64,
+    ) -> Result<Outputs, EvalError> {
+        let mut warnings = Vec::new();
+        if !self.width.trim().is_empty() && (specified - length).abs() > 1e-9 {
+            warnings.push(format!(
+                "ウォームの歯の幅は使いません。輪郭のウォームの長さ {length:.3} mm で作りました"
+            ));
+        }
+        if self.herringbone || self.groove.is_some() || self.web.is_some() || self.boss.is_some() {
+            return Err(EvalError::InvalidData(
+                "ウォームにやまば・中央の溝・腕・ボスは指定できません".into(),
+            ));
+        }
+        let from = match self.direction {
+            Side::Normal => 0.0,
+            Side::Reverse => -length,
+            Side::Symmetric => -length / 2.0,
+        };
+        let n = spec.axis.direction;
+        spec.axis.origin = [0, 1, 2].map(|i| spec.axis.origin[i] + n[i] * from);
+        let tool = worm::worm_tool(ctx, &spec, spec.axis.origin, length, &kmb_cad::tag(ctx))?;
+        let body = worm::apply(ctx, tool, self.operation, self.target)?;
+        spec.face_width = Some(length);
+        let mut out: Outputs = [
+            ("body".to_string(), kmb_core::Value::Shape(body)),
+            (GEAR_OUTPUT.to_string(), spec.to_value()),
+        ]
+        .into();
+        kmb_core::add_warnings(&mut out, warnings);
+        Ok(out)
+    }
+}
+
 /// 歯車のボディの種類を登録する。ツールバーには出さない(操作「歯車」が輪郭と一緒に足す)。
 pub fn register(reg: &mut Registry) {
     use kmb_core::Field;
@@ -379,7 +452,7 @@ pub fn register(reg: &mut Registry) {
             .field(
                 Field::opt_expr("width", "歯の幅")
                     .length()
-                    .help("空なら鎖車は鎖の内幅の 0.93 倍か 0.95 倍、ほかの歯車は 10 mm。ベルト車とロープ車は輪郭の幅を使い、値が違う時は注意を出す"),
+                    .help("空なら鎖車は鎖の内幅の 0.93 倍か 0.95 倍、ほかの歯車は 10 mm。ベルト車とロープ車は輪郭の幅、ウォームは輪郭のウォームの長さを使い、値が違う時は注意を出す"),
             )
             .field(
                 Field::opt_expr("web", "腕の厚さ")

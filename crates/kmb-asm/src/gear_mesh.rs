@@ -31,6 +31,8 @@ use kmb_interchange::{GEAR_OUTPUT, GearKind, GearSpec};
 use serde_json::json;
 use std::f64::consts::{PI, TAU};
 
+mod worm;
+
 /// 操作の ID。
 pub const GEAR_MESH: &str = "asm.gear_mesh";
 
@@ -65,6 +67,8 @@ pub enum Pair {
     Rack { rack: usize },
     /// 鎖車と鎖車(鎖で同じ向き)
     Chain,
+    /// ウォームとウォームホイール。`worm` はウォームが 1 つ目(0)か 2 つ目(1)か
+    Worm { worm: usize },
 }
 
 fn found(message: String) -> Problem {
@@ -193,14 +197,7 @@ fn hand_label(h: Hand) -> &'static str {
 
 /// まだかみ合わせを結べない種類(後の作業で足す)。
 fn not_yet(kind: GearKind) -> bool {
-    matches!(
-        kind,
-        GearKind::Bevel
-            | GearKind::Worm
-            | GearKind::WormWheel
-            | GearKind::Face
-            | GearKind::PinWheel
-    )
+    matches!(kind, GearKind::Bevel | GearKind::Face | GearKind::PinWheel)
 }
 
 /// 2 つの諸元がかみ合う組かを確かめる。組の種類と注意を返す。
@@ -210,7 +207,7 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
             return Err(Problem::new(
                 ProblemKind::Unavailable,
                 format!(
-                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車です)",
+                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車・ウォームとウォームホイールです)",
                     s.kind.label()
                 ),
             ));
@@ -224,14 +221,20 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
         (GearKind::External, GearKind::Rack) => Pair::Rack { rack: 1 },
         (GearKind::Rack, GearKind::External) => Pair::Rack { rack: 0 },
         (GearKind::Sprocket, GearKind::Sprocket) => Pair::Chain,
+        (GearKind::Worm, GearKind::WormWheel) => Pair::Worm { worm: 0 },
+        (GearKind::WormWheel, GearKind::Worm) => Pair::Worm { worm: 1 },
         (x, y) => {
             return Err(found(format!(
-                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車)",
+                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・ウォームとウォームホイール)",
                 x.label(),
                 y.label()
             )));
         }
     };
+    if let Pair::Worm { worm: w } = pair {
+        let (worm, wheel) = if w == 0 { (a, b) } else { (b, a) };
+        return Ok((pair, worm::check(worm, wheel)?));
+    }
     let (da, db) = (
         k::normalize(a.axis.direction),
         k::normalize(b.axis.direction),
@@ -328,6 +331,8 @@ fn theory(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
         Pair::Internal { .. } => (a.pitch_radius - b.pitch_radius).abs(),
         Pair::Rack { rack } => [a, b][1 - rack].pitch_radius,
         Pair::Chain => 0.0,
+        Pair::Worm { worm: 0 } => worm::theory(a, b),
+        Pair::Worm { .. } => worm::theory(b, a),
     }
 }
 
@@ -449,6 +454,7 @@ pub fn placement(pair: Pair, a: &GearSpec, b: &GearSpec, keep: bool) -> Placemen
             origin: b.axis.origin,
             phase: b.phase,
         },
+        Pair::Worm { worm: w } => worm::placement(w, a, b, keep),
     }
 }
 
@@ -462,6 +468,8 @@ pub fn center_gap(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
             k::dot(k::sub(g.axis.origin, r.axis.origin), n) - g.pitch_radius
         }
         Pair::Chain => 0.0,
+        Pair::Worm { worm: 0 } => worm::gap(a, b),
+        Pair::Worm { .. } => worm::gap(b, a),
         _ => len(across(k::sub(b.axis.origin, a.axis.origin), d1)) - theory(pair, a, b),
     }
 }
@@ -560,6 +568,9 @@ pub fn link_amounts(
     b_axis: P3,
     a_leads: bool,
 ) -> (f64, String, String) {
+    if let Pair::Worm { worm: w } = pair {
+        return worm::link_amounts(w, a, b, a_axis, b_axis, a_leads);
+    }
     let d1 = k::normalize(a.axis.direction);
     let rack = match pair {
         Pair::Rack { rack: 0 } => Some((a, b, a_axis, b_axis)),

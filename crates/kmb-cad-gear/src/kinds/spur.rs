@@ -1,6 +1,6 @@
 //! 外歯の平歯車(インボリュートの歯形)。
 //!
-//! 基準ピッチ円 d = m z、基礎円 db = d cos α、歯先円 da = d + 2m(1 + x)、歯底円 df = d − 2m(1.25 − x)。
+//! 基準ピッチ円 d = m z、基礎円 db = d cos α、歯先円 da = d + 2m(歯末の係数 + x)(歯末の係数はふつう 1)、歯底円 df = d − 2m(1.25 − x)。
 //! 歯面は基礎円のインボリュートを二円弧で近似する。基礎円より内側(df < db の時)は半径の向きの線で
 //! 歯底までつなぎ、歯底の丸みで歯底円に接続する。切り下げ(歯車を作る工具が歯元を削り込む形)は
 //! 作らず、起きる歯数なら注意を出す。
@@ -28,7 +28,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
     }
     let r = m * z / 2.0;
     let rb = r * alpha.cos();
-    let ra = r + m * (1.0 + x);
+    let ra = r + m * (p.addendum + x);
     let rf = r - m * (1.25 - x);
     if rf <= 0.0 {
         return Err(format!(

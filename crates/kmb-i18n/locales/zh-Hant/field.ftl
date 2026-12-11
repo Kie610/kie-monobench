@@ -2237,7 +2237,7 @@
 # field-cad-gear-chain-pitch = 鎖のピッチ
 # field-cad-gear-roller-diameter = ローラーの径
 # field-cad-gear-chain-inner-width = 鎖の内幅
-# field-cad-gear-body-width-help = 空なら鎖車は鎖の内幅の 0.93 倍か 0.95 倍、ほかの歯車は 10 mm / 歯車の幅。ベルト車とロープ車は輪郭の幅を使い、値が違う時は注意を出す
+# field-cad-gear-body-width-help = Empty uses 0.93 or 0.95 times the chain inner width for sprockets, or 10 mm for other gears. Belt pulleys and rope sheaves use the profile width, and worms use the worm length from the profile; a warning is shown when the value differs.
 # field-cad-gear-body-alignment = Web and Boss Alignment
 # field-cad-gear-boss-diameter = Boss Outside Diameter
 # field-cad-gear-boss-diameter-help = Empty or 0 for no boss.
@@ -2345,3 +2345,9 @@
 # field-mech-cam-phase = Rotation Angle
 # field-mech-cam-follower-cam = Cam
 # field-mech-cam-follower-width = Follower Thickness
+# field-cad-gear-starts = Starts
+# field-cad-gear-starts-help = Number of worm threads. Empty uses 1. For a worm wheel, the starts of the mating worm
+# field-cad-gear-worm-diameter = Worm Pitch Diameter
+# field-cad-gear-worm-diameter-help = Empty uses 10 × module. Lead angle = atan(module × starts / this diameter). For a worm wheel, the diameter of the mating worm
+# field-cad-gear-worm-length = Worm Length
+# field-cad-gear-worm-length-help = Empty uses 6 × circular pitch

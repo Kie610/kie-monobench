@@ -169,7 +169,7 @@ field-cad-gear-bore = 軸の穴の径
 field-cad-gear-bore-help = 空か 0 なら穴なし
 field-cad-gear-kind = 種類
 field-cad-gear-module = モジュール
-field-cad-gear-module-help = 歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)
+field-cad-gear-module-help = 歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)。ウォームは軸方向、ウォームホイールは軸に直角な断面のモジュール
 field-cad-gear-outer-diameter = 輪の外径
 field-cad-gear-outer-diameter-help = 内歯車で必須。歯底円の径 + モジュールの 2 倍以上
 field-cad-gear-phase = 回す角
@@ -177,7 +177,7 @@ field-cad-gear-phase-help = 1 枚目の歯の向き。ラックは進む向き�
 field-cad-gear-pressure-angle = 圧力角
 field-cad-gear-pressure-angle-help = ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角
 field-cad-gear-profile-shift = 転位係数
-field-cad-gear-profile-shift-help = 空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる
+field-cad-gear-profile-shift-help = 空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる。ウォームホイールは負にしてウォームとの隙間を作る
 field-cad-gear-root-round = 歯底の丸み
 field-cad-gear-root-round-help = 丸みの半径をモジュールに対する割合で。空なら 0.38
 field-cad-gear-teeth = 歯数
@@ -2336,7 +2336,7 @@ field-cad-gear-chain = 鎖の呼び
 field-cad-gear-chain-pitch = 鎖のピッチ
 field-cad-gear-roller-diameter = ローラーの径
 field-cad-gear-chain-inner-width = 鎖の内幅
-field-cad-gear-body-width-help = 空なら鎖車は鎖の内幅の 0.93 倍か 0.95 倍、ほかの歯車は 10 mm。ベルト車とロープ車は輪郭の幅を使い、値が違う時は注意を出す
+field-cad-gear-body-width-help = 空なら鎖車は鎖の内幅の 0.93 倍か 0.95 倍、ほかの歯車は 10 mm。ベルト車とロープ車は輪郭の幅、ウォームは輪郭のウォームの長さを使い、値が違う時は注意を出す
 field-cad-gear-body-alignment = 腕とボスの位置
 field-cad-gear-boss-diameter = ボスの外径
 field-cad-gear-boss-diameter-help = 空か 0 ならボスなし
@@ -2454,3 +2454,9 @@ field-cad-wrap-face = 円筒の面
 field-cad-wrap-kind = 種類
 field-cad-wrap-height = 高さ
 field-cad-wrap-height-help = 浮き彫りは面から盛り上げる高さ、彫り込みは面から掘る深さ
+field-cad-gear-starts = 条数
+field-cad-gear-starts-help = ウォームの歯すじの数。空なら 1。ウォームホイールは相手のウォームの条数
+field-cad-gear-worm-diameter = ウォームのピッチ円の径
+field-cad-gear-worm-diameter-help = 空ならモジュールの 10 倍。進み角 = atan(モジュール × 条数 / この径)。ウォームホイールは相手のウォームの径
+field-cad-gear-worm-length = ウォームの長さ
+field-cad-gear-worm-length-help = 空なら円ピッチの 6 倍

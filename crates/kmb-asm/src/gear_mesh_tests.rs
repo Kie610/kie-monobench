@@ -239,3 +239,59 @@ fn a_rack_slides_under_the_pinion_without_clashing() {
     assert!((turns - turns.round()).abs() < 1e-6, "{x}");
     t.turns_freely(jp);
 }
+
+/// ウォーム(2 条、X の向きの軸)とホイール(24 枚、Z の軸)。ホイールを 1 mm 離して置いても理論の軸の間
+/// (34 mm)へ寄せ、回す角を合わせる。ホイールは包絡の歯面でなくはすば歯車で近づけた形なので、隙間が
+/// 無いと歯面が 0.008 mm³ ほど重なる。転位係数 −0.05 で歯を薄くして逃がす。比はウォーム 1 回りでホイール 2/24 回り。ウォームを 0・40・130 deg
+/// 回した 3 点で干渉が無い。
+#[test]
+fn a_worm_drives_its_wheel_without_clashing() {
+    let mut t = Bench::new();
+    let worm_outline = t.insert(
+        OUTLINE,
+        "ウォームの輪郭",
+        json!({"kind": "worm", "plane": {"kind": "origin_yz"}, "module": "2 mm", "starts": "2",
+               "worm_diameter": "20 mm", "worm_length": "30 mm", "x": "0 mm", "y": "4 mm"}),
+    );
+    let worm = t.insert(
+        BODY,
+        "ウォーム",
+        json!({"gear": worm_outline.0, "direction": "symmetric"}),
+    );
+    let wheel_outline = t.insert(
+        OUTLINE,
+        "ホイールの輪郭",
+        json!({"kind": "worm_wheel", "module": "2 mm", "teeth": "24", "starts": "2",
+               "worm_diameter": "20 mm", "y": "-35 mm", "profile_shift": "-0.05"}),
+    );
+    let wheel = t.insert(
+        BODY,
+        "ホイール",
+        json!({"gear": wheel_outline.0, "width": "8 mm"}),
+    );
+    let jw = t.insert(
+        JOINT,
+        "ウォームの軸",
+        serde_json::to_value({
+            let o = Origin {
+                feature: worm,
+                point: [0.0, 0.0, 4.0],
+                axis: [1.0, 0.0, 0.0],
+                at: None,
+            };
+            new_joint(Part::Body { root: worm }, None, vec![worm], &o)
+        })
+        .unwrap(),
+    );
+    let jh = t.joint(wheel, [0.0, -35.0, 0.0], false);
+    let label = t.mesh(worm, wheel).unwrap();
+    assert!(label.contains("動かして"), "{label}");
+    assert_eq!(t.data(wheel_outline)["y"], "-34.000000 mm");
+    let j: Joint = serde_json::from_value(t.data(jh)).unwrap();
+    assert_eq!(j.linked(), Some(jw));
+    assert_eq!(j.link_follow, "360 deg * 2 / 24");
+    for deg in [0.0, 40.0, 130.0] {
+        t.set_angle(jw, deg);
+        assert_eq!(t.clashes(), 0, "{deg} deg で歯が当たる");
+    }
+}
