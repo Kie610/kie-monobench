@@ -818,6 +818,7 @@ mod tests {
             chain_pitch: None,
             starts: 1,
             mechanism: None,
+            escapement: None,
         }
     }
 
