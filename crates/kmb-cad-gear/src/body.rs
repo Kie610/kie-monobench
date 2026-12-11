@@ -57,6 +57,16 @@ pub enum SpokeSection {
     Cross,
 }
 
+/// どの部品を作るか。ゼネバ車とつめ車は、相手(駆動車・つめ)を別のボディにする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    #[default]
+    Gear,
+    /// 駆動車かつめ
+    Mate,
+}
+
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -89,6 +99,8 @@ pub struct GearBody {
     #[serde(default, skip_serializing_if = "is_default")]
     pub spoke_section: SpokeSection,
     #[serde(default, skip_serializing_if = "is_default")]
+    pub part: Part,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub alignment: Alignment,
     #[serde(default, skip_serializing_if = "is_default")]
     pub direction: Side,
@@ -108,6 +120,7 @@ impl GearBody {
             herringbone: false,
             groove: None,
             spoke_section: SpokeSection::Rectangle,
+            part: Part::Gear,
             alignment: Alignment::default(),
             direction: Side::default(),
             operation: Operation::default(),
@@ -144,6 +157,63 @@ impl Exprs for GearBody {
     }
 }
 
+impl GearBody {
+    /// 相手の部品(駆動車・つめ)を歯の幅だけ押し出す。駆動車の腕の円板は始まりの側へ 1 段ずらす。
+    /// 歯車ではないので諸元(`gear`)は出さない。
+    fn mate(&self, ctx: &mut EvalCtx<'_>, width: f64) -> Result<Outputs, EvalError> {
+        let mate = crate::MateParts::from_value(ctx.output(self.gear, crate::MATE_OUTPUT)?)
+            .ok_or_else(|| {
+                EvalError::InvalidData(format!("{} は歯車の輪郭ではありません", self.gear))
+            })?;
+        if self.herringbone
+            || self.web.is_some()
+            || self.boss.is_some()
+            || self.groove.is_some()
+            || self.spoke_section != SpokeSection::Rectangle
+        {
+            return Err(EvalError::InvalidData(
+                "駆動車とつめには腕・ボス・やまば・腕の断面を指定できません".into(),
+            ));
+        }
+        let (from, to) = match self.direction {
+            Side::Normal => (0.0, width),
+            Side::Reverse => (-width, 0.0),
+            Side::Symmetric => (-width / 2.0, width / 2.0),
+        };
+        let extrude = |profile, from, to| Recipe::Extrude {
+            operation: self.operation,
+            profile,
+            from,
+            to,
+            through: false,
+            stop: None,
+            taper: 0.0,
+        };
+        let recipe = match mate.base {
+            Some(base) => {
+                if self.operation != Operation::New {
+                    return Err(EvalError::InvalidData(
+                        "駆動車は新しいボディとして作ってください".into(),
+                    ));
+                }
+                let below = if self.direction == Side::Reverse {
+                    (to, to + width)
+                } else {
+                    (from - width, from)
+                };
+                Recipe::Many {
+                    parts: vec![
+                        extrude(mate.profile, from, to),
+                        extrude(base, below.0, below.1),
+                    ],
+                }
+            }
+            None => extrude(mate.profile, from, to),
+        };
+        finish(ctx, recipe, self.target)
+    }
+}
+
 impl Feature for GearBody {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v = vec![
@@ -153,6 +223,9 @@ impl Feature for GearBody {
         ];
         if self.width.trim().is_empty() {
             v.push(output(self.gear, crate::DEFAULT_WIDTH_OUTPUT));
+        }
+        if self.part == Part::Mate {
+            v.push(output(self.gear, crate::MATE_OUTPUT));
         }
         v.extend(target_inputs(self.operation, self.target)?);
         for i in expr_refs(self)? {
@@ -212,6 +285,9 @@ impl Feature for GearBody {
         } else {
             specified_width
         };
+        if self.part == Part::Mate {
+            return self.mate(ctx, specified_width);
+        }
         let parts = Parts::from_value(ctx.output(self.gear, PARTS_OUTPUT)?).ok_or_else(not_gear)?;
         let mut warnings = Vec::new();
         let (web, boss) = if spec.kind.is_pulley() {
@@ -406,6 +482,7 @@ pub fn register(reg: &mut Registry) {
                     ("symmetric", "対称"),
                 ],
             ))
+            .field(Field::choice("part", "作る部品", &[("gear", "歯車"), ("mate", "つめ・駆動車")]).help("つめ車はつめ、ゼネバ車は駆動車を、このボディの代わりに作る。両方を作る時はボディをもう 1 つ足す。駆動車はピンを支える腕の円板を、歯の幅の始まりの側へ 1 段ずらして重ねる").only_reference_of_type("gear",crate::GEAR,"kind","ratchet|geneva","external"))
             .field(Field::bool("herringbone", "やまば").help("はすばは腕とボスも歯の幅にそろえ、穴とキー溝を含む円板全体をねじる").only_reference_of_type("gear",crate::GEAR,"kind","external|internal","external"))
             .field(Field::opt_expr("groove", "中央の溝の幅").length().help("やまばの時に使う。0 mm なら溝なし。歯の幅より小さくする。軽くする穴やキー溝があれば 0 mm にする").only_reference_of_type("gear",crate::GEAR,"kind","external|internal","external"))
             .fields(operation_fields()),

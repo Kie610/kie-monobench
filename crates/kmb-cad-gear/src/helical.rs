@@ -23,12 +23,12 @@ pub fn transverse(normal: &Params, beta: f64) -> Result<Params, String> {
         return Err("ねじれ角から有限の正面のモジュールと圧力角を求められません".into());
     }
     if beta == 0.0 {
-        return Ok(*normal);
+        return Ok(normal.clone());
     }
     Ok(Params {
         module,
         pressure_angle,
-        ..*normal
+        ..normal.clone()
     })
 }
 
@@ -239,6 +239,7 @@ mod tests {
             cone_angle: 0.0,
             chain_pitch: None,
             starts: 1,
+            mechanism: None,
         }
     }
     #[test]

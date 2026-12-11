@@ -185,6 +185,7 @@ pub fn outline(p: &Params, v_groove: bool) -> Result<Outline, String> {
         }
         Ok(Outline {
             reference_lines: Vec::new(),
+            mate: None,
             edges,
             reference: vec![
                 ("pitch", [0.0, 0.0], r),
@@ -230,6 +231,7 @@ pub fn outline(p: &Params, v_groove: bool) -> Result<Outline, String> {
         edges.push(line("bore", [b, p.width], [b, 0.0]));
         Ok(Outline {
             reference_lines: Vec::new(),
+            mate: None,
             edges,
             reference: vec![
                 ("pitch", [0.0, 0.0], r),

@@ -38,7 +38,7 @@ pub use datum::{
     DATUM_OUTPUT, DatumAxis, DatumPlane, DatumPoint, datum_axes, datum_axis, datum_axis_choices,
     datum_choices, datum_plane, datum_planes, datum_point, datum_points, selected_datum,
 };
-pub use gear::{GEAR_OUTPUT, GearAxis, GearKind, GearSpec};
+pub use gear::{GEAR_OUTPUT, GearAxis, GearKind, GearSpec, Mechanism, Turn};
 pub use hole::{HOLE_OUTPUT, HoleInfo, HoleKind, HolePart, Tap};
 pub use segment::{SEGMENTS_OUTPUT, Segment, Segments, segment_axis, segments_now};
 

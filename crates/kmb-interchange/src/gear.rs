@@ -157,6 +157,35 @@ pub enum Hand {
     Both,
 }
 
+/// 回る向き(軸の向きから見て)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// 時計回り
+    #[default]
+    Clockwise,
+    /// 反時計回り
+    CounterClockwise,
+}
+
+/// 歯の並びで決まらない車(ゼネバ車・カウントホイール・つめ車)の諸元。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Mechanism {
+    /// ゼネバ車。駆動車が 1 回りする間に 1 / 溝の数 だけ送る。
+    Geneva {
+        slots: u32,
+        /// 駆動車の軸からピンの中心まで
+        drive_radius: f64,
+        /// ゼネバ車と駆動車の軸の間
+        center_distance: f64,
+    },
+    /// カウントホイール。i 番目の刻みは 1 打の角 × (1 から i までの打つ数の和) の所。
+    CountWheel { counts: Vec<u32>, strike_angle: f64 },
+    /// つめ車。`locks` の向きには、つめに止められて回らない。
+    Ratchet { teeth: u32, locks: Turn },
+}
+
 /// 回転の軸(世界座標)。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GearAxis {
@@ -221,6 +250,9 @@ pub struct GearSpec {
     /// ウォームの条数(ほかは 1)
     #[serde(default = "one")]
     pub starts: u32,
+    /// ゼネバ車・カウントホイール・つめ車の諸元(ほかは空)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<Mechanism>,
 }
 
 fn one() -> u32 {
