@@ -1,7 +1,9 @@
-//! カム・自在継手・クラッチの機能の登録。
+//! カム・自在継手・クラッチ・巻き掛けの機能の登録。
 
 pub mod cam;
+pub mod wrap;
 
 pub fn register(reg: &mut kmb_core::Registry) {
     cam::register(reg);
+    wrap::register(reg);
 }

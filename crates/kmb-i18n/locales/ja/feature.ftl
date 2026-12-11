@@ -85,6 +85,10 @@ feature-mech-cam = カム
 feature-mech-cam-tip = 変位の線図からカムと従節の輪郭を作り、別のボディへ押し出す
 feature-mech-cam-follower = カムの従節
 feature-mech-cam-follower-tip = カムの従節の輪郭を別のボディへ押し出す
+feature-mech-belt = 巻き掛け
+feature-mech-belt-tip = 鎖車・ベルト車・ロープ車に、鎖・ベルト・ロープを掛けた形を作る。掛ける順に車のボディを選ぶ
+feature-mech-belt-link = 鎖の環
+feature-mech-belt-link-tip = 環ごとのボディにした鎖の、2 つ目からの環のボディ
 feature-cad-wrap = 巻き付け
 feature-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする
 

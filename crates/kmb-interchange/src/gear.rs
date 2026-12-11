@@ -19,6 +19,8 @@ pub const GEAR_OUTPUT: &str = "gear";
 pub const CAM_OUTPUT: &str = "cam";
 /// 自在継手・クラッチの諸元を入れる出力の名前。
 pub const COUPLING_OUTPUT: &str = "coupling";
+/// 巻き掛け(鎖・ベルト・ロープ)の諸元を入れる出力の名前。
+pub const BELT_DRIVE_OUTPUT: &str = "belt_drive";
 
 /// 歯車・車の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -409,6 +411,54 @@ impl CouplingSpec {
         let b = a.sin().atan2(a.cos() * self.shaft_angle.cos());
         turns * TAU + b.rem_euclid(TAU)
     }
+}
+
+/// 巻き掛けの種類。掛けた車の種類で決まる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeltKind {
+    /// ローラーチェーン(鎖車)
+    #[default]
+    Chain,
+    /// 平ベルト
+    FlatBelt,
+    /// V ベルト
+    VBelt,
+    /// ロープ
+    Rope,
+}
+
+/// 巻き掛けで結んだ車 1 つ。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeltWheel {
+    /// 諸元を出した車のボディの機能の番号
+    pub feature: u64,
+    /// 車の諸元(ピッチ円の径・歯数・軸)
+    pub spec: GearSpec,
+    /// 経路が車に巻き付く向き。真なら車の軸のまわりに右ねじの向き(十字掛けの 2 つ目は逆)
+    pub forward: bool,
+    /// 巻き付きの角(ラジアン)
+    pub wrap_angle: f64,
+}
+
+/// 巻き掛け 1 つの諸元。巻き掛けの機能が作り、組立が車どうしの回転の比を結ぶのに読む。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeltDrive {
+    pub kind: BeltKind,
+    /// 掛けた順の車
+    pub wheels: Vec<BeltWheel>,
+    /// 十字掛け(2 つの車が逆の向きに回る)
+    #[serde(default)]
+    pub crossed: bool,
+    /// 経路(ピッチ線)の長さ(mm)
+    pub length: f64,
+    /// 鎖の環の数(ベルトとロープは 0)
+    #[serde(default)]
+    pub links: u32,
+}
+
+impl Payload for BeltDrive {
+    const TYPE: &'static str = "mech.belt_drive@1";
 }
 
 #[cfg(test)]
