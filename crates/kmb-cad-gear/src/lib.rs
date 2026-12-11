@@ -32,13 +32,28 @@ use kmb_core::{
     Curves, Dim, EvalCtx, EvalError, Feature, FeatureId, InputRef, Outputs, Payload, Plane,
     PointId, Points, Profile, ProfileEdge, ProfileLoop, Region, Registry, Segment,
 };
-use kmb_interchange::{GEAR_OUTPUT, GearAxis, GearKind, GearSpec};
+use kmb_interchange::{GEAR_OUTPUT, GearAxis, GearKind, GearSpec, Mechanism, Turn};
 use serde::{Deserialize, Serialize};
 
 pub const GEAR: &str = "cad.gear@1";
 
 /// 参照の円や線を入れる出力の名前。
 pub const REFERENCE_OUTPUT: &str = "reference";
+/// 相手の部品(駆動車・つめ)をボディへ渡す出力の名前([`MateParts`])。
+pub const MATE_OUTPUT: &str = "mate";
+
+/// 相手の部品の置いた形。`base` は `profile` の下に 1 段ずらして重ねる領域(駆動車の腕の円板)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MateParts {
+    pub profile: Profile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<Profile>,
+}
+
+impl Payload for MateParts {
+    const TYPE: &'static str = "gear.mate@1";
+}
+
 /// がんぎ車と組むアンカーの輪郭(`Profile`)の出力。がんぎ車の時だけ出す。
 pub const ANCHOR_OUTPUT: &str = "anchor";
 /// 歯車のボディが空欄の歯幅を解決する長さの出力。
@@ -212,6 +227,45 @@ pub struct Gear {
     pub spoke_root_round: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rim_width: Option<String>,
+    /// ゼネバ車・カウントホイール・つめ車の欄(空なら種類ごとの既定)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_count: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_radius: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_diameter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_radius: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike_angle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_diameter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notch_depth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notch_width: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooth_height: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_angle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawl_length: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawl_width: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawl_hole: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot_angle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot_distance: Option<String>,
+    /// カウントホイールの打つ数の並び(「1,2,3」。空なら 1 から 12)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<String>,
+    /// つめ車が止める向き
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub locks: Turn,
     /// 内歯車の輪の外径(内歯車では必須)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outer_diameter: Option<String>,
@@ -308,6 +362,24 @@ impl Default for Gear {
             spoke_curve_angle: None,
             spoke_root_round: None,
             rim_width: None,
+            slot_count: None,
+            drive_radius: None,
+            pin_diameter: None,
+            clearance: None,
+            lock_radius: None,
+            strike_angle: None,
+            wheel_diameter: None,
+            notch_depth: None,
+            notch_width: None,
+            tooth_height: None,
+            face_angle: None,
+            pawl_length: None,
+            pawl_width: None,
+            pawl_hole: None,
+            pivot_angle: None,
+            pivot_distance: None,
+            counts: None,
+            locks: Turn::default(),
             outer_diameter: None,
             x: zero(),
             y: zero(),
@@ -362,6 +434,22 @@ impl Exprs for Gear {
                 &mut self.chain_pitch,
                 &mut self.roller_diameter,
                 &mut self.chain_inner_width,
+                &mut self.slot_count,
+                &mut self.drive_radius,
+                &mut self.pin_diameter,
+                &mut self.clearance,
+                &mut self.lock_radius,
+                &mut self.strike_angle,
+                &mut self.wheel_diameter,
+                &mut self.notch_depth,
+                &mut self.notch_width,
+                &mut self.tooth_height,
+                &mut self.face_angle,
+                &mut self.pawl_length,
+                &mut self.pawl_width,
+                &mut self.pawl_hole,
+                &mut self.pivot_angle,
+                &mut self.pivot_distance,
                 &mut self.mate_teeth,
                 &mut self.shaft_angle,
                 &mut self.escape_diameter,
@@ -501,6 +589,66 @@ impl Gear {
             None => u32::try_from(count(ctx, &self.teeth)?)
                 .map_err(|_| EvalError::InvalidData("歯数が大きすぎます".into()))?,
         };
+        let geneva = if self.kind == GearKind::Geneva {
+            let slots = ratio(ctx, &self.slot_count, "溝の数", 4.0)?;
+            if !slots.is_finite()
+                || (slots - slots.round()).abs() > 1e-9
+                || !(3.0..=12.0).contains(&slots)
+            {
+                return Err(EvalError::InvalidData(
+                    "溝の数は 3 から 12 までの整数にしてください".into(),
+                ));
+            }
+            Some(kinds::geneva::Geneva {
+                slots: slots.round() as u32,
+                drive_radius: len(&self.drive_radius, "駆動ピンの半径", 20.0)?,
+                pin_diameter: len(&self.pin_diameter, "ピンの径", 5.0)?,
+                clearance: len(&self.clearance, "すき間", 0.2)?,
+                lock_radius: optional_len(&self.lock_radius, "止める円板の半径")?,
+            })
+        } else {
+            None
+        };
+        let count_wheel = if self.kind == GearKind::CountWheel {
+            let defaults = kinds::count_wheel::CountWheel::default();
+            Some(kinds::count_wheel::CountWheel {
+                counts: match given(&self.counts) {
+                    Some(src) => {
+                        kinds::count_wheel::parse_counts(src).map_err(EvalError::InvalidData)?
+                    }
+                    None => defaults.counts,
+                },
+                strike_angle: given(&self.strike_angle)
+                    .map_or(Ok(defaults.strike_angle), |s| angle(ctx, s, "1 打の角"))?,
+                diameter: len(&self.wheel_diameter, "外径", defaults.diameter)?,
+                depth: len(&self.notch_depth, "刻みの深さ", defaults.depth)?,
+                width: len(&self.notch_width, "刻みの幅", defaults.width)?,
+            })
+        } else {
+            None
+        };
+        let ratchet = if self.kind == GearKind::Ratchet {
+            let defaults = kinds::ratchet::Ratchet::default();
+            Some(kinds::ratchet::Ratchet {
+                teeth: defaults.teeth,
+                diameter: len(&self.wheel_diameter, "外径", defaults.diameter)?,
+                height: len(&self.tooth_height, "歯の高さ", defaults.height)?,
+                face_angle: given(&self.face_angle)
+                    .map_or(Ok(defaults.face_angle), |s| angle(ctx, s, "押す面の傾き"))?,
+                locks: self.locks,
+                pawl: kinds::ratchet::Pawl {
+                    length: optional_len(&self.pawl_length, "つめの長さ")?,
+                    width: optional_len(&self.pawl_width, "つめの幅")?,
+                    hole: optional_len(&self.pawl_hole, "支点の穴の径")?,
+                    pivot_angle: given(&self.pivot_angle)
+                        .map(|s| angle(ctx, s, "支点の向き"))
+                        .transpose()?,
+                    pivot_distance: optional_len(&self.pivot_distance, "支点の距離")?,
+                },
+            })
+        } else {
+            None
+        };
         let bevel = if self.kind == GearKind::Bevel {
             Some(kinds::bevel::Bevel {
                 mate_teeth: given(&self.mate_teeth)
@@ -518,6 +666,9 @@ impl Gear {
             None
         };
         Ok(kinds::Params {
+            geneva,
+            count_wheel,
+            ratchet,
             bevel,
             module,
             teeth,
@@ -902,15 +1053,49 @@ impl Feature for Gear {
             .iter()
             .find(|(n, _, _)| *n == "pitch")
             .map_or(0.0, |(_, _, r)| *r);
-        let unitless = params.chain.is_some() || shape.axial || escape.is_some();
+        let mechanism = match self.kind {
+            GearKind::Geneva => params
+                .geneva
+                .map(|g| -> Result<Mechanism, EvalError> {
+                    let d = g.dimensions().map_err(EvalError::InvalidData)?;
+                    Ok(Mechanism::Geneva {
+                        slots: g.slots,
+                        drive_radius: g.drive_radius,
+                        center_distance: d.center_distance,
+                    })
+                })
+                .transpose()?,
+            GearKind::CountWheel => params.count_wheel.as_ref().map(|w| Mechanism::CountWheel {
+                counts: w.counts.clone(),
+                strike_angle: w.strike_angle,
+            }),
+            GearKind::Ratchet => Some(Mechanism::Ratchet {
+                teeth: params.teeth,
+                locks: self.locks,
+            }),
+            _ => None,
+        };
+        let teeth = match &mechanism {
+            Some(Mechanism::Geneva { slots, .. }) => *slots,
+            Some(Mechanism::CountWheel { counts, .. }) => counts.len() as u32,
+            Some(Mechanism::Ratchet { teeth, .. }) => *teeth,
+            None if shape.axial => 0,
+            None => params.teeth,
+        };
+        let no_module =
+            params.chain.is_some() || shape.axial || mechanism.is_some() || escape.is_some();
         let spec = GearSpec {
             kind: self.kind,
             form: kmb_interchange::gear::ToothForm::Involute,
-            module: if unitless { 0.0 } else { normal.module },
+            module: if no_module { 0.0 } else { normal.module },
             normal_module: beta != 0.0,
-            pressure_angle: if unitless { 0.0 } else { normal.pressure_angle },
-            teeth: if shape.axial { 0 } else { params.teeth },
-            profile_shift: if unitless { 0.0 } else { params.profile_shift },
+            pressure_angle: if no_module {
+                0.0
+            } else {
+                normal.pressure_angle
+            },
+            teeth,
+            profile_shift: if no_module { 0.0 } else { params.profile_shift },
             pitch_radius,
             axis: GearAxis {
                 origin: plane.to_world(center),
@@ -926,6 +1111,7 @@ impl Feature for Gear {
             shaft_angle: params.bevel.map_or(0.0, |b| b.shaft_angle),
             chain_pitch: params.chain.map(|c| c.pitch),
             starts: 1,
+            mechanism,
             escapement: escape
                 .as_ref()
                 .map(|(d, _)| kmb_interchange::gear::Escapement {
@@ -957,6 +1143,28 @@ impl Feature for Gear {
             (GEAR_OUTPUT.to_string(), spec.to_value()),
         ]
         .into();
+        if let Some(mate) = &shape.mate {
+            let place = |region: &Region| {
+                let ring = |l: &ProfileLoop| ProfileLoop {
+                    edges: l.edges.iter().map(place).collect(),
+                };
+                Profile {
+                    plane,
+                    regions: vec![Region {
+                        outer: ring(&region.outer),
+                        holes: region.holes.iter().map(ring).collect(),
+                    }],
+                }
+            };
+            let regions: Vec<Region> = mate.regions.iter().flat_map(|r| place(r).regions).collect();
+            let profile = Profile { plane, regions };
+            let parts = MateParts {
+                profile: profile.clone(),
+                base: mate.base.as_ref().map(place),
+            };
+            out.insert(mate.name.to_string(), profile.to_value());
+            out.insert(MATE_OUTPUT.to_string(), parts.to_value());
+        }
         let mut warnings = shape.warnings;
         if bevel_cone.is_some() {
             warnings.push(
@@ -1091,7 +1299,7 @@ pub fn register(reg: &mut Registry) {
             )
             .field(Field::expr("module", "モジュール").length().help("歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)").only("kind", "external|internal|rack|bevel", "external"))
             .field(Field::choice("rack_size", "ラックの長さの指定", &[("teeth", "歯数"), ("length", "長さ")]).only("kind", "rack", "external"))
-            .field(Field::expr("teeth", "歯数").unitless().step(1.0, 1.0).help("ラックでは長さの指定が「歯数」の時だけ使う").only("kind", "external|internal|rack|bevel|sprocket|escape_wheel", "external").and_only("rack_size", "teeth", "teeth"))
+            .field(Field::expr("teeth", "歯数").unitless().step(1.0, 1.0).help("ラックでは長さの指定が「歯数」の時だけ使う").only("kind", "external|internal|rack|bevel|sprocket|ratchet|escape_wheel", "external").and_only("rack_size", "teeth", "teeth"))
             .field(Field::opt_expr("rack_length", "ラックの長さ").length().help("歯を含む全長。円ピッチごとに入るだけの歯を並べる").only("kind", "rack", "external").and_only("rack_size", "length", "teeth"))
             .field(Field::opt_expr("rack_back", "背の厚さ").length().help("歯底から背の面まで。空ならモジュールの 2 倍").only("kind", "rack", "external"))
             .field(Field::expr("pressure_angle", "圧力角").angle().help("ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角").only("kind", "external|internal|rack|bevel", "external"))
@@ -1100,7 +1308,7 @@ pub fn register(reg: &mut Registry) {
             .field(Field::opt_expr("shaft_angle", "軸の交わる角").angle().help("2 つのかさ歯車の軸の間の角。空なら 90 deg").only("kind", "bevel", "external"))
             .field(Field::opt_expr("tip_round", "歯先の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0").only("kind", "external|internal|rack|bevel", "external"))
             .field(Field::opt_expr("root_round", "歯底の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0.38").only("kind", "external|internal|rack|bevel", "external"))
-            .field(Field::opt_expr("bore", "軸の穴の径").length().only("kind", "external|sprocket|flat_pulley|v_pulley|rope_sheave|escape_wheel", "external").help("空か 0 なら穴なし"))
+            .field(Field::opt_expr("bore", "軸の穴の径").length().only("kind", "external|sprocket|flat_pulley|v_pulley|rope_sheave|geneva|count_wheel|ratchet|escape_wheel", "external").help("空か 0 なら穴なし"))
             .field(Field::opt_expr("helix_angle", "ねじれ角").angle().help("空か 0 deg なら平歯車。0 deg 以上、90 deg 未満").only("kind", "external|internal", "external"))
             .field(Field::choice("hand", "ねじれの向き", &[("right", "右"), ("left", "左")]).only("kind", "external|internal", "external"))
             .field(Field::expr("outer_diameter", "輪の外径").length().only("kind", "internal", "external").help("内歯車で必須。歯底円の径 + モジュールの 2 倍以上"))
@@ -1129,6 +1337,24 @@ pub fn register(reg: &mut Registry) {
             .field(Field::opt_expr("groove_depth","溝の深さ").length().help("溝の上端から底まで。空なら型の寸法から求める").only("kind","v_pulley","external"))
             .field(Field::opt_expr("rope_diameter","ロープの径").length().help("空なら 10 mm").only("kind","rope_sheave","external"))
             .field(Field::opt_expr("flange_height","縁の高さ").length().help("空なら 3 mm。ロープの中心からの高さ").only("kind","rope_sheave","external"))
+            .field(Field::opt_expr("slot_count", "溝の数").unitless().step(1.0, 3.0).help("空なら 4。3〜12 の整数。駆動車が 1 回りする間に 1 / 溝の数 回り送る").only("kind", "geneva", "external"))
+            .field(Field::opt_expr("drive_radius", "駆動ピンの半径").length().help("空なら 20 mm。駆動車の軸からピンの中心まで。軸の間 = 駆動ピンの半径 / sin(180° / 溝の数)").only("kind", "geneva", "external"))
+            .field(Field::opt_expr("pin_diameter", "ピンの径").length().help("空なら 5 mm。溝の幅 = ピンの径 + すき間").only("kind", "geneva", "external"))
+            .field(Field::opt_expr("clearance", "すき間").length().help("空なら 0.2 mm。溝の幅と、止める円板と凹みの間に足す").only("kind", "geneva", "external"))
+            .field(Field::opt_expr("lock_radius", "止める円板の半径").length().help("空なら駆動ピンの半径 − ピンの径").only("kind", "geneva", "external"))
+            .field(Field::text("counts", "打つ数の並び").help("空なら 1,2,3,…,12。i 番目の刻みは 1 打の角 × (1 から i までの打つ数の和) の所").only("kind", "count_wheel", "external"))
+            .field(Field::opt_expr("strike_angle", "1 打の角").angle().help("空なら 360 deg / 78。打つ数の和 × 1 打の角は 360 deg 以下").only("kind", "count_wheel", "external"))
+            .field(Field::opt_expr("wheel_diameter", "外径").length().help("空ならカウントホイールは 100 mm、つめ車は 50 mm").only("kind", "count_wheel|ratchet", "external"))
+            .field(Field::opt_expr("notch_depth", "刻みの深さ").length().help("空なら 3 mm").only("kind", "count_wheel", "external"))
+            .field(Field::opt_expr("notch_width", "刻みの幅").length().help("空なら 3 mm").only("kind", "count_wheel", "external"))
+            .field(Field::opt_expr("tooth_height", "歯の高さ").length().help("空なら 3 mm。歯先円から歯底円まで").only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("face_angle", "押す面の傾き").angle().help("空なら 10 deg。0 deg で半径の向き。正なら歯先が歯溝へ張り出し、つめが歯に食い込む").only("kind", "ratchet", "external"))
+            .field(Field::choice("locks", "止める向き", &[("clockwise", "時計回りを止める"), ("counter_clockwise", "反時計回りを止める")]).only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("pawl_length", "つめの長さ").length().help("空なら外径の 0.3 倍。支点の中心からつめの先まで").only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("pawl_width", "つめの幅").length().help("空なら歯の高さ").only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("pawl_hole", "支点の穴の径").length().help("空ならつめの幅の半分").only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("pivot_angle", "支点の向き").angle().help("空なら、つめが押す面にほぼ直角で歯に当たらない所。車の中心から測る").only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("pivot_distance", "支点の距離").length().help("車の中心から支点まで。支点を上書きすると、つめの長さは支点から当たる点までになる").only("kind", "ratchet", "external"))
             .field(Field::opt_expr("escape_diameter", "外径").length().help("歯先の円の径。空なら 60 mm").only("kind", "escape_wheel", "external"))
             .field(Field::opt_expr("escape_rake", "歯の前の面の傾き").angle().help("歯先での半径の線から歯の後ろへ倒す角。空なら 15 deg。0 deg 以上、45 deg 未満").only("kind", "escape_wheel", "external"))
             .field(Field::opt_expr("escape_impulse", "衝撃面の長さ").length().help("歯先の斜めの面の長さ。空ならピッチの 0.25 倍").only("kind", "escape_wheel", "external"))
@@ -1170,6 +1396,7 @@ pub fn module() -> kmb_core::Module {
     })
     .with_extension(GearCommands)
     .with_extension(mech::cam::CamCommands)
+    .with_extension(mech::wrap::BeltCommands)
     .with_extension(mech::universal::JointCommands)
 }
 

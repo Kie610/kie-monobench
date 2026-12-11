@@ -591,3 +591,37 @@ fn the_escape_wheel_action_adds_the_wheel_and_the_anchor_as_separate_bodies() {
         assert!(run(GEAR_ADD, args.clone()).is_err(), "{args}");
     }
 }
+
+#[test]
+fn geneva_and_ratchet_actions_add_the_driver_or_pawl_as_a_second_body() {
+    for (kind, output) in [("geneva", "driver"), ("ratchet", "pawl")] {
+        let added = inserts(
+            run(
+                GEAR_ADD,
+                json!({"kind": kind, "point": [0.0, 0.0, 0.0], "width": 4.0}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(added.len(), 3, "{kind}");
+        assert!(added[1].1.get("part").is_none());
+        assert_eq!(added[2].1["part"], json!("mate"));
+        assert_eq!(added[2].1["width"], added[1].1["width"]);
+        let mut doc = Document::new();
+        let id = doc
+            .apply_edits(
+                kind,
+                vec![Edit::Insert {
+                    type_id: added[0].0.clone(),
+                    name: kind.into(),
+                    data: added[0].1.clone(),
+                }],
+            )
+            .unwrap()[0];
+        let report = doc.recompute(&registry(), &NullKernel);
+        assert_eq!(report.error_count(), 0, "{report:?}");
+        let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(id) else {
+            panic!("輪郭を計算できる");
+        };
+        assert!(outputs.contains_key(output) && outputs.contains_key(crate::MATE_OUTPUT));
+    }
+}
