@@ -1330,7 +1330,17 @@ pub fn solve(
 ) -> Result<Solution, SketchError> {
     let sys = build(sketch, values)?;
     let (x, iterations) = match changed_dimension_weights(sketch, &sys) {
-        Some(weight) => solve_values_weighted(&sys, &weight),
+        Some(weight) => {
+            let (mut x, iterations) = solve_values_weighted(&sys, &weight);
+            // 据えた変数の、重みで測り直した丸めの誤差(1e-30 mm ほど)は保存された値へ戻す。
+            // 固定した点が 0 からわずかにずれると、形状カーネルが同じ平面の判定でつまずく
+            for (v, w) in weight.iter().enumerate() {
+                if *w < 1.0 && (x[v] - sys.x0[v]).abs() <= 1e-12 * sys.x0[v].abs().max(1.0) {
+                    x[v] = sys.x0[v];
+                }
+            }
+            (x, iterations)
+        }
         None => solve_values(&sys),
     };
     Ok(finish(sketch, &sys, x, iterations))

@@ -424,8 +424,9 @@ fn the_panel_offers_circle_edge_distances_like_the_dimension_tool() {
 fn clicking_another_label_while_editing_inserts_its_name() {
     let mut h = sketch_with_rectangle();
     let top = rectangle_with_top_length(&mut h);
-    // 右の辺に長さの寸法(20)を置く(上の寸法で形が縮んだので、辺の今の位置を求める)
-    let right = {
+    // 左の辺に長さの寸法(20)を置く。上の寸法を打つと、最初に置いた左の角は動かず右の辺が
+    // 画面の外へ出るので、動かない左の辺を使う(辺の今の位置を求める)
+    let left = {
         let sol = solved(h.state());
         current_sketch(h.state())
             .entities
@@ -439,20 +440,20 @@ fn clicking_another_label_while_editing_inserts_its_name() {
                 }
                 _ => None,
             })
-            .max_by(|p, q| p[0].total_cmp(&q[0]))
-            .expect("右の辺")
+            .min_by(|p, q| p[0].total_cmp(&q[0]))
+            .expect("左の辺")
     };
     let mid = editor(h.state_mut())
         .view
         .last
         .clone()
         .expect("描いた後")
-        .to_screen(right);
+        .to_screen(left);
     press_key(&mut h, egui::Key::D);
     click_px(&mut h, mid);
-    h.hover_at(mid - egui::vec2(60.0, 0.0));
+    h.hover_at(mid + egui::vec2(60.0, 0.0));
     h.run();
-    quick_click_px(&mut h, mid - egui::vec2(60.0, 0.0));
+    quick_click_px(&mut h, mid + egui::vec2(60.0, 0.0));
     type_text(&mut h, "20");
     press_enter(&mut h);
     press_key(&mut h, egui::Key::Escape);
@@ -463,11 +464,11 @@ fn clicking_another_label_while_editing_inserts_its_name() {
         .constraints
         .iter()
         .find(|c| c.id != top && matches!(c.kind, ConstraintKind::Length { .. }))
-        .expect("右の辺の寸法")
+        .expect("左の辺の寸法")
         .id;
     let top_name = s.dim_name(top).expect("寸法に名前が付く").to_string();
     assert!(s.dim_name(side).is_some());
-    // 右の辺の札をダブルクリックして直し始め、上の辺の札をクリックする
+    // 左の辺の札をダブルクリックして直し始め、上の辺の札をクリックする
     let at = label_of(&mut h, side);
     h.hover_at(at);
     h.run();

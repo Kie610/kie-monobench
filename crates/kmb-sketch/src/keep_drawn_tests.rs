@@ -64,6 +64,11 @@ fn widening_a_rectangle_keeps_the_first_corner_and_moves_the_far_side() {
         let sol = solve(&s, &values_of(&s)).unwrap();
         let got = p.map(|q| sol.points[&q]);
         assert!(near(got[0], [0.0, 0.0]), "固定 {fix}: 最初の角 {got:?}");
+        if fix {
+            // 固定した角は、丸めの誤差でも保存された値から動かさない(形状カーネルが
+            // 同じ平面の判定でつまずく)
+            assert_eq!(got[0], [0.0, 0.0], "固定した角");
+        }
         assert!(
             near(got[3], [0.0, 10.0]),
             "固定 {fix}: 最初の角の上 {got:?}"
