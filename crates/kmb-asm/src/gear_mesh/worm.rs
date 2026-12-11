@@ -226,6 +226,8 @@ mod tests {
             chain_pitch: None,
             starts: 2,
             escapement: None,
+            mate_teeth: 0,
+            shaft_angle: 0.0,
         }
     }
 

@@ -69,6 +69,8 @@ pub enum Pair {
     Chain,
     /// ウォームとウォームホイール。`worm` はウォームが 1 つ目(0)か 2 つ目(1)か
     Worm { worm: usize },
+    /// かさ歯車とかさ歯車(軸が円錐の頂点で交わる)
+    Bevel,
 }
 
 fn found(message: String) -> Problem {
@@ -197,7 +199,7 @@ fn hand_label(h: Hand) -> &'static str {
 
 /// まだかみ合わせを結べない種類(後の作業で足す)。
 fn not_yet(kind: GearKind) -> bool {
-    matches!(kind, GearKind::Bevel | GearKind::Face | GearKind::PinWheel)
+    matches!(kind, GearKind::Face | GearKind::PinWheel)
 }
 
 /// 2 つの諸元がかみ合う組かを確かめる。組の種類と注意を返す。
@@ -207,7 +209,7 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
             return Err(Problem::new(
                 ProblemKind::Unavailable,
                 format!(
-                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車・ウォームとウォームホイールです)",
+                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車・かさ歯車・ウォームとウォームホイールです)",
                     s.kind.label()
                 ),
             ));
@@ -221,11 +223,12 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
         (GearKind::External, GearKind::Rack) => Pair::Rack { rack: 1 },
         (GearKind::Rack, GearKind::External) => Pair::Rack { rack: 0 },
         (GearKind::Sprocket, GearKind::Sprocket) => Pair::Chain,
+        (GearKind::Bevel, GearKind::Bevel) => Pair::Bevel,
         (GearKind::Worm, GearKind::WormWheel) => Pair::Worm { worm: 0 },
         (GearKind::WormWheel, GearKind::Worm) => Pair::Worm { worm: 1 },
         (x, y) => {
             return Err(found(format!(
-                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・ウォームとウォームホイール)",
+                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・かさ歯車とかさ歯車・ウォームとウォームホイール)",
                 x.label(),
                 y.label()
             )));
@@ -239,8 +242,11 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
         k::normalize(a.axis.direction),
         k::normalize(b.axis.direction),
     );
+    if pair == Pair::Bevel {
+        check_bevel(a, b, da, db)?;
+    }
     let tilt = len(k::cross(da, db));
-    if tilt > PARALLEL {
+    if pair != Pair::Bevel && tilt > PARALLEL {
         return Err(found(format!(
             "軸が平行ではありません(軸の間の角 {:.3} deg)。{}",
             tilt.asin().to_degrees(),
@@ -324,13 +330,52 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
     Ok((pair, notes))
 }
 
+/// かさ歯車どうし: 互いの歯数(1 つ目の相手の歯数が 2 つ目の歯数、その逆も)と軸の交わる角が
+/// 諸元で合い、軸の間の角がその角になっているか。モジュールと圧力角は外歯と同じく後で比べる。
+fn check_bevel(a: &GearSpec, b: &GearSpec, da: P3, db: P3) -> Result<(), Problem> {
+    if a.mate_teeth != b.teeth || b.mate_teeth != a.teeth {
+        return Err(found(format!(
+            "相手の歯数が合いません(1 つ目は歯数 {}・相手の歯数 {}、2 つ目は歯数 {}・相手の歯数 {})。互いの相手の歯数を、もう一方の歯数にしてください",
+            a.teeth, a.mate_teeth, b.teeth, b.mate_teeth
+        )));
+    }
+    if (a.shaft_angle - b.shaft_angle).abs() > SAME {
+        return Err(found(format!(
+            "軸の交わる角が違います({:.3} deg と {:.3} deg)",
+            a.shaft_angle.to_degrees(),
+            b.shaft_angle.to_degrees()
+        )));
+    }
+    // 諸元の軸の向きはどちらも円錐の頂点へ向く。その間の角が軸の交わる角
+    let between = k::dot(da, db).clamp(-1.0, 1.0).acos();
+    if (between - a.shaft_angle).abs() > PARALLEL {
+        return Err(found(format!(
+            "軸の間の角が {:.3} deg です(軸の交わる角 {:.3} deg にしてください。2 つの円錐の頂点が向き合うように置きます)",
+            between.to_degrees(),
+            a.shaft_angle.to_degrees()
+        )));
+    }
+    Ok(())
+}
+
+/// かさ歯車のピッチ円錐の頂点(外端の中心から軸の向きへ R cos δ)。
+fn apex(s: &GearSpec) -> P3 {
+    k::add(
+        s.axis.origin,
+        k::scale(
+            k::normalize(s.axis.direction),
+            s.cone_distance() * s.cone_angle.cos(),
+        ),
+    )
+}
+
 /// 理論の軸の間(歯車どうし。ラックはピニオンのピッチ円の半径)。
 fn theory(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
     match pair {
         Pair::External => a.pitch_radius + b.pitch_radius,
         Pair::Internal { .. } => (a.pitch_radius - b.pitch_radius).abs(),
         Pair::Rack { rack } => [a, b][1 - rack].pitch_radius,
-        Pair::Chain => 0.0,
+        Pair::Chain | Pair::Bevel => 0.0,
         Pair::Worm { worm: 0 } => worm::theory(a, b),
         Pair::Worm { .. } => worm::theory(b, a),
     }
@@ -454,8 +499,33 @@ pub fn placement(pair: Pair, a: &GearSpec, b: &GearSpec, keep: bool) -> Placemen
             origin: b.axis.origin,
             phase: b.phase,
         },
+        Pair::Bevel => {
+            // 2 つ目の頂点を 1 つ目の頂点へ、2 つ目の輪郭の平面の中で寄せる(軸の向きのずれは残す)
+            let origin = if keep {
+                b.axis.origin
+            } else {
+                k::add(b.axis.origin, across(k::sub(apex(a), apex(b)), d2))
+            };
+            // かみ合う点(外端のピッチ円の接する所)は、それぞれの軸から相手の歯車の側。相手の歯車は
+            // 頂点から相手の軸の逆の向きにある
+            let w1 = k::normalize(across(k::scale(d2, -1.0), d1));
+            let w2 = k::normalize(across(k::scale(d1, -1.0), d2));
+            let (psi1, psi2) = (angle_of(a, w1), angle_of(b, w2));
+            // 1 つ目を自分の軸のまわりに −δ 回すと、2 つ目は自分の軸のまわりに +比×δ 回る
+            let ratio = a.teeth as f64 / b.teeth as f64;
+            let phase = psi2 - ratio * (a.phase - psi1) + PI / b.teeth as f64;
+            Placement {
+                origin,
+                phase: wrap(phase, b.pitch_angle()),
+            }
+        }
         Pair::Worm { worm: w } => worm::placement(w, a, b, keep),
     }
+}
+
+/// かさ歯車の 2 つ目の頂点の、2 つ目の軸の向きの残りのずれ(輪郭の平面の中で動かしても消えない)。
+pub fn apex_offset(a: &GearSpec, b: &GearSpec) -> f64 {
+    k::dot(k::sub(apex(a), apex(b)), k::normalize(b.axis.direction))
 }
 
 /// 今の軸の間と理論の値の差(mm。正なら離れすぎ)。ラックはピッチ線からピニオンの中心まで。
@@ -468,6 +538,7 @@ pub fn center_gap(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
             k::dot(k::sub(g.axis.origin, r.axis.origin), n) - g.pitch_radius
         }
         Pair::Chain => 0.0,
+        Pair::Bevel => len(k::sub(apex(b), apex(a))),
         Pair::Worm { worm: 0 } => worm::gap(a, b),
         Pair::Worm { .. } => worm::gap(b, a),
         _ => len(across(k::sub(b.axis.origin, a.axis.origin), d1)) - theory(pair, a, b),
@@ -592,9 +663,19 @@ pub fn link_amounts(
             (sign, turn, travel)
         };
     }
-    // 外歯どうしは逆の向き、内歯と鎖は同じ向き。ジョイントの値は、軸の向きを掛けた回る角
-    let e = if pair == Pair::External { -1.0 } else { 1.0 };
-    let sign = e * k::dot(a_axis, d1) * k::dot(b_axis, d1);
+    // 外歯どうしは逆の向き、内歯と鎖は同じ向き。ジョイントの値は、軸の向きを掛けた回る角。
+    // かさ歯車は頂点へ向く自分の軸のまわりに測ると、外歯どうしと同じく逆の向きに回る
+    let e = if matches!(pair, Pair::External | Pair::Bevel) {
+        -1.0
+    } else {
+        1.0
+    };
+    let d2 = if pair == Pair::Bevel {
+        k::normalize(b.axis.direction)
+    } else {
+        d1
+    };
+    let sign = e * k::dot(a_axis, d1) * k::dot(b_axis, d2);
     let (zl, zf) = if a_leads {
         (a.teeth, b.teeth)
     } else {
@@ -753,6 +834,15 @@ pub fn run(cx: &Context<'_>) -> Result<Outcome, Problem> {
                 } else if gap.abs() > GAP {
                     notes.push(gap_note(pair, gap, &a.spec, &b.spec, true));
                 }
+                if pair == Pair::Bevel {
+                    let rest = apex_offset(&a.spec, &b.spec);
+                    if rest.abs() > GAP {
+                        notes.push(format!(
+                            "「{}」の円錐の頂点が軸の向きに {rest:+.4} mm ずれています(輪郭の平面をずらしてください)",
+                            b.name
+                        ));
+                    }
+                }
                 if b.spec.kind != GearKind::Rack {
                     data["phase"] = json!(deg(place.phase));
                 }
@@ -789,6 +879,8 @@ fn gap_note(pair: Pair, gap: f64, a: &GearSpec, b: &GearSpec, fixed: bool) -> St
     let want = theory(pair, a, b);
     let what = if matches!(pair, Pair::Rack { .. }) {
         "ピッチ線から歯車の中心まで"
+    } else if pair == Pair::Bevel {
+        "2 つの円錐の頂点の間"
     } else {
         "軸の間"
     };
@@ -826,6 +918,8 @@ mod tests {
             helix_angle: 0.0,
             hand: Hand::Right,
             cone_angle: 0.0,
+            mate_teeth: 0,
+            shaft_angle: 0.0,
             chain_pitch: None,
             starts: 1,
             escapement: None,
@@ -861,12 +955,9 @@ mod tests {
         let mut c = spur(30, [25.0, 0.0], 0.0);
         c.axis.direction = [0.0, 1.0, 0.0];
         assert!(check(&a, &c).unwrap_err().message.contains("平行"));
-        let mut bevel = spur(30, [25.0, 0.0], 0.0);
-        bevel.kind = GearKind::Bevel;
-        assert_eq!(
-            check(&a, &bevel).unwrap_err().kind,
-            ProblemKind::Unavailable
-        );
+        let mut face = spur(30, [25.0, 0.0], 0.0);
+        face.kind = GearKind::Face;
+        assert_eq!(check(&a, &face).unwrap_err().kind, ProblemKind::Unavailable);
         // はすば: 外歯どうしは右と左が逆
         let (mut h1, mut h2) = (a.clone(), spur(30, [25.0, 0.0], 0.0));
         h1.helix_angle = 0.3;

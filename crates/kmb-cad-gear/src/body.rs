@@ -389,7 +389,26 @@ impl Feature for GearBody {
             return Err(EvalError::Other(HELICAL_SPOKE_SECTION_UNSUPPORTED.into()));
         }
         let wheel = spec.kind == kmb_interchange::GearKind::WormWheel;
-        let recipe = if spec.helix_angle != 0.0 {
+        let recipe = if spec.kind == kmb_interchange::GearKind::Bevel {
+            if self.direction != Side::Normal {
+                return Err(EvalError::InvalidData(
+                    "かさ歯車は輪郭の平面の法線の向き(円錐の頂点の向き)へ作ります。逆向きにするには置く平面を裏返してください".into(),
+                ));
+            }
+            if self.spoke_section != SpokeSection::Rectangle {
+                return Err(EvalError::InvalidData(
+                    "かさ歯車に腕は付けられません(腕の断面は長方形のままにしてください)".into(),
+                ));
+            }
+            let distance = spec.cone_distance();
+            if width >= distance {
+                return Err(EvalError::InvalidData(format!(
+                    "歯の幅 {width:.3} mm が円錐の距離 {distance:.3} mm 以上です"
+                )));
+            }
+            warnings.extend(crate::kinds::bevel::width_warning(width, distance));
+            bevel_recipe(profile, &parts, &spec, width, boss, self.operation)
+        } else if spec.helix_angle != 0.0 {
             if spec.kind == kmb_interchange::GearKind::External
                 && self.herringbone
                 && gap > 0.0
@@ -517,6 +536,56 @@ impl GearBody {
         .into();
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)
+    }
+}
+
+/// かさ歯車: 外端の断面と、円錐の頂点へ (R − b)/R に縮めた内端の断面をロフトでつなぐ(歯は頂点へ
+/// まっすぐ細くなる)。外端と内端の面は軸に直角の平面(背円錐の面でない)。ボスは外端の面から頂点と
+/// 逆の向きに伸ばし、歯の内へ少し食い込ませて、同じ平面で接する和を作らない。
+fn bevel_recipe(
+    outer: Profile,
+    parts: &Parts,
+    spec: &GearSpec,
+    width: f64,
+    boss: f64,
+    operation: Operation,
+) -> Recipe {
+    let (k, depth) = crate::kinds::bevel::inner(spec.cone_distance(), width, spec.cone_angle);
+    let n = kmb_core::kernel::normalize(spec.axis.direction);
+    let center = spec.axis.origin;
+    let mut inner = outer.clone();
+    inner.plane.origin =
+        [0, 1, 2].map(|i| center[i] + k * (outer.plane.origin[i] - center[i]) + n[i] * depth);
+    for region in &mut inner.regions {
+        for ring in std::iter::once(&mut region.outer).chain(&mut region.holes) {
+            for e in &mut ring.edges {
+                e.segment = crate::tooth::scaled(&e.segment, k);
+            }
+        }
+    }
+    let loft = Recipe::Loft {
+        operation,
+        sections: vec![outer, inner],
+        rails: Vec::new(),
+        point: None,
+        at_start: false,
+    };
+    match &parts.boss {
+        Some(b) => Recipe::Many {
+            parts: vec![
+                loft,
+                Recipe::Extrude {
+                    operation,
+                    profile: b.clone(),
+                    from: -boss,
+                    to: depth / 2.0,
+                    through: false,
+                    stop: None,
+                    taper: 0.0,
+                },
+            ],
+        },
+        None => loft,
     }
 }
 
