@@ -8,6 +8,7 @@ anim.drive	kmb-asm
 anim.explode	kmb-asm
 anim.view	kmb-asm
 anim.visibility	kmb-asm
+asm.belt_link	kmb-asm
 asm.bom	kmb-asm
 asm.bom_csv	kmb-asm
 asm.closing_joint@1	kmb-asm
@@ -271,6 +272,10 @@ io.export_stl_each	kmb-io-stl
 io.export_view_dxf	kmb-io-view
 io.export_view_dxf_hidden	kmb-io-view
 io.export_view_svg	kmb-io-view
+mech.belt	kmb-cad-gear
+mech.belt@1	kmb-cad-gear
+mech.belt_link@1	kmb-cad-gear
+mech.belt_split_links	kmb-cad-gear
 mech.cam	kmb-cad-gear
 mech.cam@1	kmb-cad-gear
 mech.cam_follower@1	kmb-cad-gear

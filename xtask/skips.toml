@@ -7,6 +7,8 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+a_chain_on_two_sprockets_has_an_even_link_count_and_a_body = "truck の回(30 個の環を合わせるブーリアンに 2 分を超える)"
+belts_and_ropes_are_swept_along_the_path = "truck の回(スイープに対応していない。対応していない誤りだけ確かめる)"
 a_universal_joint_makes_three_bodies_that_do_not_interfere = "truck の回(円筒どうしの重なりを測るブーリアンで、体積を返さない)"
 rectangular_elliptic_and_cross_spokes_have_distinct_positive_actual_volumes = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 root_rounding_increases_actual_volume_for_all_three_sections = "truck の回(断面を相似に変える腕の Sweep に未対応)"

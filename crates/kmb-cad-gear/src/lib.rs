@@ -1396,6 +1396,7 @@ pub fn module() -> kmb_core::Module {
     })
     .with_extension(GearCommands)
     .with_extension(mech::cam::CamCommands)
+    .with_extension(mech::wrap::BeltCommands)
     .with_extension(mech::universal::JointCommands)
 }
 

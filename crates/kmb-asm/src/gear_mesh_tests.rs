@@ -1,9 +1,10 @@
 //! 確かめること: 歯車をかみ合わせる操作で、外歯どうし(20 と 30)・外歯と内歯(12 と 48)・ピニオンと
 //! ラックの 2 つ目を直すと、1 つ目を 0・7・13 deg 回した 3 点で干渉が無い(SMLib のボディ)。ジョイントが
-//! 無い組は誤りにし、既にリンクがあれば置き換えずに誤りにする。
+//! 無い組は誤りにし、既にリンクがあれば置き換えずに誤りにする。巻き掛けでつなぐと、後ろの車のジョイントが
+//! 前の車にピッチ円の径の比で同じ向きに(十字掛けは逆に)連動する。
 
 use super::*;
-use crate::gear_mesh::GEAR_MESH;
+use crate::gear_mesh::{BELT_LINK, GEAR_MESH};
 use crate::joint::{Origin, new_joint};
 use kmb_core::{Document, FeatureStatus, Modules, RecomputeReport};
 
@@ -246,6 +247,49 @@ fn a_rack_slides_under_the_pinion_without_clashing() {
     let turns = -x / std::f64::consts::PI;
     assert!((turns - turns.round()).abs() < 1e-6, "{x}");
     t.turns_freely(jp);
+}
+
+/// 巻き掛けでつなぐ: 径 80 と 50 のベルト車。後ろの車は前の 1 回りで 80/50 回り、開き掛けは同じ向き、
+/// 十字掛けは逆の向き。もう連動していれば誤り。
+#[test]
+fn a_belt_links_the_wheel_joints_by_the_diameter_ratio() {
+    for crossed in [false, true] {
+        let mut b = Bench::new();
+        let pulley = |x: f64, d: f64| json!({"kind": "flat_pulley", "pulley_diameter": format!("{d} mm"), "pulley_width": "10 mm", "x": format!("{x} mm")});
+        let (big, _) = b.gear("大", pulley(0.0, 80.0));
+        let (small, _) = b.gear("小", pulley(150.0, 50.0));
+        let jb = b.joint(big, [0.0, 0.0, 0.0], false);
+        let js = b.joint(small, [150.0, 0.0, 0.0], false);
+        let belt = b.insert(
+            "mech.belt@1",
+            "ベルト",
+            json!({"wheels": [big.0, small.0], "crossed": crossed}),
+        );
+        let args = json!({"belt": belt.0});
+        let run = |b: &Bench| {
+            b.modules.extensions.run(
+                BELT_LINK,
+                &Context {
+                    args: &args,
+                    ..b.cx()
+                },
+            )
+        };
+        let Outcome::Change { label, edits } = run(&b).unwrap() else {
+            panic!("文書を変える操作");
+        };
+        b.doc.apply_edits(&label, edits).unwrap();
+        b.recompute();
+        let j: Joint = serde_json::from_value(b.data(js)).unwrap();
+        assert_eq!(j.drive_by, crate::joint::DriveBy::Link);
+        assert_eq!(j.link_joint, Some(jb));
+        assert_eq!(
+            (j.link_lead.as_str(), j.link_follow.as_str()),
+            ("360 deg", "360 deg * 80 / 50")
+        );
+        assert_eq!(j.link_flip, crossed, "{label}");
+        assert!(run(&b).unwrap_err().message.contains("もう"));
+    }
 }
 
 /// かさ歯車どうし(20 と 20、軸の交わる角 90 deg): 1 つ目を XY 平面、2 つ目を YZ 平面に置き、2 つ目を
