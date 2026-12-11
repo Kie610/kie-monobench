@@ -1713,6 +1713,8 @@ fn a_universal_joint_makes_three_bodies_that_do_not_interfere() {
                 );
             }
         }
+    }
+}
 
 #[test]
 fn an_escape_wheel_and_its_anchor_make_separate_bodies_of_their_own_thickness() {
