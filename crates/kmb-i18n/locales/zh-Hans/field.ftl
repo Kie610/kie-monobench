@@ -2372,4 +2372,4 @@
 # field-cad-gear-crutch-hole = 振り竿の穴の径
 # field-cad-gear-crutch-hole-help = 支点の上の柄の穴。空なら外径の 0.04 倍、0 なら穴なし
 # field-cad-gear-body-part = 作る部分
-# field-cad-gear-body-part-help = がんぎ車の輪郭では、車とアンカーを別のボディにする。アンカーの厚さは歯の幅の欄で決める
+# field-cad-gear-body-part-help = がんぎ車はアンカー、つめ車はつめ、ゼネバ車は駆動車を、車と別のボディにする。両方を作る時はボディをもう 1 つ足す。厚さは歯の幅の欄で決める。駆動車はピンを支える腕の円板を、歯の幅の始まりの側へ 1 段ずらして重ねる

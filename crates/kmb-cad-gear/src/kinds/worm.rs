@@ -167,6 +167,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
     }
     Ok(Outline {
         axial: true,
+        mate: None,
         edges,
         reference: vec![
             ("pitch", [0.0, 0.0], r),
@@ -184,7 +185,7 @@ pub fn wheel_outline(p: &Params) -> Result<Outline, String> {
     validate(p.module, p.pressure_angle, &w)?;
     let mut shape = spur::outline(&Params {
         addendum: 1.0 + WHEEL_EXTRA_ADDENDUM,
-        ..*p
+        ..p.clone()
     })?;
     // 参照の歯先円は、のどの径(歯の幅の真ん中での歯先)
     let throat = p.module * p.teeth as f64 / 2.0 + p.module;

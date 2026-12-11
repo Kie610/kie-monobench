@@ -9,6 +9,8 @@
 [runtime]
 a_two_start_worm_body_lies_between_the_root_and_tip_cylinders = "truck の回(らせんの掃引に対応していない。対応していない誤りだけ確かめる)"
 a_worm_wheel_is_cut_down_to_the_throat_in_the_middle = "truck の回(ウォームホイールは SMLib で作る。円環のブーリアンを確かめない)"
+a_chain_on_two_sprockets_has_an_even_link_count_and_a_body = "truck の回(30 個の環を合わせるブーリアンに 2 分を超える)"
+belts_and_ropes_are_swept_along_the_path = "truck の回(スイープに対応していない。対応していない誤りだけ確かめる)"
 a_universal_joint_makes_three_bodies_that_do_not_interfere = "truck の回(円筒どうしの重なりを測るブーリアンで、体積を返さない)"
 rectangular_elliptic_and_cross_spokes_have_distinct_positive_actual_volumes = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 root_rounding_increases_actual_volume_for_all_three_sections = "truck の回(断面を相似に変える腕の Sweep に未対応)"
@@ -18,6 +20,7 @@ wrong_planes_and_too_long_profiles_stop_only_the_wrap = "truck の回(円筒の�
 an_extruded_ellipse_has_one_side_face_and_its_top_edge_rounds = "truck の回(曲線のまま押し出さず、線分と円弧の並びで作る)"
 an_extruded_spline_closed_by_a_line_has_one_curved_side_face = "truck の回(曲線のまま押し出さず、線分と円弧の並びで作る)"
 gear_hub_web_and_keyway_have_the_calculated_volume_and_alignment = "truck の回(リム・腕・ボスの同じ円筒で接する領域のブーリアンに失敗する)"
+a_geneva_wheel_and_its_driver_are_two_bodies_with_the_driver_arm_below = "truck の回(駆動車の腕の円板と止める円板・ピンが同じ平面で接するブーリアンに失敗する)"
 gear_parts_keep_join_cut_and_same_thickness_intersection = "truck の回(リム・腕・ボスの同じ円筒で接する領域のブーリアンに失敗する)"
 a_shaft_with_clearance_is_neither_overlap_nor_coincident = "truck の回(同軸の軸と穴のブーリアンの内部分類)"
 an_oversized_shaft_has_the_annular_overlap_volume = "truck の回(同軸の軸と穴のブーリアンの内部分類)"

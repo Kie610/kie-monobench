@@ -19,6 +19,8 @@ pub const GEAR_OUTPUT: &str = "gear";
 pub const CAM_OUTPUT: &str = "cam";
 /// 自在継手・クラッチの諸元を入れる出力の名前。
 pub const COUPLING_OUTPUT: &str = "coupling";
+/// 巻き掛け(鎖・ベルト・ロープ)の諸元を入れる出力の名前。
+pub const BELT_DRIVE_OUTPUT: &str = "belt_drive";
 
 /// 歯車・車の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -157,6 +159,35 @@ pub enum Hand {
     Both,
 }
 
+/// 回る向き(軸の向きから見て)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// 時計回り
+    #[default]
+    Clockwise,
+    /// 反時計回り
+    CounterClockwise,
+}
+
+/// 歯の並びで決まらない車(ゼネバ車・カウントホイール・つめ車)の諸元。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Mechanism {
+    /// ゼネバ車。駆動車が 1 回りする間に 1 / 溝の数 だけ送る。
+    Geneva {
+        slots: u32,
+        /// 駆動車の軸からピンの中心まで
+        drive_radius: f64,
+        /// ゼネバ車と駆動車の軸の間
+        center_distance: f64,
+    },
+    /// カウントホイール。i 番目の刻みは 1 打の角 × (1 から i までの打つ数の和) の所。
+    CountWheel { counts: Vec<u32>, strike_angle: f64 },
+    /// つめ車。`locks` の向きには、つめに止められて回らない。
+    Ratchet { teeth: u32, locks: Turn },
+}
+
 /// 回転の軸(世界座標)。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GearAxis {
@@ -227,6 +258,9 @@ pub struct GearSpec {
     /// ウォームの条数(ほかは 1)
     #[serde(default = "one")]
     pub starts: u32,
+    /// ゼネバ車・カウントホイール・つめ車の諸元(ほかは空)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<Mechanism>,
     /// がんぎ車の脱進機の値(ほかは空)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escapement: Option<Escapement>,
@@ -444,6 +478,54 @@ impl CouplingSpec {
         let b = a.sin().atan2(a.cos() * self.shaft_angle.cos());
         turns * TAU + b.rem_euclid(TAU)
     }
+}
+
+/// 巻き掛けの種類。掛けた車の種類で決まる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeltKind {
+    /// ローラーチェーン(鎖車)
+    #[default]
+    Chain,
+    /// 平ベルト
+    FlatBelt,
+    /// V ベルト
+    VBelt,
+    /// ロープ
+    Rope,
+}
+
+/// 巻き掛けで結んだ車 1 つ。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeltWheel {
+    /// 諸元を出した車のボディの機能の番号
+    pub feature: u64,
+    /// 車の諸元(ピッチ円の径・歯数・軸)
+    pub spec: GearSpec,
+    /// 経路が車に巻き付く向き。真なら車の軸のまわりに右ねじの向き(十字掛けの 2 つ目は逆)
+    pub forward: bool,
+    /// 巻き付きの角(ラジアン)
+    pub wrap_angle: f64,
+}
+
+/// 巻き掛け 1 つの諸元。巻き掛けの機能が作り、組立が車どうしの回転の比を結ぶのに読む。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeltDrive {
+    pub kind: BeltKind,
+    /// 掛けた順の車
+    pub wheels: Vec<BeltWheel>,
+    /// 十字掛け(2 つの車が逆の向きに回る)
+    #[serde(default)]
+    pub crossed: bool,
+    /// 経路(ピッチ線)の長さ(mm)
+    pub length: f64,
+    /// 鎖の環の数(ベルトとロープは 0)
+    #[serde(default)]
+    pub links: u32,
+}
+
+impl Payload for BeltDrive {
+    const TYPE: &'static str = "mech.belt_drive@1";
 }
 
 #[cfg(test)]

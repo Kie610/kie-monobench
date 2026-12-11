@@ -18,6 +18,10 @@
 //! 歯溝を合わせる。
 //! 2 つ目の中心が数で決まっていれば、今の向きのまま理論の軸の間へ動かし(回転のジョイントの軸も一緒に
 //! 動かす)、式やスケッチの点で決まっていれば動かさず、ずれを注意に出す。
+//!
+//! 巻き掛けでつなぐ([`BELT_LINK`]): 鎖・ベルト・ロープの巻き掛けの諸元([`BeltDrive`]、出力 `belt_drive`)
+//! から掛けた車を探し、車を回すジョイントのうちタイムラインで一番前のものに、ほかを連動させる。比は
+//! ピッチ円の径の比(鎖車は歯数の比)、向きは同じ(十字掛けの車は逆)。
 
 use crate::anim::drives;
 use crate::joint::{DriveBy, JOINT, Joint, JointKind};
@@ -27,6 +31,7 @@ use kmb_core::{
     Payload, Problem, ProblemKind, Value, body_root,
 };
 use kmb_interchange::gear::Hand;
+use kmb_interchange::gear::{BELT_DRIVE_OUTPUT, BeltDrive, BeltWheel};
 use kmb_interchange::{GEAR_OUTPUT, GearKind, GearSpec};
 use serde_json::json;
 use std::f64::consts::{PI, TAU};
@@ -894,6 +899,169 @@ fn gap_note(pair: Pair, gap: f64, a: &GearSpec, b: &GearSpec, fixed: bool) -> St
     )
 }
 
+/// 操作「巻き掛けでつなぐ」の ID。
+pub const BELT_LINK: &str = "asm.belt_link";
+
+/// 文書の中の巻き掛け(鎖・ベルト・ロープ)の機能と、その諸元(タイムラインの順)。
+pub fn belts(cx: &Context<'_>) -> Vec<(FeatureId, String, BeltDrive)> {
+    cx.data
+        .features
+        .iter()
+        .filter(|f| !f.suppressed)
+        .filter_map(|f| {
+            let d = BeltDrive::from_value(cx.output(f.id, BELT_DRIVE_OUTPUT)?)?;
+            Some((f.id, f.name.clone(), d))
+        })
+        .collect()
+}
+
+/// 手順: 巻き掛けを 1 つ選ぶ(掛けた車のピッチ円の候補)。
+pub fn belt_handles(cx: &Context<'_>) -> Vec<Handle> {
+    let mut h = Handle::new("belt", "巻き掛けた車のピッチ円をクリック", Gesture::Choice);
+    for (id, name, d) in belts(cx) {
+        h.choices.push(HandleChoice {
+            value: json!(id.0),
+            label: format!("{name}({} 個の車)", d.wheels.len()),
+            outline: d.wheels.iter().map(|w| pitch_outline(&w.spec)).collect(),
+            group: 0,
+            sized: false,
+            color: Some([230, 140, 30]),
+        });
+    }
+    vec![h]
+}
+
+/// 数を式に書く(余分な 0 を付けない)。
+fn plain(v: f64) -> String {
+    let s = format!("{v:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// 巻き掛けで結んだ 2 つの車の比と向き: (向きの符号、前の量、後ろの量)。前の車が 1 回りで、後ろの車は
+/// 前のピッチ円の径 / 後ろのピッチ円の径(鎖車は歯数の比)回り。向きは巻き付く向き(十字掛けの車は逆)と
+/// ジョイントの軸の向き(`lead_axis`・`follow_axis`)で決める。
+pub fn belt_amounts(
+    lead: &BeltWheel,
+    follow: &BeltWheel,
+    lead_axis: P3,
+    follow_axis: P3,
+) -> (f64, String, String) {
+    let s = |w: &BeltWheel, axis: P3| {
+        let turn = if w.forward { 1.0 } else { -1.0 };
+        turn * k::dot(axis, k::normalize(w.spec.axis.direction))
+    };
+    let sign = s(lead, lead_axis) * s(follow, follow_axis);
+    let follow_amount = if lead.spec.kind == GearKind::Sprocket {
+        format!("360 deg * {} / {}", lead.spec.teeth, follow.spec.teeth)
+    } else {
+        format!(
+            "360 deg * {} / {}",
+            plain(2.0 * lead.spec.pitch_radius),
+            plain(2.0 * follow.spec.pitch_radius)
+        )
+    };
+    (sign, "360 deg".into(), follow_amount)
+}
+
+/// 巻き掛けでつなぐ。引数: `belt`(巻き掛けの機能)。掛けた車を回す回転のジョイントのうち、タイムラインで
+/// 一番前のものに、ほかの車のジョイントを比で連動させる。
+pub fn run_belt(cx: &Context<'_>) -> Result<Outcome, Problem> {
+    let id = cx
+        .arg("belt")
+        .and_then(|v| v.as_u64())
+        .map(FeatureId)
+        .ok_or("巻き掛け(belt)を選んでいません")?;
+    let (_, belt_name, drive) = belts(cx)
+        .into_iter()
+        .find(|(f, _, _)| *f == id)
+        .ok_or_else(|| {
+            found(format!(
+                "機能 {} は巻き掛けではありません(鎖・ベルト・ロープの巻き掛けを選んでください)",
+                id.0
+            ))
+        })?;
+    let list = gears(cx);
+    let mut wheels = Vec::new();
+    for w in &drive.wheels {
+        let g = gear_of(cx, &list, FeatureId(w.feature))
+            .ok_or_else(|| found(format!("巻き掛けの車(機能 {})が見つかりません", w.feature)))?;
+        let (j, name, d) = joint_of(cx, &g)?;
+        if d.slide {
+            return Err(found(format!("「{name}」は回転のジョイントではありません")));
+        }
+        if k::dot(d.axis, k::normalize(g.spec.axis.direction)).abs() < 1.0 - 1e-6 {
+            return Err(found(format!(
+                "「{name}」の軸が「{}」の軸と平行ではありません",
+                g.name
+            )));
+        }
+        if let Some((_, other, _, _)) = wheels.iter().find(|(jj, _, _, _)| *jj == j) {
+            let other: &String = other;
+            return Err(format!(
+                "2 つの車が同じジョイント「{name}」で動きます(「{other}」と「{}」)。車ごとのジョイントで動かしてください",
+                g.name
+            )
+            .into());
+        }
+        wheels.push((j, name, d, w.clone()));
+    }
+    let at = |j: FeatureId| cx.data.index_of(j).unwrap_or(usize::MAX);
+    let lead = (0..wheels.len())
+        .min_by_key(|i| at(wheels[*i].0))
+        .ok_or("車がありません")?;
+    let (lj, lead_name, ld, lw) = wheels[lead].clone();
+    let mut edits = Vec::new();
+    let mut said = Vec::new();
+    for (i, (j, name, d, w)) in wheels.iter().enumerate() {
+        if i == lead {
+            continue;
+        }
+        let e = cx
+            .data
+            .feature(*j)
+            .filter(|e| e.type_id == JOINT)
+            .ok_or("ジョイントではありません")?;
+        let mut fj: Joint =
+            serde_json::from_value(e.data.clone()).map_err(|e| Problem::from(e.to_string()))?;
+        if fj.kind != JointKind::Revolute {
+            return Err(format!("「{name}」は回転のジョイントにしてください").into());
+        }
+        if fj.drive_by == DriveBy::Link {
+            let now = fj
+                .link_joint
+                .and_then(|l| cx.data.feature(l))
+                .map_or_else(|| "?".to_string(), |e| e.name.clone());
+            return Err(format!(
+                "「{name}」はもう「{now}」に連動しています(今のリンク: {} で {}{})。先に「値の決め方」を「値で動かす」に戻してください",
+                fj.link_lead,
+                fj.link_follow,
+                if fj.link_flip { "、逆の向き" } else { "" }
+            )
+            .into());
+        }
+        let (sign, lead_amount, follow_amount) = belt_amounts(&lw, w, ld.axis, d.axis);
+        fj.drive_by = DriveBy::Link;
+        fj.link_joint = Some(lj);
+        fj.link_lead = lead_amount.clone();
+        fj.link_follow = follow_amount.clone();
+        fj.link_flip = sign < 0.0;
+        fj.link_joint2 = None;
+        fj.link_lead2.clear();
+        fj.link_follow2.clear();
+        said.push(format!(
+            "{name} を {lead_name} に連動、{lead_amount} で {follow_amount}{}",
+            if sign < 0.0 { "、逆の向き" } else { "" }
+        ));
+        edits.push(Edit::SetData {
+            id: *j,
+            data: serde_json::to_value(&fj).map_err(|e| Problem::from(e.to_string()))?,
+        });
+    }
+    let label = format!("巻き掛けでつなぐ({belt_name}。{})", said.join("。"));
+    log::info!("{label}");
+    Ok(Outcome::Change { label, edits })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,6 +1090,7 @@ mod tests {
             shaft_angle: 0.0,
             chain_pitch: None,
             starts: 1,
+            mechanism: None,
             escapement: None,
         }
     }

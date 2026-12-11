@@ -715,6 +715,28 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
         } else if cx.arg("anchor_width").is_some() {
             return Err("アンカーの厚さは種類ががんぎ車の時だけ指定できます".into());
         }
+        // ゼネバ車の駆動車とつめ車のつめも、車と別のボディとして一緒に足す(厚さは車と同じ)。
+        if matches!(kind, GearKind::Geneva | GearKind::Ratchet) {
+            let what = if kind == GearKind::Geneva {
+                "駆動車"
+            } else {
+                "つめ"
+            };
+            let mut mate = json!({"gear": {"$new": 0}, "part": "mate"});
+            if let Some(width) = edits.iter().rev().find_map(|e| match e {
+                Edit::Insert { type_id, data, .. } if type_id == GEAR_BODY => {
+                    data.get("width").cloned()
+                }
+                _ => None,
+            }) {
+                mate["width"] = width;
+            }
+            edits.push(Edit::Insert {
+                type_id: GEAR_BODY.into(),
+                name: format!("{what}のボディ{}", cx.count_of(GEAR_BODY) + 2),
+                data: mate,
+            });
+        }
     }
     Ok(Outcome::Change {
         label: if body {

@@ -13,7 +13,7 @@
 //! - 規格部品(ねじ・ナット・座金・玉軸受)を穴に挿す(`asm.fastener@1`。[`fastener`])。
 //! - 選んだ面の組から位置を解く拘束(`asm.constraint@1`。[`constraint`])、部品を 1 つの塊にする
 //!   剛性グループ(`asm.rigid_group@1`。[`rigid`])、2 つのジョイントを比でつなぐモーション リンク
-//!   ([`motion_link`])、2 つの歯車を確かめて比で結び、かみ合う位置に直す([`gear_mesh`])、遊星歯車・差動の 3 つの回転を歯数の 1 次式で結ぶ([`planetary`])。
+//!   ([`motion_link`])、2 つの歯車を確かめて比で結び、かみ合う位置に直す・巻き掛けた車を比で結ぶ([`gear_mesh`])、遊星歯車・差動の 3 つの回転を歯数の 1 次式で結ぶ([`planetary`])。
 //! - モーション スタディ([`motion`])と接触セット([`contact`])。中身は文書の区画に持つ(形は変えない)。
 
 pub mod anim;
@@ -1213,6 +1213,15 @@ impl Extension for AsmCommands {
                 .disabled_if(
                     (gear_mesh::gears(cx).len() < 2).then_some("歯車のボディが 2 つ以上いります"),
                 ),
+            Action::new(gear_mesh::BELT_LINK, "巻き掛けでつなぐ", "cad")
+                .args([Arg::feature("belt", "巻き掛け(鎖・ベルト・ロープ)の機能の番号").required()])
+                .menu("組立")
+                .icon("joint")
+                .aliases("まきかけ 巻き掛け くさり 鎖 べると ベルト ろーぷ ロープ chain belt rope れんどう 連動 ひ 比")
+                .hint("鎖・ベルト・ロープを掛けた車を回すジョイントの動きを、ピッチ円の径の比(鎖車は歯数の比)で結ぶ。向きは同じで、十字掛けは逆")
+                .disabled_if(
+                    gear_mesh::belts(cx).is_empty().then_some("巻き掛けがいります"),
+                ),
             Action::new(contact::NEW_CONTACT_SET, "新しい接触セット", "cad")
                 .args([
                     Arg::list("bodies", "ぶつかり合うボディの機能の番号の並び(省くと選んでいるボディ。2 つ以上)"),
@@ -1391,6 +1400,7 @@ impl Extension for AsmCommands {
             anim::DRIVE => Some(anim::drive_handles(cx)),
             motion_link::MOTION_LINK => Some(motion_link::handles(cx)),
             gear_mesh::GEAR_MESH => Some(gear_mesh::handles(cx)),
+            gear_mesh::BELT_LINK => Some(gear_mesh::belt_handles(cx)),
             planetary::PLANETARY_LINK => Some(planetary::handles(cx)),
             anim::VISIBILITY | anim::APPEARANCE => Some(anim::part_handles(cx)),
             _ => None,
@@ -1424,6 +1434,7 @@ impl Extension for AsmCommands {
             contact::REACH => contact::reach(cx),
             motion_link::MOTION_LINK => motion_link::run(cx),
             gear_mesh::GEAR_MESH => gear_mesh::run(cx),
+            gear_mesh::BELT_LINK => gear_mesh::run_belt(cx),
             planetary::PLANETARY_LINK => planetary::run(cx),
             rigid::NEW_RIGID_GROUP => rigid::new_group(cx, &picked_roots(cx)),
             constraint::NEW_CONSTRAINT => constraint::new_constraint(cx),

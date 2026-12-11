@@ -228,6 +228,7 @@ mod tests {
             escapement: None,
             mate_teeth: 0,
             shaft_angle: 0.0,
+            mechanism: None,
         }
     }
 

@@ -54,6 +54,26 @@ fn every_expression_field_is_listed_for_renaming() {
         ..Gear::default()
     };
     assert_eq!(g.exprs_mut().len(), 34);
+    let mut m = Gear {
+        slot_count: Some("s".into()),
+        drive_radius: Some("s".into()),
+        pin_diameter: Some("s".into()),
+        clearance: Some("s".into()),
+        lock_radius: Some("s".into()),
+        strike_angle: Some("s".into()),
+        wheel_diameter: Some("s".into()),
+        notch_depth: Some("s".into()),
+        notch_width: Some("s".into()),
+        tooth_height: Some("s".into()),
+        face_angle: Some("s".into()),
+        pawl_length: Some("s".into()),
+        pawl_width: Some("s".into()),
+        pawl_hole: Some("s".into()),
+        pivot_angle: Some("s".into()),
+        pivot_distance: Some("s".into()),
+        ..Gear::default()
+    };
+    assert_eq!(m.exprs_mut().len(), 5 + 16);
 }
 
 #[test]

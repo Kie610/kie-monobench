@@ -70,6 +70,7 @@ mod adopted_reference_tests;
 mod adopted_shape_tests;
 mod adopted_sketch_tests;
 mod asm_tests;
+mod belt_tests;
 #[cfg(test)]
 mod bevel_gear_tests;
 mod curvature_tests;
@@ -84,6 +85,7 @@ mod face_revolve_tests;
 mod fastener_tests;
 mod fillet_material_tests;
 mod fillet_rows_tests;
+mod gear_mech_tests;
 mod gear_tests;
 mod hole_tests;
 mod iges_tests;
