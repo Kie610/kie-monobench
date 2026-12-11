@@ -15,6 +15,7 @@ wrong_planes_and_too_long_profiles_stop_only_the_wrap = "truck の回(円筒の�
 an_extruded_ellipse_has_one_side_face_and_its_top_edge_rounds = "truck の回(曲線のまま押し出さず、線分と円弧の並びで作る)"
 an_extruded_spline_closed_by_a_line_has_one_curved_side_face = "truck の回(曲線のまま押し出さず、線分と円弧の並びで作る)"
 gear_hub_web_and_keyway_have_the_calculated_volume_and_alignment = "truck の回(リム・腕・ボスの同じ円筒で接する領域のブーリアンに失敗する)"
+a_geneva_wheel_and_its_driver_are_two_bodies_with_the_driver_arm_below = "truck の回(駆動車の腕の円板と止める円板・ピンが同じ平面で接するブーリアンに失敗する)"
 gear_parts_keep_join_cut_and_same_thickness_intersection = "truck の回(リム・腕・ボスの同じ円筒で接する領域のブーリアンに失敗する)"
 a_shaft_with_clearance_is_neither_overlap_nor_coincident = "truck の回(同軸の軸と穴のブーリアンの内部分類)"
 an_oversized_shaft_has_the_annular_overlap_volume = "truck の回(同軸の軸と穴のブーリアンの内部分類)"
