@@ -470,5 +470,7 @@ action-mech-belt = 巻き掛け
 action-mech-belt-tip = 鎖車・ベルト車・ロープ車に、鎖・ベルト・ロープを掛けた形を作る。最後の 2 つの車に掛けて始め、欄「車」で掛ける車と順を直す
 action-mech-belt-split-links = 鎖の環を別のボディに分ける
 action-mech-belt-split-links-tip = 選んでいる鎖の巻き掛け(「環ごとのボディ」を入れた物)の 2 つ目からの環を、1 つずつ別のボディにする。環が増えた後にもう一度使うと、増えた環も分ける
+action-mech-universal-joint = 自在継手
+action-mech-universal-joint-tip = 平面と入力の軸の点を選び、角度のついた 2 本の軸をつなぐ自在継手を 3 つのボディで作る
 action-cad-wrap = 巻き付け
 action-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする

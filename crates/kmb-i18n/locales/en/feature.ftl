@@ -88,6 +88,10 @@ feature-mech-belt = Belt and Chain Wrap
 feature-mech-belt-tip = Wrap a chain, belt, or rope around sprockets, pulleys, or rope sheaves. Select the wheel bodies in wrapping order
 feature-mech-belt-link = Chain Link
 feature-mech-belt-link-tip = Body of one link, from the second link on, of a chain split into link bodies
+feature-mech-universal-joint = Universal Joint
+feature-mech-universal-joint-tip = Link two angled shafts with a cross of pins. Creates the input yoke, cross and output yoke as separate bodies
+feature-mech-universal-joint-part = Universal Joint Part
+feature-mech-universal-joint-part-tip = Create the cross or output yoke of a universal joint as a separate body
 feature-cad-wrap = Wrap
 feature-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it
 

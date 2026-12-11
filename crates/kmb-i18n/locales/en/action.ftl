@@ -469,5 +469,7 @@ action-mech-belt = Belt and Chain Wrap
 action-mech-belt-tip = Wrap a chain, belt, or rope around sprockets, pulleys, or rope sheaves. Starts on the last two wheels; change the wheels and their order in the Wheels field
 action-mech-belt-split-links = Split Chain Links into Bodies
 action-mech-belt-split-links-tip = Make each link, from the second on, of the selected chain wrap (with Body per Link on) a separate body. Use it again after the link count grows to split the new links too
+action-mech-universal-joint = Universal Joint
+action-mech-universal-joint-tip = Select a plane and a point on the input shaft to create a universal joint that links two angled shafts as three bodies
 action-cad-wrap = Wrap
 action-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it

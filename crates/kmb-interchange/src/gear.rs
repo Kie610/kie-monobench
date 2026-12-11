@@ -217,6 +217,12 @@ pub struct GearSpec {
     /// かさ歯車のピッチ円錐の角(半頂角。ほかは 0)
     #[serde(default)]
     pub cone_angle: f64,
+    /// かさ歯車の相手の歯数(ほかは 0)
+    #[serde(default, skip_serializing_if = "is_zero_teeth")]
+    pub mate_teeth: u32,
+    /// かさ歯車の軸の交わる角(ラジアン。ほかは 0)
+    #[serde(default, skip_serializing_if = "is_zero_angle")]
+    pub shaft_angle: f64,
     /// 鎖車の鎖のピッチ(ほかは空)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_pitch: Option<f64>,
@@ -235,6 +241,14 @@ pub struct Escapement {
     pub embraced: f64,
     /// アンカーの支点(世界座標。回る軸はがんぎ車の軸と平行)
     pub pivot: P3,
+}
+
+fn is_zero_teeth(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_angle(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn one() -> u32 {
@@ -269,6 +283,15 @@ impl GearSpec {
             self.module / self.helix_angle.cos()
         } else {
             self.module
+        }
+    }
+
+    /// かさ歯車の円錐の距離(外端のピッチ円から円錐の頂点まで)。ほかは 0。
+    pub fn cone_distance(&self) -> f64 {
+        if self.cone_angle == 0.0 {
+            0.0
+        } else {
+            self.pitch_radius / self.cone_angle.sin()
         }
     }
 }
