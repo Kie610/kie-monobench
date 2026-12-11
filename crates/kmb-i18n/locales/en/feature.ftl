@@ -88,6 +88,10 @@ feature-mech-clutch = Clutch
 feature-mech-clutch-tip = Build a clutch on an axis with a fixed side and a side that slides along the axis as separate bodies. The sliding side is placed disengaged
 feature-mech-clutch-moving = Clutch Sliding Side
 feature-mech-clutch-moving-tip = Build the side of a clutch that slides along the axis as a separate body
+feature-mech-universal-joint = Universal Joint
+feature-mech-universal-joint-tip = Link two angled shafts with a cross of pins. Creates the input yoke, cross and output yoke as separate bodies
+feature-mech-universal-joint-part = Universal Joint Part
+feature-mech-universal-joint-part-tip = Create the cross or output yoke of a universal joint as a separate body
 feature-cad-wrap = Wrap
 feature-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it
 

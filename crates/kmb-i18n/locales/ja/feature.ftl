@@ -89,6 +89,10 @@ feature-mech-clutch = クラッチ
 feature-mech-clutch-tip = 軸の上に、固定の側と軸の向きに動く側のクラッチを別のボディで作る。動く側は切りの位置に置く
 feature-mech-clutch-moving = クラッチの動く側
 feature-mech-clutch-moving-tip = クラッチの軸の向きに動く側を別のボディで作る
+feature-mech-universal-joint = 自在継手
+feature-mech-universal-joint-tip = 角度のついた 2 本の軸を十字のピンでつなぐ。入力のヨーク・十字・出力のヨークを別のボディで作る
+feature-mech-universal-joint-part = 自在継手の部品
+feature-mech-universal-joint-part-tip = 自在継手の十字か出力のヨークを別のボディで作る
 feature-cad-wrap = 巻き付け
 feature-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする
 

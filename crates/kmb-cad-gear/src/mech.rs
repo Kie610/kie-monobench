@@ -2,8 +2,10 @@
 
 pub mod cam;
 pub mod clutch;
+pub mod universal;
 
 pub fn register(reg: &mut kmb_core::Registry) {
     cam::register(reg);
     clutch::register(reg);
+    universal::register(reg);
 }
