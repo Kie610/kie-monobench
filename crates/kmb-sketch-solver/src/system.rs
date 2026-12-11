@@ -609,6 +609,8 @@ pub enum Trait {
     TangentDot(Arc<CurveDef>, At, Arc<CurveDef>, At),
     /// 楕円弧(中心、長軸の端、短軸の端、始点、終点)の開きが 1 歩で大きく跳ばない
     EllipseSweep(Pt, Pt, Pt, Pt, Pt),
+    /// 円 a(中心、半径。円弧は元の円)が円 b の中にある(b の半径 − 中心の距離 − a の半径 の符号)
+    Inside(Pt, Radius, Pt, Radius),
 }
 
 /// 円弧の開き(0 以上 2π 未満)。
@@ -637,6 +639,10 @@ impl Trait {
             Trait::Positive(i) => x[i],
             Trait::TangentDot(ref a, at_a, ref b, at_b) => {
                 tangent_pair(a, at_a, b, at_b, x, &mut Memo::default())?.1
+            }
+            Trait::Inside(ca, ra, cb, rb) => {
+                let (a, b) = (ra.get(x), rb.get(x));
+                (b - dist(ca.get(x), cb.get(x)) - a) / safe(b.abs())
             }
             Trait::Sweep(..) | Trait::Direction(..) | Trait::EllipseSweep(..) => return None,
         })
@@ -859,9 +865,19 @@ pub const MIN_STEP: f64 = 1.0 / 256.0;
 /// `weight` があれば、重みの小さい変数ほど動かさない。(解, 残差, 反復の回数)を返す。
 pub fn gauss_newton(
     eqs: &[(Option<ConstraintId>, Residual)],
+    x: Vec<f64>,
+    shift: Option<&DVector<f64>>,
+    near: Option<&Near<'_>>,
+) -> (Vec<f64>, DVector<f64>, usize) {
+    newton(eqs, x, shift, near, None)
+}
+
+fn newton(
+    eqs: &[(Option<ConstraintId>, Residual)],
     mut x: Vec<f64>,
     shift: Option<&DVector<f64>>,
     near: Option<&Near<'_>>,
+    weight: Option<&[f64]>,
 ) -> (Vec<f64>, DVector<f64>, usize) {
     let eval = |x: &[f64]| {
         let f = residuals(eqs, x);
@@ -871,7 +887,11 @@ pub fn gauss_newton(
         }
     };
     let n = x.len();
-    let w: Vec<f64> = near.map_or_else(|| vec![1.0; n], |g| g.weight.to_vec());
+    let w: Vec<f64> = match (near, weight) {
+        (Some(g), _) => g.weight.to_vec(),
+        (None, Some(w)) => w.to_vec(),
+        (None, None) => vec![1.0; n],
+    };
     // 重み 0 の変数は動かさないので、行列から外して解く(ドラッグで、動かす範囲だけを解く)
     let cols: Vec<usize> = (0..n).filter(|&v| w[v] > 0.0).collect();
     let reference = x.clone();
@@ -1048,13 +1068,20 @@ impl Near<'_> {
 
 /// 寸法の値などで解く。まず一度に解き、形の性質が変わったら少しずつ解き直す。
 pub fn solve_values(sys: &System) -> (Vec<f64>, usize) {
-    let (x, iterations, _) = values_following(sys);
+    let (x, iterations, _) = values_following(sys, None);
+    (x, iterations)
+}
+
+/// [`solve_values`] を、変数ごとの重み `weight` を付けて(重みの小さい変数ほど動かさずに)解く。
+/// 寸法の値を変えた時に、先に描いた所を据えるのに使う。
+pub fn solve_values_weighted(sys: &System, weight: &[f64]) -> (Vec<f64>, usize) {
+    let (x, iterations, _) = values_following(sys, Some(weight));
     (x, iterations)
 }
 
 /// 初期値から形を保って追える解だけを返す。追えなければ、一度に解いた候補と歩数を返す。
 pub fn solve_values_preserving(sys: &System) -> Result<(Vec<f64>, usize), (Vec<f64>, usize)> {
-    let (x, iterations, kept) = values_following(sys);
+    let (x, iterations, kept) = values_following(sys, None);
     if kept {
         Ok((x, iterations))
     } else {
@@ -1062,10 +1089,10 @@ pub fn solve_values_preserving(sys: &System) -> Result<(Vec<f64>, usize), (Vec<f
     }
 }
 
-fn values_following(sys: &System) -> (Vec<f64>, usize, bool) {
+fn values_following(sys: &System, weight: Option<&[f64]>) -> (Vec<f64>, usize, bool) {
     let eqs = &sys.equations;
     let x0 = &sys.x0;
-    let (x1, f1, mut iterations) = gauss_newton(eqs, x0.clone(), None, None);
+    let (x1, f1, mut iterations) = newton(eqs, x0.clone(), None, None, weight);
     if max_abs(&f1) <= RESIDUAL_OK && shape_kept(&sys.traits, x0, &x1, 0.0) {
         return (x1, iterations, true);
     }
@@ -1075,7 +1102,7 @@ fn values_following(sys: &System) -> (Vec<f64>, usize, bool) {
     while t < 1.0 {
         let tn = (t + h).min(1.0);
         let shift = &f0 * (1.0 - tn);
-        let (xn, fnext, k) = gauss_newton(eqs, x.clone(), Some(&shift), None);
+        let (xn, fnext, k) = newton(eqs, x.clone(), Some(&shift), None, weight);
         iterations += k;
         if max_abs(&fnext) <= RESIDUAL_OK && shape_kept(&sys.traits, &x, &xn, 0.0) {
             x = xn;

@@ -1022,6 +1022,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
             }
         }
     }
+    nested_circles(sketch, &b, &x0, &mut traits);
     Ok(System {
         x0,
         equations,
@@ -1037,6 +1038,92 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         },
         part_rows,
     })
+}
+
+/// 入れ子の円の内外を数える円の数の上限(組の数は 2 乗で増える)。
+const NESTED_CIRCLES_MAX: usize = 200;
+
+/// 保存された位置で円 a(円弧は元の円)が円 b の中にある組ごとに、内外が入れ替わらない
+/// 性質([`Trait::Inside`])を足す。円が多すぎれば数えず、そのことをログに出す。
+fn nested_circles(sketch: &Sketch, b: &Builder, x0: &[f64], traits: &mut Vec<Trait>) {
+    let rounds: Vec<(Pt, Radius)> = sketch
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Circle { id, center, .. } | Entity::Arc { id, center, .. } => {
+                Some((*b.points.get(center)?, *b.radii.get(id)?))
+            }
+            _ => None,
+        })
+        .collect();
+    if rounds.len() > NESTED_CIRCLES_MAX {
+        log::info!(
+            "スケッチの円が {} 個あり、上限の {NESTED_CIRCLES_MAX} 個を超えるので、入れ子の円の内外を見ません",
+            rounds.len()
+        );
+        return;
+    }
+    for &(ca, ra) in &rounds {
+        for &(cb, rb) in &rounds {
+            if ca.0 == cb.0 && ra.get(x0) == rb.get(x0) {
+                continue;
+            }
+            let t = Trait::Inside(ca, ra, cb, rb);
+            if t.signed(x0).is_some_and(|v| v > 1e-6) {
+                traits.push(t);
+            }
+        }
+    }
+}
+
+/// 寸法の値を変えた時に据える変数の重み。保存された位置で残差が 0 でない寸法(値が変わった
+/// 寸法)ごとに、測る要素のうち先に作った方(番号の小さい方)の点(線分は始点、円・円弧・楕円は
+/// 中心)の変数を動きにくくする。値の変わった寸法が無ければ `None`(今までどおりに解く)。
+fn changed_dimension_weights(sketch: &Sketch, sys: &System) -> Option<Vec<f64>> {
+    let kinds: HashMap<ConstraintId, &ConstraintKind> = sketch
+        .constraints
+        .iter()
+        .filter(|c| c.kind.value().is_some())
+        .map(|c| (c.id, &c.kind))
+        .collect();
+    let mut memo = Memo::default();
+    let mut changed = BTreeSet::new();
+    for (tag, r) in &sys.equations {
+        if let Some(id) = tag
+            && kinds.contains_key(id)
+            && r.eval_with(&sys.x0, &mut memo).abs() > TOLERANCE
+        {
+            changed.insert(*id);
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    let anchor = |id: EntityId| -> Option<EntityId> {
+        match sketch.entity(id)? {
+            Entity::Point { id, .. } => Some(*id),
+            Entity::Line { a, .. } => Some(*a),
+            Entity::Circle { center, .. }
+            | Entity::Arc { center, .. }
+            | Entity::Ellipse { center, .. } => Some(*center),
+            Entity::Spline { points, .. } => points.first().copied(),
+            Entity::Conic { start, .. } => Some(*start),
+        }
+    };
+    let mut weight = vec![1.0; sys.x0.len()];
+    let mut held = false;
+    for id in changed {
+        let first = crate::edit::refs(kinds[&id])
+            .into_iter()
+            .filter(|e| sketch.entity(*e).is_some())
+            .min();
+        if let Some(p) = first.and_then(anchor).and_then(|p| sys.points.get(&p)) {
+            weight[p.0] = HELD_WEIGHT;
+            weight[p.0 + 1] = HELD_WEIGHT;
+            held = true;
+        }
+    }
+    held.then_some(weight)
 }
 
 /// まとまりの拘束 `id`(オフセット)の関係のうち、ほかの式で既に決まる(余分な)関係の番号。
@@ -1234,12 +1321,28 @@ fn closest_pair(a: Option<Shape>, b: Option<Shape>) -> (f64, f64) {
 /// 長穴の線が交差した、円弧が裏返ったなど)、保存されている位置での残差を少しずつ 0 へ
 /// 近づけて解き直す(ニュートン・ホモトピー)。それでも保てなければ、一度に
 /// 解いた形を返す。
+///
+/// 値の変わった寸法があれば、その寸法が測る要素のうち先に作った方の点を動きにくくして
+/// 解く(長方形の幅を変えると、最初の角は動かず反対側の辺が動く)。動かすしかなければ動く。
 pub fn solve(
     sketch: &Sketch,
     values: &HashMap<ConstraintId, f64>,
 ) -> Result<Solution, SketchError> {
     let sys = build(sketch, values)?;
-    let (x, iterations) = solve_values(&sys);
+    let (x, iterations) = match changed_dimension_weights(sketch, &sys) {
+        Some(weight) => {
+            let (mut x, iterations) = solve_values_weighted(&sys, &weight);
+            // 据えた変数の、重みで測り直した丸めの誤差(1e-30 mm ほど)は保存された値へ戻す。
+            // 固定した点が 0 からわずかにずれると、形状カーネルが同じ平面の判定でつまずく
+            for (v, w) in weight.iter().enumerate() {
+                if *w < 1.0 && (x[v] - sys.x0[v]).abs() <= 1e-12 * sys.x0[v].abs().max(1.0) {
+                    x[v] = sys.x0[v];
+                }
+            }
+            (x, iterations)
+        }
+        None => solve_values(&sys),
+    };
     Ok(finish(sketch, &sys, x, iterations))
 }
 
