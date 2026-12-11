@@ -115,6 +115,31 @@ pub fn mirror(e: &ProfileEdge, name: impl Into<String>) -> ProfileEdge {
     }
 }
 
+/// 原点を中心に `k` 倍した区間。
+pub fn scaled(s: &Segment, k: f64) -> Segment {
+    match *s {
+        Segment::Line { a, b } => Segment::Line {
+            a: [a[0] * k, a[1] * k],
+            b: [b[0] * k, b[1] * k],
+        },
+        Segment::Arc {
+            center,
+            radius,
+            start,
+            end,
+        } => Segment::Arc {
+            center: [center[0] * k, center[1] * k],
+            radius: radius * k,
+            start,
+            end,
+        },
+        Segment::Circle { center, radius } => Segment::Circle {
+            center: [center[0] * k, center[1] * k],
+            radius: radius * k,
+        },
+    }
+}
+
 /// `d` だけ平行に動かした区間。
 pub fn translate(e: &ProfileEdge, d: P2) -> ProfileEdge {
     let t = |p: P2| [p[0] + d[0], p[1] + d[1]];

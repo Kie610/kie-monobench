@@ -111,5 +111,6 @@ replace_face_moves_a_face_onto_another_plane = "truck の回(面の置き換え�
 the_tangent_chain_opens_the_faces_joined_smoothly = "truck の回(シェル)"
 a_loft_joins_a_square_to_a_circle_and_refuses_sections_on_one_plane = "truck の回(ロフト)"
 a_loft_of_sections_with_holes_stays_hollow = "truck の回(ロフト)"
+a_bevel_gear_body_is_a_frustum_toward_the_apex_with_a_boss = "truck の回(ロフト。対応していない誤りだけ確かめる)"
 a_sweep_follows_its_path_and_its_dimensions = "truck の回(スイープ)"
 a_sweep_twists_and_narrows_by_its_fields = "truck の回(スイープ)"

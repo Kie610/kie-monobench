@@ -70,6 +70,8 @@ mod adopted_reference_tests;
 mod adopted_shape_tests;
 mod adopted_sketch_tests;
 mod asm_tests;
+#[cfg(test)]
+mod bevel_gear_tests;
 mod clutch_tests;
 mod curvature_tests;
 mod curve_extrude_tests;
