@@ -570,7 +570,7 @@ pub fn register(reg: &mut Registry) {
             ))
             .field(Field::expr("outer_diameter", "外径").length())
             .field(Field::expr("inner_diameter", "内径").length())
-            .field(dog(Field::expr("teeth", "歯の数")))
+            .field(dog(Field::expr("teeth", "歯の数").unitless().step(1.0, 1.0)))
             .field(dog(Field::expr("tooth_height", "歯の高さ").length()))
             .field(dog(Field::choice(
                 "form",
@@ -578,7 +578,7 @@ pub fn register(reg: &mut Registry) {
                 &[("square", "角形"), ("triangle", "三角")],
             )))
             .field(dog(Field::expr("thickness", "円板の厚さ").length()))
-            .field(friction(Field::expr("plates", "板の数")))
+            .field(friction(Field::expr("plates", "板の数").unitless().step(1.0, 1.0)))
             .field(friction(Field::expr("plate_thickness", "板の厚さ").length()))
             .field(Field::expr("gap", "すき間").length().help("入りと切りの間のすき間"))
             .field(Field::opt_output("anchor", "中心の点のスケッチ", "points"))
