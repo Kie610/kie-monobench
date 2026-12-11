@@ -269,6 +269,15 @@ pub struct Gear {
     /// 内歯車の輪の外径(内歯車では必須)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outer_diameter: Option<String>,
+    /// ウォームの条数(ホイールは相手のウォームの。空なら 1)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<String>,
+    /// ウォームのピッチ円の径(ホイールは相手のウォームの。空ならモジュールの 10 倍)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worm_diameter: Option<String>,
+    /// ウォームの長さ(空なら円ピッチの 6 倍)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worm_length: Option<String>,
     /// 中心。平面の座標(`anchor` があれば、その点からのずれ)
     #[serde(default = "zero")]
     pub x: String,
@@ -381,6 +390,9 @@ impl Default for Gear {
             counts: None,
             locks: Turn::default(),
             outer_diameter: None,
+            starts: None,
+            worm_diameter: None,
+            worm_length: None,
             x: zero(),
             y: zero(),
             phase: None,
@@ -421,6 +433,9 @@ impl Exprs for Gear {
                 &mut self.spoke_root_round,
                 &mut self.rim_width,
                 &mut self.outer_diameter,
+                &mut self.starts,
+                &mut self.worm_diameter,
+                &mut self.worm_length,
                 &mut self.phase,
                 &mut self.pulley_diameter,
                 &mut self.pulley_width,
@@ -589,6 +604,27 @@ impl Gear {
             None => u32::try_from(count(ctx, &self.teeth)?)
                 .map_err(|_| EvalError::InvalidData("歯数が大きすぎます".into()))?,
         };
+        let worm = if matches!(self.kind, GearKind::Worm | GearKind::WormWheel) {
+            let starts = given(&self.starts).map_or(Ok(1), |s| count(ctx, s))?;
+            let starts = u32::try_from(starts)
+                .ok()
+                .filter(|n| (1..=10).contains(n))
+                .ok_or_else(|| {
+                    EvalError::InvalidData("条数は 1 から 10 までの整数にしてください".into())
+                })?;
+            let empty = kinds::worm::Worm::default_for(module);
+            Some(kinds::worm::Worm {
+                starts,
+                diameter: len(
+                    &self.worm_diameter,
+                    "ウォームのピッチ円の径",
+                    empty.diameter,
+                )?,
+                length: len(&self.worm_length, "ウォームの長さ", empty.length)?,
+            })
+        } else {
+            None
+        };
         let geneva = if self.kind == GearKind::Geneva {
             let slots = ratio(ctx, &self.slot_count, "溝の数", 4.0)?;
             if !slots.is_finite()
@@ -666,6 +702,8 @@ impl Gear {
             None
         };
         Ok(kinds::Params {
+            worm,
+            addendum: 1.0,
             geneva,
             count_wheel,
             ratchet,
@@ -717,13 +755,26 @@ impl Gear {
         }))
     }
 
+    /// ねじれ角。ウォームとホイールは欄を使わず、ウォームの進み角。
     fn helix_angle(&self, ctx: &EvalCtx<'_>) -> Result<f64, EvalError> {
+        if self.is_worm() {
+            let p = self.normal_params(ctx)?;
+            let w = p.worm.expect("ウォームの種類は値を持つ");
+            return Ok(kinds::worm::lead_angle(p.module, w.starts, w.diameter));
+        }
         given(&self.helix_angle).map_or(Ok(0.0), |s| angle(ctx, s, "ねじれ角"))
+    }
+
+    fn is_worm(&self) -> bool {
+        matches!(self.kind, GearKind::Worm | GearKind::WormWheel)
     }
 
     fn params(&self, ctx: &EvalCtx<'_>) -> Result<kinds::Params, EvalError> {
         let normal = self.normal_params(ctx)?;
         let beta = self.helix_angle(ctx)?;
+        if self.is_worm() {
+            return Ok(normal);
+        }
         if !matches!(self.kind, GearKind::External | GearKind::Internal) {
             if beta != 0.0 || self.hand != kmb_interchange::gear::Hand::Right {
                 return Err(EvalError::InvalidData(
@@ -821,13 +872,21 @@ impl Feature for Gear {
                 "ねじれの向きは右か左を選んでください。やまばはボディの欄で選びます".into(),
             ));
         }
-        if beta != 0.0 && !matches!(self.kind, GearKind::External | GearKind::Internal) {
+        if beta != 0.0
+            && !self.is_worm()
+            && !matches!(self.kind, GearKind::External | GearKind::Internal)
+        {
             return Err(EvalError::InvalidData(
                 "ねじれ角は外歯か内歯の歯車に指定してください".into(),
             ));
         }
         let phase = given(&self.phase).map_or(Ok(0.0), |s| angle(ctx, s, "回す角"))?;
         let bore = given(&self.bore).map_or(Ok(0.0), |s| length(ctx, s, "軸の穴の径"))?;
+        if self.kind == GearKind::Worm && bore != 0.0 {
+            return Err(EvalError::InvalidData(
+                "ウォームに軸の穴は付けられません".into(),
+            ));
+        }
         if self.kind == GearKind::Rack && bore != 0.0 {
             return Err(EvalError::InvalidData(
                 "ラックに軸の穴は付けられません".into(),
@@ -1079,16 +1138,20 @@ impl Feature for Gear {
             Some(Mechanism::Geneva { slots, .. }) => *slots,
             Some(Mechanism::CountWheel { counts, .. }) => counts.len() as u32,
             Some(Mechanism::Ratchet { teeth, .. }) => *teeth,
+            None if self.kind == GearKind::Worm => params.worm.map_or(1, |w| w.starts),
             None if shape.axial => 0,
             None => params.teeth,
         };
-        let no_module =
-            params.chain.is_some() || shape.axial || mechanism.is_some() || escape.is_some();
+        let no_module = params.chain.is_some()
+            || (shape.axial && !self.is_worm())
+            || mechanism.is_some()
+            || escape.is_some();
         let spec = GearSpec {
             kind: self.kind,
             form: kmb_interchange::gear::ToothForm::Involute,
             module: if no_module { 0.0 } else { normal.module },
-            normal_module: beta != 0.0,
+            // ウォームは軸方向、ホイールは軸に直角な断面のモジュール
+            normal_module: beta != 0.0 && !self.is_worm(),
             pressure_angle: if no_module {
                 0.0
             } else {
@@ -1110,7 +1173,7 @@ impl Feature for Gear {
             mate_teeth: params.bevel.map_or(0, |b| b.mate_teeth),
             shaft_angle: params.bevel.map_or(0.0, |b| b.shaft_angle),
             chain_pitch: params.chain.map(|c| c.pitch),
-            starts: 1,
+            starts: params.worm.map_or(1, |w| w.starts),
             mechanism,
             escapement: escape
                 .as_ref()
@@ -1122,7 +1185,11 @@ impl Feature for Gear {
         let default_width = match bevel_cone {
             // 円錐の距離の 1/3(これを超えると注意)
             Some((_, distance)) => distance / 3.0,
-            None => params.chain.map_or(10.0, |c| c.default_width()),
+            None => match (params.chain, params.worm) {
+                (Some(c), _) => c.default_width(),
+                (None, Some(w)) if self.kind == GearKind::Worm => w.length,
+                _ => 10.0,
+            },
         };
         let mut out: Outputs = [
             (
@@ -1171,7 +1238,12 @@ impl Feature for Gear {
                 "かさ歯車の profile は外端の断面です。加工の 2D 輪郭には使わないでください".into(),
             );
         }
-        if shape.axial {
+        if self.kind == GearKind::Worm {
+            warnings.push(
+                "ウォームの profile は軸を含む断面の参照です。押し出しや加工の 2D 輪郭には使わないでください"
+                    .into(),
+            );
+        } else if shape.axial {
             warnings.push(
                 "ベルト車とロープ車の profile は軸断面です。加工の 2D 輪郭には使わないでください"
                     .into(),
@@ -1297,20 +1369,23 @@ pub fn register(reg: &mut Registry) {
                         f.hide_choice(k.key())
                     }),
             )
-            .field(Field::expr("module", "モジュール").length().help("歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)").only("kind", "external|internal|rack|bevel", "external"))
+            .field(Field::expr("module", "モジュール").length().help("歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)。ウォームは軸方向、ウォームホイールは軸に直角な断面のモジュール").only("kind", "external|internal|rack|bevel|worm|worm_wheel", "external"))
             .field(Field::choice("rack_size", "ラックの長さの指定", &[("teeth", "歯数"), ("length", "長さ")]).only("kind", "rack", "external"))
-            .field(Field::expr("teeth", "歯数").unitless().step(1.0, 1.0).help("ラックでは長さの指定が「歯数」の時だけ使う").only("kind", "external|internal|rack|bevel|sprocket|ratchet|escape_wheel", "external").and_only("rack_size", "teeth", "teeth"))
+            .field(Field::expr("teeth", "歯数").unitless().step(1.0, 1.0).help("ラックでは長さの指定が「歯数」の時だけ使う").only("kind", "external|internal|rack|bevel|sprocket|ratchet|escape_wheel|worm_wheel", "external").and_only("rack_size", "teeth", "teeth"))
             .field(Field::opt_expr("rack_length", "ラックの長さ").length().help("歯を含む全長。円ピッチごとに入るだけの歯を並べる").only("kind", "rack", "external").and_only("rack_size", "length", "teeth"))
             .field(Field::opt_expr("rack_back", "背の厚さ").length().help("歯底から背の面まで。空ならモジュールの 2 倍").only("kind", "rack", "external"))
-            .field(Field::expr("pressure_angle", "圧力角").angle().help("ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角").only("kind", "external|internal|rack|bevel", "external"))
-            .field(Field::opt_expr("profile_shift", "転位係数").unitless().help("空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる").only("kind", "external|internal|bevel", "external"))
+            .field(Field::expr("pressure_angle", "圧力角").angle().help("ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角").only("kind", "external|internal|rack|bevel|worm|worm_wheel", "external"))
+            .field(Field::opt_expr("profile_shift", "転位係数").unitless().help("空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる。ウォームホイールは負にしてウォームとの隙間を作る").only("kind", "external|internal|bevel|worm_wheel", "external"))
             .field(Field::opt_expr("mate_teeth", "相手の歯数").unitless().step(1.0, 3.0).help("かみ合うかさ歯車の歯数。空なら 20。ピッチ円錐の角は歯数の比と軸の交わる角で決まる").only("kind", "bevel", "external"))
             .field(Field::opt_expr("shaft_angle", "軸の交わる角").angle().help("2 つのかさ歯車の軸の間の角。空なら 90 deg").only("kind", "bevel", "external"))
             .field(Field::opt_expr("tip_round", "歯先の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0").only("kind", "external|internal|rack|bevel", "external"))
             .field(Field::opt_expr("root_round", "歯底の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0.38").only("kind", "external|internal|rack|bevel", "external"))
-            .field(Field::opt_expr("bore", "軸の穴の径").length().only("kind", "external|sprocket|flat_pulley|v_pulley|rope_sheave|geneva|count_wheel|ratchet|escape_wheel", "external").help("空か 0 なら穴なし"))
+            .field(Field::opt_expr("bore", "軸の穴の径").length().only("kind", "external|sprocket|flat_pulley|v_pulley|rope_sheave|geneva|count_wheel|ratchet|escape_wheel|worm_wheel", "external").help("空か 0 なら穴なし"))
             .field(Field::opt_expr("helix_angle", "ねじれ角").angle().help("空か 0 deg なら平歯車。0 deg 以上、90 deg 未満").only("kind", "external|internal", "external"))
-            .field(Field::choice("hand", "ねじれの向き", &[("right", "右"), ("left", "左")]).only("kind", "external|internal", "external"))
+            .field(Field::choice("hand", "ねじれの向き", &[("right", "右"), ("left", "左")]).only("kind", "external|internal|worm|worm_wheel", "external"))
+            .field(Field::opt_expr("starts", "条数").unitless().step(1.0, 1.0).help("ウォームの歯すじの数。空なら 1。ウォームホイールは相手のウォームの条数").only("kind", "worm|worm_wheel", "external"))
+            .field(Field::opt_expr("worm_diameter", "ウォームのピッチ円の径").length().help("空ならモジュールの 10 倍。進み角 = atan(モジュール × 条数 / この径)。ウォームホイールは相手のウォームの径").only("kind", "worm|worm_wheel", "external"))
+            .field(Field::opt_expr("worm_length", "ウォームの長さ").length().help("空なら円ピッチの 6 倍").only("kind", "worm", "external"))
             .field(Field::expr("outer_diameter", "輪の外径").length().only("kind", "internal", "external").help("内歯車で必須。歯底円の径 + モジュールの 2 倍以上"))
             .field(Field::choice("web_form", "ウェブの形", &[("disk", "円板"), ("spokes", "腕")]).only("kind", "external", "external").help("腕は正のボスの外径が必要。軽くする穴とは同時に使わない"))
             .field(Field::opt_expr("spoke_count", "腕の数").unitless().step(1.0,3.0).only("kind","external","external").and_only("web_form","spokes","disk").help("空なら 5。3〜12 の整数"))

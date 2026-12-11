@@ -36,6 +36,8 @@ use kmb_interchange::{GEAR_OUTPUT, GearKind, GearSpec};
 use serde_json::json;
 use std::f64::consts::{PI, TAU};
 
+mod worm;
+
 /// 操作の ID。
 pub const GEAR_MESH: &str = "asm.gear_mesh";
 
@@ -70,6 +72,8 @@ pub enum Pair {
     Rack { rack: usize },
     /// 鎖車と鎖車(鎖で同じ向き)
     Chain,
+    /// ウォームとウォームホイール。`worm` はウォームが 1 つ目(0)か 2 つ目(1)か
+    Worm { worm: usize },
     /// かさ歯車とかさ歯車(軸が円錐の頂点で交わる)
     Bevel,
 }
@@ -200,10 +204,7 @@ fn hand_label(h: Hand) -> &'static str {
 
 /// まだかみ合わせを結べない種類(後の作業で足す)。
 fn not_yet(kind: GearKind) -> bool {
-    matches!(
-        kind,
-        GearKind::Worm | GearKind::WormWheel | GearKind::Face | GearKind::PinWheel
-    )
+    matches!(kind, GearKind::Face | GearKind::PinWheel)
 }
 
 /// 2 つの諸元がかみ合う組かを確かめる。組の種類と注意を返す。
@@ -213,7 +214,7 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
             return Err(Problem::new(
                 ProblemKind::Unavailable,
                 format!(
-                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車・かさ歯車です)",
+                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車・かさ歯車・ウォームとウォームホイールです)",
                     s.kind.label()
                 ),
             ));
@@ -228,14 +229,20 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
         (GearKind::Rack, GearKind::External) => Pair::Rack { rack: 0 },
         (GearKind::Sprocket, GearKind::Sprocket) => Pair::Chain,
         (GearKind::Bevel, GearKind::Bevel) => Pair::Bevel,
+        (GearKind::Worm, GearKind::WormWheel) => Pair::Worm { worm: 0 },
+        (GearKind::WormWheel, GearKind::Worm) => Pair::Worm { worm: 1 },
         (x, y) => {
             return Err(found(format!(
-                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・かさ歯車とかさ歯車)",
+                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・かさ歯車とかさ歯車・ウォームとウォームホイール)",
                 x.label(),
                 y.label()
             )));
         }
     };
+    if let Pair::Worm { worm: w } = pair {
+        let (worm, wheel) = if w == 0 { (a, b) } else { (b, a) };
+        return Ok((pair, worm::check(worm, wheel)?));
+    }
     let (da, db) = (
         k::normalize(a.axis.direction),
         k::normalize(b.axis.direction),
@@ -374,6 +381,8 @@ fn theory(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
         Pair::Internal { .. } => (a.pitch_radius - b.pitch_radius).abs(),
         Pair::Rack { rack } => [a, b][1 - rack].pitch_radius,
         Pair::Chain | Pair::Bevel => 0.0,
+        Pair::Worm { worm: 0 } => worm::theory(a, b),
+        Pair::Worm { .. } => worm::theory(b, a),
     }
 }
 
@@ -515,6 +524,7 @@ pub fn placement(pair: Pair, a: &GearSpec, b: &GearSpec, keep: bool) -> Placemen
                 phase: wrap(phase, b.pitch_angle()),
             }
         }
+        Pair::Worm { worm: w } => worm::placement(w, a, b, keep),
     }
 }
 
@@ -534,6 +544,8 @@ pub fn center_gap(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
         }
         Pair::Chain => 0.0,
         Pair::Bevel => len(k::sub(apex(b), apex(a))),
+        Pair::Worm { worm: 0 } => worm::gap(a, b),
+        Pair::Worm { .. } => worm::gap(b, a),
         _ => len(across(k::sub(b.axis.origin, a.axis.origin), d1)) - theory(pair, a, b),
     }
 }
@@ -632,6 +644,9 @@ pub fn link_amounts(
     b_axis: P3,
     a_leads: bool,
 ) -> (f64, String, String) {
+    if let Pair::Worm { worm: w } = pair {
+        return worm::link_amounts(w, a, b, a_axis, b_axis, a_leads);
+    }
     let d1 = k::normalize(a.axis.direction);
     let rack = match pair {
         Pair::Rack { rack: 0 } => Some((a, b, a_axis, b_axis)),
@@ -1109,9 +1124,9 @@ mod tests {
         let mut c = spur(30, [25.0, 0.0], 0.0);
         c.axis.direction = [0.0, 1.0, 0.0];
         assert!(check(&a, &c).unwrap_err().message.contains("平行"));
-        let mut worm = spur(30, [25.0, 0.0], 0.0);
-        worm.kind = GearKind::Worm;
-        assert_eq!(check(&a, &worm).unwrap_err().kind, ProblemKind::Unavailable);
+        let mut face = spur(30, [25.0, 0.0], 0.0);
+        face.kind = GearKind::Face;
+        assert_eq!(check(&a, &face).unwrap_err().kind, ProblemKind::Unavailable);
         // はすば: 外歯どうしは右と左が逆
         let (mut h1, mut h2) = (a.clone(), spur(30, [25.0, 0.0], 0.0));
         h1.helix_angle = 0.3;

@@ -14,6 +14,7 @@ pub mod sprocket;
 mod spur;
 #[cfg(test)]
 pub(crate) mod testkit;
+pub mod worm;
 
 use crate::tooth::P2;
 use kmb_core::{ProfileEdge, Region};
@@ -43,6 +44,10 @@ pub struct Params {
     pub rack_length: Option<f64>,
     /// ラックの歯底から背までの厚さ(空なら 2 × モジュール)
     pub rack_back: Option<f64>,
+    /// ウォームの値(ウォームは自分の、ホイールは相手のウォームの)
+    pub worm: Option<worm::Worm>,
+    /// 歯末の係数(歯先円の半径 = ピッチ円の半径 + モジュール × (この値 + 転位係数))
+    pub addendum: f64,
     /// かさ歯車の相手の歯数と軸の交わる角。かさ歯車だけで使う。
     pub bevel: Option<bevel::Bevel>,
 }
@@ -65,6 +70,8 @@ impl Default for Params {
             escapement: None,
             rack_length: None,
             rack_back: None,
+            worm: None,
+            addendum: 1.0,
             bevel: None,
         }
     }
@@ -109,6 +116,8 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
         GearKind::Sprocket => sprocket::outline(p),
         GearKind::Internal => internal::outline(p),
         GearKind::Rack => rack::outline(p),
+        GearKind::Worm => worm::outline(p),
+        GearKind::WormWheel => worm::wheel_outline(p),
         GearKind::Geneva => geneva::outline(p),
         GearKind::CountWheel => count_wheel::outline(p),
         GearKind::Ratchet => ratchet::outline(p),
@@ -145,6 +154,8 @@ pub fn available(kind: GearKind) -> bool {
             | GearKind::FlatPulley
             | GearKind::VPulley
             | GearKind::RopeSheave
+            | GearKind::Worm
+            | GearKind::WormWheel
             | GearKind::Geneva
             | GearKind::CountWheel
             | GearKind::Ratchet

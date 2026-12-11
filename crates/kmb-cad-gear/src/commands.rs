@@ -93,6 +93,9 @@ fn args(body: bool) -> Vec<Arg> {
         Arg::length("key_width", "キー溝の幅(省くと軸の穴の径で表から選ぶ)"),
         Arg::length("key_depth", "キー溝の深さ(省くと軸の穴の径で表から選ぶ)"),
         Arg::length("outer_diameter", "輪の外径(内歯車で必須)"),
+        Arg::integer("starts", "ウォームの条数(ウォームホイールは相手のウォームの。省くと 1)"),
+        Arg::length("worm_diameter", "ウォームのピッチ円の径(ウォームホイールは相手のウォームの。省くとモジュールの 10 倍)"),
+        Arg::length("worm_length", "ウォームの長さ(省くと円ピッチの 6 倍)"),
         Arg::length("escape_diameter", "がんぎ車の外径(省くと 60 mm)"),
         Arg::angle("escape_rake", "がんぎ車の歯の前の面の傾き(省くと 15 deg)"),
         Arg::length("escape_impulse", "がんぎ車の衝撃面の長さ(省くとピッチの 0.25 倍)"),
@@ -304,7 +307,9 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
             beta.to_radians(),
         )?
     };
-    if !matches!(kind, GearKind::External | GearKind::Internal) && (beta != 0.0 || hand != "right")
+    let worm = matches!(kind, GearKind::Worm | GearKind::WormWheel);
+    if !matches!(kind, GearKind::External | GearKind::Internal)
+        && (beta != 0.0 || (hand != "right" && !worm))
     {
         return Err(kmb_core::Problem::new(
             kmb_core::ProblemKind::Unavailable,
@@ -567,6 +572,31 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
         gear["outer_diameter"] = json!(format!("{d} mm"));
     } else if cx.arg("outer_diameter").is_some() {
         return Err("輪の外径は内歯車で指定してください".into());
+    }
+    if worm {
+        if let Some(value) = cx.arg("starts") {
+            let starts = value
+                .as_u64()
+                .filter(|n| (1..=10).contains(n))
+                .ok_or("条数は 1 から 10 までの整数にしてください")?;
+            gear["starts"] = json!(starts.to_string());
+        }
+        for key in ["worm_diameter", "worm_length"] {
+            if let Some(value) = cx.arg_f64(key)? {
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!("{key} は 0 より大きい数にしてください").into());
+                }
+                gear[key] = json!(format!("{value} mm"));
+            }
+        }
+        if kind == GearKind::WormWheel && cx.arg("worm_length").is_some() {
+            return Err("ウォームの長さは種類がウォームの時だけ指定できます".into());
+        }
+    } else if ["starts", "worm_diameter", "worm_length"]
+        .iter()
+        .any(|key| cx.arg(key).is_some())
+    {
+        return Err("条数とウォームの寸法はウォームかウォームホイールで指定してください".into());
     }
     if beta != 0.0 {
         gear["helix_angle"] = json!(format!("{beta} deg"));
