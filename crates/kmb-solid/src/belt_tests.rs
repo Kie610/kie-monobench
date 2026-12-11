@@ -68,6 +68,9 @@ fn drive(doc: &mut kmb_core::Document, k: &TestKernel, id: FeatureId) -> (BeltDr
 #[test]
 fn a_chain_on_two_sprockets_has_an_even_link_count_and_a_body() {
     let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は 30 個の環を合わせるブーリアンに 2 分を超える");
+    }
     let mut b = DocBuilder::new();
     let a = wheel(&mut b, GearKind::Sprocket, 0.0, "12");
     let c = wheel(&mut b, GearKind::Sprocket, 90.0, "18");
@@ -95,6 +98,26 @@ fn a_chain_on_two_sprockets_has_an_even_link_count_and_a_body() {
 #[test]
 fn belts_and_ropes_are_swept_along_the_path() {
     let k = TestKernel::new();
+    if k.is_truck() {
+        let mut b = DocBuilder::new();
+        let a = wheel(&mut b, GearKind::RopeSheave, 0.0, "80");
+        let c = wheel(&mut b, GearKind::RopeSheave, 150.0, "50");
+        let belt = b.feature(
+            BELT,
+            "ロープ",
+            Belt {
+                wheels: vec![a, c],
+                ..Default::default()
+            },
+        );
+        let mut doc = b.finish("ロープ");
+        let report = doc.recompute(&registry(), &*k);
+        let Some(FeatureStatus::Error { message }) = report.feature(belt) else {
+            panic!("対応していない誤りになるはず")
+        };
+        assert!(message.contains("対応していません"), "{message}");
+        kmb_contract::skip!("truck はスイープに対応していない(対応していない誤りだけ確かめる)");
+    }
     for (kind, crossed) in [
         (GearKind::VPulley, false),
         (GearKind::RopeSheave, false),
