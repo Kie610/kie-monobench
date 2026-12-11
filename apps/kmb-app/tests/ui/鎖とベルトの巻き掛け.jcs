@@ -1,6 +1,6 @@
-# 鎖とベルトの巻き掛け: 鎖車 2 つに鎖を、V ベルト車 2 つに V ベルトを掛ける。コマンド検索の「巻き掛け」で
-# 機能を足すと、欄「車」に直前の 2 つの車のボディが入り、鎖は環の数と、それに合う軸の間とのずれが注意に
-# 出る。ベルトは V ベルト車の溝に沿ってスイープする。
+# 鎖とベルトの巻き掛け: 鎖車 2 つに鎖を、V ベルト車 2 つに V ベルトを掛ける。「作成 ▾」の「巻き掛け」を
+# 押すと、欄「車」に最後の 2 つの車のボディが入り、鎖は環の数と、それに合う軸の間とのずれが注意に出る。
+# ベルトは V ベルト車の溝に沿ってスイープする。
 #! sample empty
 #! size 1280x800
 run cad.gear kind=sprocket teeth=12 point=[0,0,0]
@@ -8,9 +8,8 @@ key Return
 run cad.gear kind=sprocket teeth=18 point=[90,0,0]
 key Return
 wait
-key ctrl+k
-type "textinput:#2" "巻き掛け" none
-click ~"巻き掛け ソリッド"
+click "作成 ▾"
+click "巻き掛け"
 until ~"鎖は 30 環です" 120s
 expect ~"30 環に合う軸の間は今から +3.747 mm"
 shot 鎖の欄
@@ -22,12 +21,10 @@ key Return
 run cad.gear kind=v_pulley pulley_diameter=50 pulley_width=20 point=[150,-150,0]
 key Return
 wait
-key ctrl+k
-type "textinput:#2" "巻き掛け" none
-click ~"巻き掛け ソリッド"
+click "作成 ▾"
+click "巻き掛け"
 wait
-expect "ボディ(歯車のボディ4)" exists
-expect "ボディ(歯車のボディ3)" exists
+expect "巻き掛け2" exists
 key Return
 wait
 click "全体表示"

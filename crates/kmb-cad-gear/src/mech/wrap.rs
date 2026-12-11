@@ -943,8 +943,7 @@ pub fn register(reg: &mut Registry) {
                 Field::opt_expr("rope_diameter", "ロープの径")
                     .length()
                     .help("ロープ用。空なら 10 mm。ロープ車のロープの径に合わせる"),
-            )
-            .template(serde_json::json!({"wheels": []})),
+            ),
         |d| {
             let b: Belt = serde_json::from_value(d.clone())
                 .map_err(|e| EvalError::InvalidData(e.to_string()))?;
@@ -956,13 +955,62 @@ pub fn register(reg: &mut Registry) {
             .icon("mechanism")
             .hint("環ごとのボディにした鎖の、2 つ目からの環のボディ")
             .field(Field::output("of", "鎖", BELT_DRIVE_OUTPUT))
-            .field(Field::integer("index", "環の番号")),
+            .field(Field::integer("index", "環の番号").unitless()),
         |d| {
             let b: BeltLink = serde_json::from_value(d.clone())
                 .map_err(|e| EvalError::InvalidData(e.to_string()))?;
             Ok(Box::new(b))
         },
     );
+}
+
+/// 操作「巻き掛け」の ID(機能 [`BELT`] を足す)。
+pub const BELT_ADD: &str = "mech.belt";
+
+/// 巻き掛けを掛けられる車(鎖車・ベルト車・ロープ車)のボディの機能(タイムラインの順)。
+fn wheel_bodies(cx: &kmb_core::Context<'_>) -> Vec<FeatureId> {
+    cx.data
+        .features
+        .iter()
+        .filter(|f| !f.suppressed)
+        .filter(|f| matches!(cx.output(f.id, "body"), Some(kmb_core::Value::Shape(_))))
+        .filter(|f| {
+            cx.output(f.id, GEAR_OUTPUT)
+                .and_then(GearSpec::from_value)
+                .is_some_and(|s| kind_of(&[s.kind]).is_ok())
+        })
+        .map(|f| f.id)
+        .collect()
+}
+
+/// 巻き掛けを足す。引数 `wheels`(掛ける順の車のボディの機能。省くと最後の 2 つの車)と `crossed`。
+fn add_belt(cx: &kmb_core::Context<'_>) -> Result<kmb_core::Outcome, kmb_core::Problem> {
+    let wheels: Vec<u64> = match cx.arg("wheels").and_then(|v| v.as_array()) {
+        Some(list) => list
+            .iter()
+            .map(|v| v.as_u64().ok_or("車(wheels)は機能の番号で並べてください"))
+            .collect::<Result<_, _>>()?,
+        None => {
+            let all = wheel_bodies(cx);
+            all.iter().rev().take(2).rev().map(|f| f.0).collect()
+        }
+    };
+    if wheels.len() < 2 {
+        return Err("鎖車・ベルト車・ロープ車のボディが 2 つ以上いります".into());
+    }
+    let crossed = cx.arg("crossed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut data = serde_json::json!({"wheels": wheels});
+    if crossed {
+        data["crossed"] = serde_json::json!(true);
+    }
+    Ok(kmb_core::Outcome::Change {
+        label: "巻き掛けを追加".into(),
+        edits: vec![kmb_core::Edit::Insert {
+            type_id: BELT.into(),
+            name: format!("巻き掛け{}", cx.count_of(BELT) + 1),
+            data,
+        }],
+    })
 }
 
 /// 操作「鎖の環を別のボディに分ける」の ID。
@@ -1028,11 +1076,31 @@ impl kmb_core::Extension for BeltCommands {
         use kmb_core::{Action, Place};
         let belt = selected_belt(cx);
         vec![
+            Action::new(BELT_ADD, "巻き掛け", "cad")
+                .replaces(BELT)
+                .args([
+                    kmb_core::Arg::list(
+                        "wheels",
+                        "掛ける順の車のボディの機能の番号の並び(省くと最後の 2 つの鎖車・ベルト車・ロープ車)",
+                    ),
+                    kmb_core::Arg::flag("crossed", "十字掛け(2 つの車のベルトとロープだけ)")
+                        .default(false),
+                ])
+                .menu("作成")
+                .icon("mechanism")
+                .aliases("まきかけ 巻き掛け くさり 鎖 べると ベルト ろーぷ ロープ chain belt rope")
+                .hint("鎖車・ベルト車・ロープ車に、鎖・ベルト・ロープを掛けた形を作る。最後の 2 つの車に掛けて始め、欄「車」で掛ける車と順を直す")
+                .at(&[Place::Menu])
+                .disabled_if(
+                    (wheel_bodies(cx).len() < 2)
+                        .then_some("鎖車・ベルト車・ロープ車のボディが 2 つ以上いります"),
+                ),
             Action::new(SPLIT_LINKS, "鎖の環を別のボディに分ける", "cad")
                 .icon("mechanism")
                 .aliases("くさり 鎖 わ 環 わける 分ける ぼでぃ ボディ chain links separate bodies")
                 .hint("選んでいる鎖の巻き掛け(「環ごとのボディ」を入れた物)の 2 つ目からの環を、1 つずつ別のボディにする。環が増えた後にもう一度使うと、増えた環も分ける")
-                .at(if belt.is_some() { &[Place::FeatureMenu] } else { &[] })
+                // 右クリックの一覧だけに出す(場所が空だと帯の「その他」に並ぶ)
+                .at(&[Place::FeatureMenu])
                 .disabled_if(match belt {
                     None => Some("巻き掛けを選んでから使う"),
                     Some((_, false)) => Some("先に欄「環ごとのボディ」を入れる"),
@@ -1046,7 +1114,11 @@ impl kmb_core::Extension for BeltCommands {
         id: &str,
         cx: &kmb_core::Context<'_>,
     ) -> Option<Result<kmb_core::Outcome, kmb_core::Problem>> {
-        (id == SPLIT_LINKS).then(|| split_links(cx))
+        match id {
+            BELT_ADD => Some(add_belt(cx)),
+            SPLIT_LINKS => Some(split_links(cx)),
+            _ => None,
+        }
     }
 }
 
