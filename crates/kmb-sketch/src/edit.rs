@@ -288,7 +288,7 @@ impl Sketch {
             })
             .filter(|h| h.distance <= tol)
             .collect();
-        sort_hits(&mut points, &self.projected_parts().0);
+        sort_hits(&mut points, &self.projected_parts().0, &Default::default());
         points
     }
 
@@ -342,19 +342,31 @@ impl Sketch {
             }
         }
         let projected = self.projections.iter().map(|p| p.entity).collect();
-        sort_hits(&mut out, &projected);
+        let construction = self
+            .entities
+            .iter()
+            .filter(|e| e.is_construction())
+            .map(Entity::id)
+            .collect();
+        sort_hits(&mut out, &projected, &construction);
         out
     }
 }
 
-/// 近い順に並べる。同じ近さ(解いた位置の誤差の内)なら投影でない方を先にする。
-fn sort_hits(hits: &mut [Hit], projected: &std::collections::BTreeSet<EntityId>) {
+/// 近い順に並べる。同じ近さ(解いた位置の誤差の内)なら投影でない方、その次に補助線でない方を
+/// 先にする(重なった普通の線を補助線より先に掴む)。
+fn sort_hits(
+    hits: &mut [Hit],
+    projected: &std::collections::BTreeSet<EntityId>,
+    construction: &std::collections::BTreeSet<EntityId>,
+) {
     // 一致させた点どうしも解いた後に少しずれるので、この差までは同じ近さとみなす(mm)
     const SAME: f64 = 1e-6;
     let key = |h: &Hit| {
         (
             (h.distance / SAME).round() as i64,
             projected.contains(&h.entity),
+            construction.contains(&h.entity),
         )
     };
     hits.sort_by(|a, b| key(a).cmp(&key(b)).then(a.distance.total_cmp(&b.distance)));

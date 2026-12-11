@@ -292,6 +292,41 @@ fn horizontal_or_vertical_aligns_two_circle_centers() {
 }
 
 #[test]
+fn horizontal_or_vertical_aligns_a_circle_center_with_the_middle_of_a_line() {
+    // 点(円は中心)と線分: 線分の中点の点を作り、中心とそろえる
+    let mut h = empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::Circle);
+    h.run();
+    click_at(&mut h, [4.0, 4.0]);
+    click_at(&mut h, [5.5, 4.0]);
+    press_key(&mut h, egui::Key::Escape);
+    press_key(&mut h, egui::Key::Escape);
+    draw_line(&mut h, [10.0, 7.0], [16.0, 7.0]);
+    editor(h.state_mut()).set_tool(Tool::Constraint("水平/垂直"));
+    h.run();
+    click_at(&mut h, [5.5, 4.0]);
+    click_at(&mut h, [12.0, 7.0]);
+    let s = current_sketch(h.state());
+    let (a, b) = s
+        .constraints
+        .iter()
+        .find_map(|c| match c.kind {
+            ConstraintKind::HorizontalPoints { a, b } => Some((a, b)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("水平が付かない {:?}", s.constraints));
+    assert!(
+        s.constraints.iter().any(|c| matches!(
+            c.kind,
+            ConstraintKind::Midpoint { point, .. } if point == b
+        )),
+        "中点の点にそろえる"
+    );
+    let sol = solution(&h);
+    assert!((sol.points[&a][1] - sol.points[&b][1]).abs() < 1e-6);
+}
+
+#[test]
 fn a_rectangle_takes_symmetry_of_its_two_sides() {
     // 10-24 t4: 長方形の縦 2 辺と離れた縦の軸に対称(図形)を付けても、過剰と断られない。
     // 2 組の点の対称は 1 つの拘束になり、長方形は軸の真ん中へ寄る

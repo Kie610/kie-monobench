@@ -415,7 +415,9 @@ pub(crate) fn sketch_menu(ui: &mut egui::Ui, cx: &Context, sketch: &Sketch) -> O
             );
         }
     }
-    if crate::constraints_ui::align(sketch, sel, true).is_some() {
+    if crate::constraints_ui::align(sketch, sel, true).is_some()
+        || crate::constraints_ui::point_and_line(sketch, sel).is_some()
+    {
         item(ui, "horiz", "水平にする", "", &mut out, Ask::Horizontal);
         item(ui, "vert", "垂直にする", "", &mut out, Ask::Vertical);
     }
@@ -663,9 +665,23 @@ pub(crate) fn apply(
         }
         Ask::Horizontal | Ask::Vertical => {
             let horizontal = ask == Ask::Horizontal;
-            let k = crate::constraints_ui::align(sketch, &sel, horizontal)?;
             let label = if horizontal { "水平" } else { "垂直" };
-            add_checked(editor, sketch, sol, values, label, k)
+            if let Some(k) = crate::constraints_ui::align(sketch, &sel, horizontal) {
+                return add_checked(editor, sketch, sol, values, label, k);
+            }
+            // 点と線分: 点を線分の中点にそろえる(中点の点が無ければ作る)
+            let Some((point, line)) = crate::constraints_ui::point_and_line(sketch, &sel) else {
+                editor.notice = Some(format!(
+                    "{label}: 線分 1 本、点 2 つ、点と線分のどれかを選んでください"
+                ));
+                return None;
+            };
+            let mut s = sketch.clone();
+            s.adopt_solution(sol);
+            crate::constraints_ui::align_with_midpoint(&mut s, sol, point, line, Some(horizontal))?;
+            // 足したそろえの拘束を外し、中点の点ごと過剰・潰れを調べてから付ける
+            let k = s.constraints.pop()?.kind;
+            add_checked(editor, &s, sol, values, label, k)
         }
         Ask::Constrain(name) => {
             crate::constraint_tool::apply_selected(name, editor, sketch, sol, values, &sel)

@@ -600,17 +600,32 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                 _ => editor.cancel(),
             }
         }
-        Tool::MidpointLine => {
-            let w = click?;
-            match editor.pending {
-                None => editor.pending = Some(inp.pick(w)),
-                Some(m) => {
-                    let mut s = inp.start();
-                    out = s.add_midpoint_line(spot(m), spot(inp.pick(w))).map(|_| s);
-                    editor.cancel();
+        Tool::MidpointLine => match editor.pending {
+            None => editor.pending = Some(inp.pick(click?)),
+            Some(m) => {
+                // 長さ・角度を打っていれば、その値で端を決める(Enter でも決まる)
+                let pinned = editor.hud.pinned();
+                if click.is_none() && !(inp.enter && pinned) {
+                    return None;
                 }
+                let w = w.unwrap_or([m.pos[0] + 1.0, m.pos[1]]);
+                let end = if pinned {
+                    (None, crate::view::aimed(editor, w))
+                } else {
+                    spot(inp.pick(w))
+                };
+                let value = editor.hud.dim("長さ");
+                let mut s = inp.start();
+                out = s.add_midpoint_line(spot(m), end).map(|line| {
+                    if let Some(value) = value {
+                        s.add_constraint(kmb_sketch::ConstraintKind::Length { line, value });
+                    }
+                    s
+                });
+                editor.cancel();
+                editor.hud.clear();
             }
-        }
+        },
         Tool::EdgePolygon => {
             let w = click?;
             match (editor.pending, editor.pending2) {
@@ -1137,7 +1152,10 @@ pub(crate) fn preview(
                 ));
             }
         },
-        Tool::MidpointLine => line([2.0 * a[0] - w[0], 2.0 * a[1] - w[1]], w),
+        Tool::MidpointLine => {
+            let w = crate::view::aimed(editor, w);
+            line([2.0 * a[0] - w[0], 2.0 * a[1] - w[1]], w)
+        }
         Tool::EdgePolygon => match b {
             None => line(a, w),
             Some(b) => {

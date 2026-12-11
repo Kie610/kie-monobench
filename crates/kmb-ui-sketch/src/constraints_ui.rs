@@ -65,7 +65,7 @@ fn dim_expr(editor: &Editor, measured: String) -> String {
 /// 形の拘束(リボンの「拘束」)。名前、アイコン、選ぶもの。水平と垂直は 1 つの道具で、線分の
 /// 向きに近い方を付ける(Kie 2026-10-21)。
 pub(crate) const GEOMETRIC: [(&str, &str, &str); 15] = [
-    (HV, "hv", "線分を 1 本か、点・円を 2 つ"),
+    (HV, "hv", "線分 1 本、点 2 つ、点と線分のどれか"),
     ("一致", "coinc", "点を 2 つ"),
     ("平行", "parallel", "線分を 2 本"),
     ("等しい", "equal", "線分だけか、円・円弧だけを 2 つ以上"),
@@ -151,6 +151,60 @@ pub(crate) fn align(sketch: &Sketch, sel: &[EntityId], horizontal: bool) -> Opti
         K::HorizontalPoints { a, b }
     } else {
         K::VerticalPoints { a, b }
+    })
+}
+
+/// 点(円・円弧は中心の点)と線分の組。順は問わない。ほかの選びなら `None`。
+pub(crate) fn point_and_line(sketch: &Sketch, sel: &[EntityId]) -> Option<(EntityId, EntityId)> {
+    let point = |id: EntityId| match sketch.entity(id)? {
+        Entity::Point { .. } => Some(id),
+        Entity::Circle { center, .. } | Entity::Arc { center, .. } => Some(*center),
+        _ => None,
+    };
+    let is_line = |id: EntityId| matches!(sketch.entity(id), Some(Entity::Line { .. }));
+    match sel {
+        [a, b] if is_line(*b) => Some((point(*a)?, *b)),
+        [a, b] if is_line(*a) => Some((point(*b)?, *a)),
+        _ => None,
+    }
+}
+
+/// 点 `point` を線分 `line` の中点と水平(`horizontal` が偽なら垂直、`None` なら並びに近い方)に
+/// そろえる拘束を `s` に付ける。中点の点(中点の拘束が付いた点)が無ければ、中点の吸い付く先と
+/// 同じく線分の真ん中に点を作り、中点の拘束を付ける。付けた拘束の名前を返す。
+pub(crate) fn align_with_midpoint(
+    s: &mut Sketch,
+    sol: &Solution,
+    point: EntityId,
+    line: EntityId,
+    horizontal: Option<bool>,
+) -> Option<&'static str> {
+    let (p, q) = line_ends(s, sol, line)?;
+    let at = *sol.points.get(&point)?;
+    let mid = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+    let existing = s.constraints.iter().find_map(|c| match c.kind {
+        K::Midpoint { point: m, line: l }
+            if l == line && matches!(s.entity(m), Some(Entity::Point { .. })) =>
+        {
+            Some(m)
+        }
+        _ => None,
+    });
+    let m = existing.unwrap_or_else(|| {
+        let m = s.add_point(mid[0], mid[1]);
+        s.add_constraint(K::Midpoint { point: m, line });
+        m
+    });
+    if m == point {
+        return None;
+    }
+    let horizontal = horizontal.unwrap_or((at[0] - mid[0]).abs() >= (at[1] - mid[1]).abs());
+    Some(if horizontal {
+        s.add_constraint(K::HorizontalPoints { a: point, b: m });
+        "水平"
+    } else {
+        s.add_constraint(K::VerticalPoints { a: point, b: m });
+        "垂直"
     })
 }
 
