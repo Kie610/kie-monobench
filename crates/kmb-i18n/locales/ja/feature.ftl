@@ -85,6 +85,10 @@ feature-mech-cam = カム
 feature-mech-cam-tip = 変位の線図からカムと従節の輪郭を作り、別のボディへ押し出す
 feature-mech-cam-follower = カムの従節
 feature-mech-cam-follower-tip = カムの従節の輪郭を別のボディへ押し出す
+feature-mech-universal-joint = 自在継手
+feature-mech-universal-joint-tip = 角度のついた 2 本の軸を十字のピンでつなぐ。入力のヨーク・十字・出力のヨークを別のボディで作る
+feature-mech-universal-joint-part = 自在継手の部品
+feature-mech-universal-joint-part-tip = 自在継手の十字か出力のヨークを別のボディで作る
 feature-cad-wrap = 巻き付け
 feature-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする
 

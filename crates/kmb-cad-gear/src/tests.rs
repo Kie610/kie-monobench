@@ -49,9 +49,11 @@ fn every_expression_field_is_listed_for_renaming() {
         rack_back: Some("s".into()),
         outer_diameter: Some("s".into()),
         helix_angle: Some("s".into()),
+        mate_teeth: Some("s".into()),
+        shaft_angle: Some("s".into()),
         ..Gear::default()
     };
-    assert_eq!(g.exprs_mut().len(), 32);
+    assert_eq!(g.exprs_mut().len(), 34);
     let mut m = Gear {
         slot_count: Some("s".into()),
         drive_radius: Some("s".into()),

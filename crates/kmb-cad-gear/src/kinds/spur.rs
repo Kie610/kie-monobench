@@ -13,15 +13,41 @@ use crate::tooth::{
 use std::f64::consts::PI;
 
 pub fn outline(p: &Params) -> Result<Outline, String> {
+    if p.teeth < 3 {
+        return Err("歯数は 3 以上にしてください".into());
+    }
+    let h = half(p, p.teeth as f64)?;
+    let edges = ring_of_teeth(&h.tooth, p.teeth);
+    Ok(Outline {
+        axial: false,
+        edges,
+        reference: vec![
+            ("pitch", [0.0, 0.0], h.pitch),
+            ("base", [0.0, 0.0], h.base),
+            ("tip", [0.0, 0.0], h.tooth.tip_radius),
+            ("root", [0.0, 0.0], h.tooth.root_radius),
+        ],
+        warnings: h.warnings,
+        reference_lines: Vec::new(),
+        mate: None,
+    })
+}
+
+/// 歯数 `z`(整数でなくてよい。かさ歯車の背円錐に広げた仮の歯車)の歯の右半分と、ピッチ円・基礎円の
+/// 半径、注意。
+pub(super) struct Half {
+    pub tooth: HalfTooth,
+    pub pitch: f64,
+    pub base: f64,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn half(p: &Params, z: f64) -> Result<Half, String> {
     let m = p.module;
-    let z = p.teeth as f64;
     let alpha = p.pressure_angle;
     let x = p.profile_shift;
     if m.is_nan() || m <= 0.0 {
         return Err("モジュールは 0 より大きくしてください".into());
-    }
-    if p.teeth < 3 {
-        return Err("歯数は 3 以上にしてください".into());
     }
     if !(alpha > 0.0 && alpha < 45f64.to_radians()) {
         return Err("圧力角は 0 deg より大きく 45 deg より小さくしてください".into());
@@ -59,7 +85,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
     if z < undercut - 1e-9 {
         warnings.push(format!(
             "歯数 {} では歯元の切り下げが起きます(この圧力角で転位なしなら {} 枚以上)。形は切り下げなしで作ります。転位係数を {:.3} 以上にすると起きません",
-            p.teeth,
+            if z.fract() == 0.0 { format!("{z}") } else { format!("{z:.2}(背円錐の仮の歯数)") },
             undercut.ceil(),
             1.0 - z * alpha.sin().powi(2) / 2.0
         ));
@@ -143,26 +169,15 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
             arc("", c, rho, flank(rt).0, polar(ra, a), true),
         ));
     }
-    let edges = ring_of_teeth(
-        &HalfTooth {
+    Ok(Half {
+        tooth: HalfTooth {
             flank: half,
             tip_radius: ra,
             root_radius: rf,
         },
-        p.teeth,
-    );
-    Ok(Outline {
-        axial: false,
-        edges,
-        reference: vec![
-            ("pitch", [0.0, 0.0], r),
-            ("base", [0.0, 0.0], rb),
-            ("tip", [0.0, 0.0], ra),
-            ("root", [0.0, 0.0], rf),
-        ],
+        pitch: r,
+        base: rb,
         warnings,
-        reference_lines: Vec::new(),
-        mate: None,
     })
 }
 

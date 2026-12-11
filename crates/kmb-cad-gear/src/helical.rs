@@ -237,6 +237,8 @@ mod tests {
             helix_angle: 30f64.to_radians(),
             hand,
             cone_angle: 0.0,
+            mate_teeth: 0,
+            shaft_angle: 0.0,
             chain_pitch: None,
             starts: 1,
             mechanism: None,

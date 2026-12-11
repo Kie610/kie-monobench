@@ -84,6 +84,10 @@ feature-mech-cam = Cam
 feature-mech-cam-tip = Build cam and follower profiles from a displacement diagram and extrude them as separate bodies
 feature-mech-cam-follower = Cam Follower
 feature-mech-cam-follower-tip = Extrude a cam follower profile as a separate body
+feature-mech-universal-joint = Universal Joint
+feature-mech-universal-joint-tip = Link two angled shafts with a cross of pins. Creates the input yoke, cross and output yoke as separate bodies
+feature-mech-universal-joint-part = Universal Joint Part
+feature-mech-universal-joint-part-tip = Create the cross or output yoke of a universal joint as a separate body
 feature-cad-wrap = Wrap
 feature-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it
 
