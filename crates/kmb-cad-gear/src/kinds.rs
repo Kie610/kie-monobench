@@ -2,21 +2,29 @@
 //! `kinds/` に 1 ファイルを足す。形を作れない種類は「まだ作れない」誤りにする(黙って別の形にしない)。
 
 pub mod bevel;
+pub mod count_wheel;
 pub mod escapement;
+pub mod geneva;
 mod internal;
 pub mod pulley;
 pub mod rack;
+pub mod ratchet;
 pub mod sheave;
 pub mod sprocket;
 mod spur;
+#[cfg(test)]
+pub(crate) mod testkit;
 
 use crate::tooth::P2;
-use kmb_core::ProfileEdge;
+use kmb_core::{ProfileEdge, Region};
 use kmb_interchange::GearKind;
 
 /// 歯の形を決める値(長さは mm、角度はラジアン、係数はモジュールに対する割合)。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Params {
+    pub geneva: Option<geneva::Geneva>,
+    pub count_wheel: Option<count_wheel::CountWheel>,
+    pub ratchet: Option<ratchet::Ratchet>,
     pub pulley: Option<pulley::Pulley>,
     pub sheave: Option<sheave::Sheave>,
     pub module: f64,
@@ -42,6 +50,9 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Params {
+            geneva: None,
+            count_wheel: None,
+            ratchet: None,
             pulley: None,
             sheave: None,
             module: 1.0,
@@ -74,6 +85,18 @@ pub struct Outline {
     pub warnings: Vec<String>,
     /// 円以外の参照の線(ラックのピッチ線など)
     pub reference_lines: Vec<ProfileEdge>,
+    /// 相手の部品(ゼネバ車の駆動車・つめ車のつめ)。歯車と同じ座標で置いた位置の形。
+    pub mate: Option<Mate>,
+}
+
+/// 歯車と組になる部品の形。`regions` は歯車と同じ平面の領域、`base` はその下に 1 段ずらして
+/// 重ねる領域(駆動車のピンを支える腕の円板。歯車と同じ平面に置くと相手に当たる)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mate {
+    /// 出力の名前(`driver`・`pawl`)
+    pub name: &'static str,
+    pub regions: Vec<Region>,
+    pub base: Option<Region>,
 }
 
 /// 種類 `kind` の形。
@@ -86,10 +109,13 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
         GearKind::Sprocket => sprocket::outline(p),
         GearKind::Internal => internal::outline(p),
         GearKind::Rack => rack::outline(p),
+        GearKind::Geneva => geneva::outline(p),
+        GearKind::CountWheel => count_wheel::outline(p),
+        GearKind::Ratchet => ratchet::outline(p),
         GearKind::Bevel => bevel::outline(p),
         GearKind::EscapeWheel => escapement::outline(p),
         other => Err(format!(
-            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
+            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
             other.label(),
             GearKind::External.label(),
             GearKind::Internal.label(),
@@ -99,6 +125,9 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
             GearKind::FlatPulley.label(),
             GearKind::VPulley.label(),
             GearKind::RopeSheave.label(),
+            GearKind::Geneva.label(),
+            GearKind::CountWheel.label(),
+            GearKind::Ratchet.label(),
             GearKind::EscapeWheel.label()
         )),
     }
@@ -116,6 +145,9 @@ pub fn available(kind: GearKind) -> bool {
             | GearKind::FlatPulley
             | GearKind::VPulley
             | GearKind::RopeSheave
+            | GearKind::Geneva
+            | GearKind::CountWheel
+            | GearKind::Ratchet
             | GearKind::EscapeWheel
     )
 }

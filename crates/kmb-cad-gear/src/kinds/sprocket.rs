@@ -210,6 +210,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
         ],
         warnings: Vec::new(),
         reference_lines: Vec::new(),
+        mate: None,
     })
 }
 

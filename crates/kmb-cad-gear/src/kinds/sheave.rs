@@ -68,6 +68,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
     ]);
     Ok(Outline {
         reference_lines: Vec::new(),
+        mate: None,
         edges,
         reference: vec![
             ("pitch", [0.0, 0.0], r),

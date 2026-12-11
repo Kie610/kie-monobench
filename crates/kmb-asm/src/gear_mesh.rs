@@ -907,6 +907,7 @@ mod tests {
             shaft_angle: 0.0,
             chain_pitch: None,
             starts: 1,
+            mechanism: None,
             escapement: None,
         }
     }

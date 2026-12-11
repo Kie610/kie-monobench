@@ -229,6 +229,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
             [0.0, 0.0],
         )],
         warnings,
+        mate: None,
     })
 }
 
