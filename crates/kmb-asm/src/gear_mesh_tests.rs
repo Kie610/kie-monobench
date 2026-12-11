@@ -142,6 +142,14 @@ impl Bench {
         }
     }
 
+    /// ボディ `id` の歯車の諸元。
+    fn cx_spec(&self, id: FeatureId) -> kmb_interchange::GearSpec {
+        <kmb_interchange::GearSpec as kmb_core::Payload>::from_value(
+            self.cx().output(id, kmb_interchange::GEAR_OUTPUT).unwrap(),
+        )
+        .unwrap()
+    }
+
     fn data(&self, id: FeatureId) -> serde_json::Value {
         self.doc.data().feature(id).unwrap().data.clone()
     }
@@ -238,4 +246,49 @@ fn a_rack_slides_under_the_pinion_without_clashing() {
     let turns = -x / std::f64::consts::PI;
     assert!((turns - turns.round()).abs() < 1e-6, "{x}");
     t.turns_freely(jp);
+}
+
+/// かさ歯車どうし(20 と 20、軸の交わる角 90 deg): 1 つ目を XY 平面、2 つ目を YZ 平面に置き、2 つ目を
+/// 輪郭の平面の中で 1 mm ずらしておく。かみ合わせると 2 つの円錐の頂点が重なる所へ寄り、回す角を直して、
+/// 1 つ目を 0・7・13 deg 回しても当たらない。頂点の向きの軸で測ると逆の向きに回る。相手の歯数が合わない
+/// 組は誤り。
+#[test]
+fn two_bevel_gears_at_a_right_angle_mesh_and_turn_without_clashing() {
+    let mut t = Bench::new();
+    let bevel = |plane: &str, x: &str, y: &str, phase: &str| {
+        json!({"kind": "bevel", "plane": {"kind": plane}, "teeth": "20", "mate_teeth": "20",
+               "profile_shift": "-0.1", "x": x, "y": y, "phase": phase})
+    };
+    // 円錐の距離 R = 10√2、頂点は外端の中心から軸の向きへ R cos 45° = 10 mm
+    let (g1, _) = t.gear("かさ歯車1", bevel("origin_xy", "10 mm", "0 mm", "0 deg"));
+    let (g2, o2) = t.gear("かさ歯車2", bevel("origin_yz", "1 mm", "10 mm", "0 deg"));
+    let j1 = t.joint(g1, [10.0, 0.0, 0.0], false);
+    let o = Origin {
+        feature: g2,
+        point: [0.0, 1.0, 10.0],
+        axis: [1.0, 0.0, 0.0],
+        at: None,
+    };
+    let j = new_joint(Part::Body { root: g2 }, None, vec![g2], &o);
+    let j2 = t.insert(JOINT, "ジョイント", serde_json::to_value(j).unwrap());
+    // どちらも 0 deg に歯があり、かみ合う所(1 つ目の -X、2 つ目の -Z の向き)で歯と歯が当たる
+    assert_eq!(t.clashes(), 1);
+    let label = t.mesh(g1, g2).unwrap();
+    assert!(label.contains("動かして"), "{label}");
+    assert!(!label.contains("頂点が軸の向き"), "{label}");
+    let o = t.data(o2);
+    assert_eq!(o["x"], "0.000000 mm");
+    assert_eq!(o["y"], "10.000000 mm");
+    let j: Joint = serde_json::from_value(t.data(j2)).unwrap();
+    assert_eq!(j.linked(), Some(j1));
+    assert!(j.link_flip, "頂点へ向く軸のまわりでは逆に回る");
+    assert_eq!(j.link_follow, "360 deg * 20 / 20");
+    t.turns_freely(j1);
+    // 相手の歯数が合わない組は断る
+    let (g3, _) = t.gear(
+        "かさ歯車3",
+        json!({"kind": "bevel", "plane": {"kind": "origin_yz"}, "teeth": "20", "mate_teeth": "30", "x": "40 mm"}),
+    );
+    let e = crate::gear_mesh::check(&t.cx_spec(g1), &t.cx_spec(g3)).unwrap_err();
+    assert!(e.message.contains("相手の歯数"), "{}", e.message);
 }

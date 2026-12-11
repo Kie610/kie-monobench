@@ -1,6 +1,7 @@
 //! 種類ごとの歯の形。種類の並びはここの 1 か所だけで、種類を足す時は `match` に 1 行と
 //! `kinds/` に 1 ファイルを足す。形を作れない種類は「まだ作れない」誤りにする(黙って別の形にしない)。
 
+pub mod bevel;
 mod internal;
 pub mod pulley;
 pub mod rack;
@@ -31,6 +32,8 @@ pub struct Params {
     pub rack_length: Option<f64>,
     /// ラックの歯底から背までの厚さ(空なら 2 × モジュール)
     pub rack_back: Option<f64>,
+    /// かさ歯車の相手の歯数と軸の交わる角。かさ歯車だけで使う。
+    pub bevel: Option<bevel::Bevel>,
 }
 
 impl Default for Params {
@@ -47,6 +50,7 @@ impl Default for Params {
             chain: None,
             rack_length: None,
             rack_back: None,
+            bevel: None,
         }
     }
 }
@@ -78,12 +82,14 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
         GearKind::Sprocket => sprocket::outline(p),
         GearKind::Internal => internal::outline(p),
         GearKind::Rack => rack::outline(p),
+        GearKind::Bevel => bevel::outline(p),
         other => Err(format!(
-            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
+            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
             other.label(),
             GearKind::External.label(),
             GearKind::Internal.label(),
             GearKind::Rack.label(),
+            GearKind::Bevel.label(),
             GearKind::Sprocket.label(),
             GearKind::FlatPulley.label(),
             GearKind::VPulley.label(),
@@ -99,6 +105,7 @@ pub fn available(kind: GearKind) -> bool {
         GearKind::External
             | GearKind::Internal
             | GearKind::Rack
+            | GearKind::Bevel
             | GearKind::Sprocket
             | GearKind::FlatPulley
             | GearKind::VPulley
