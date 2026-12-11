@@ -207,6 +207,14 @@ fn truck_targets(
         .collect()
 }
 
+/// プッシュ前の検査(`--dependents-lower`)が形の計算の試験に届く時は、truck の回も足す。
+/// CI は PR ごとに `--truck` を付けるので、ここで流さないと truck だけで落ちる新しい試験と、
+/// `xtask/skips.toml` に無い実行中の飛ばしが、プッシュした後の CI で初めて見つかる。
+/// 広い操作の試験は `--dependents-lower` では流さない(`wide::plan`)ので、時間はほぼ延びない。
+fn pre_push_truck(o: &Options, sel: &Option<BTreeSet<String>>, packages: &[Package]) -> bool {
+    o.lower && !o.truck && !truck_targets(sel, packages).is_empty()
+}
+
 /// truck の回の nextest の絞り込みの式。
 fn truck_filter(ts: &[(&str, Option<&str>)]) -> String {
     ts.iter()
@@ -1313,6 +1321,13 @@ fn run() -> Result<ExitCode, String> {
                 );
                 o.truck = true;
             }
+            if pre_push_truck(&o, &sel, &ws.packages) {
+                println!(
+                    "== プッシュ前の検査が形の計算の試験に届くので、truck の回も流します\
+                     (CI は PR ごとに truck の回を流すため。落ちたら上と同じに確かめる。docs/verify.md の 1 節)"
+                );
+                o.truck = true;
+            }
             let mut results = vec![checks(&ws, &fork, &changed), fmt_check()];
             let _ = fs::remove_file(skip_log(&ws));
             let started = SystemTime::now();
@@ -1712,6 +1727,30 @@ mod tests {
         assert!(truck_targets(&Some(set(&["kmb-ui", "kmb-app"])), &w).is_empty());
         // ワークスペースにない crate は数えない
         assert!(truck_targets(&None, &ws()).is_empty());
+    }
+
+    #[test]
+    fn pre_push_adds_the_truck_run_only_when_it_reaches_shape_tests() {
+        let mut w = ws();
+        w.push(pkg("kmb-solid", "crates/kmb-solid", &[]));
+        let lower = Options {
+            lower: true,
+            ..Default::default()
+        };
+        assert!(pre_push_truck(&lower, &Some(set(&["kmb-solid"])), &w));
+        // 形の計算の試験に届かない変更・下位だけでない検査・もう付いている時は足さない
+        assert!(!pre_push_truck(&lower, &Some(set(&["kmb-ui"])), &w));
+        assert!(!pre_push_truck(
+            &Options::default(),
+            &Some(set(&["kmb-solid"])),
+            &w
+        ));
+        let both = Options {
+            lower: true,
+            truck: true,
+            ..Default::default()
+        };
+        assert!(!pre_push_truck(&both, &Some(set(&["kmb-solid"])), &w));
     }
 
     #[test]
