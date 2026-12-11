@@ -466,14 +466,15 @@ impl Gear {
                 .ok_or_else(|| {
                     EvalError::InvalidData("条数は 1 から 10 までの整数にしてください".into())
                 })?;
+            let empty = kinds::worm::Worm::default_for(module);
             Some(kinds::worm::Worm {
                 starts,
-                diameter: len(&self.worm_diameter, "ウォームのピッチ円の径", 10.0 * module)?,
-                length: len(
-                    &self.worm_length,
-                    "ウォームの長さ",
-                    6.0 * std::f64::consts::PI * module,
+                diameter: len(
+                    &self.worm_diameter,
+                    "ウォームのピッチ円の径",
+                    empty.diameter,
                 )?,
+                length: len(&self.worm_length, "ウォームの長さ", empty.length)?,
             })
         } else {
             None

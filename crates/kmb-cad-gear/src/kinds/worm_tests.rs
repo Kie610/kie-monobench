@@ -92,11 +92,12 @@ fn bad_values_are_errors() {
         })
         .is_err()
     );
+    // 値が無ければ欄の空の既定(1 条、径はモジュールの 10 倍)
     assert!(
         outline(&Params {
             worm: None,
             ..params(1, 20.0, 30.0)
         })
-        .is_err()
+        .is_ok()
     );
 }

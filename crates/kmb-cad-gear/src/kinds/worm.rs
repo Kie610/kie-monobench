@@ -27,6 +27,17 @@ pub struct Worm {
     pub length: f64,
 }
 
+impl Worm {
+    /// 欄が空の時の値: 1 条、ピッチ円の径はモジュールの 10 倍、長さは円ピッチの 6 倍。
+    pub fn default_for(module: f64) -> Worm {
+        Worm {
+            starts: 1,
+            diameter: 10.0 * module,
+            length: 6.0 * PI * module,
+        }
+    }
+}
+
 /// ウォームホイールの歯先を、のどの径(ピッチ円の径 + 2m)より高くする量(モジュールに対する割合)。
 /// のどで切った後に、歯の幅の両端の歯先が残る。
 pub const WHEEL_EXTRA_ADDENDUM: f64 = 0.5;
@@ -107,9 +118,7 @@ fn height(module: f64, pressure_angle: f64, diameter: f64, u: f64) -> f64 {
 
 /// ウォームの軸を含む断面(片側)。半径の向きを X、軸の向きを Y とし、軸の 0 から長さまで。
 pub fn outline(p: &Params) -> Result<Outline, String> {
-    let w = p
-        .worm
-        .ok_or("ウォームの値がありません(条数・ピッチ円の径・長さ)")?;
+    let w = p.worm.unwrap_or(Worm::default_for(p.module));
     let (m, alpha) = (p.module, p.pressure_angle);
     validate(m, alpha, &w)?;
     if !w.length.is_finite() || w.length <= 0.0 {
@@ -171,9 +180,7 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
 
 /// ウォームホイールの軸に直角な断面。歯先は [`WHEEL_EXTRA_ADDENDUM`] だけ高い(のどで切る分)。
 pub fn wheel_outline(p: &Params) -> Result<Outline, String> {
-    let w = p
-        .worm
-        .ok_or("相手のウォームの値がありません(条数・ピッチ円の径)")?;
+    let w = p.worm.unwrap_or(Worm::default_for(p.module));
     validate(p.module, p.pressure_angle, &w)?;
     let mut shape = spur::outline(&Params {
         addendum: 1.0 + WHEEL_EXTRA_ADDENDUM,
