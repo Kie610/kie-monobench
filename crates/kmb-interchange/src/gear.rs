@@ -223,6 +223,18 @@ pub struct GearSpec {
     /// ウォームの条数(ほかは 1)
     #[serde(default = "one")]
     pub starts: u32,
+    /// がんぎ車の脱進機の値(ほかは空)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escapement: Option<Escapement>,
+}
+
+/// がんぎ車と組むアンカーの値。振り子の 1 往復でがんぎ車を 1 歯(ピッチ角)進める連動が読む。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Escapement {
+    /// アンカーが抱える歯の数(抱える角 = 抱える歯の数 × ピッチ角)
+    pub embraced: f64,
+    /// アンカーの支点(世界座標。回る軸はがんぎ車の軸と平行)
+    pub pivot: P3,
 }
 
 fn one() -> u32 {

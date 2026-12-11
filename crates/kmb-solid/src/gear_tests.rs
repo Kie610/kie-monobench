@@ -1658,3 +1658,58 @@ fn a_cam_and_its_follower_make_separate_bodies_and_a_one_degree_motion_table() {
         0.01
     ));
 }
+
+#[test]
+fn an_escape_wheel_and_its_anchor_make_separate_bodies_of_their_own_thickness() {
+    let k = TestKernel::new();
+    let mut b = DocBuilder::new();
+    let g = b.feature(
+        kmb_cad_gear::GEAR,
+        "がんぎ車",
+        kmb_cad_gear::Gear {
+            kind: kmb_interchange::GearKind::EscapeWheel,
+            teeth: "15".into(),
+            embraced: Some("3.5".into()),
+            bore: Some("3 mm".into()),
+            ..Default::default()
+        },
+    );
+    let wheel = b.feature(
+        kmb_cad_gear::GEAR_BODY,
+        "がんぎ車のボディ",
+        kmb_cad_gear::GearBody {
+            width: "3 mm".into(),
+            ..kmb_cad_gear::GearBody::new(g)
+        },
+    );
+    let anchor = b.feature(
+        kmb_cad_gear::GEAR_BODY,
+        "アンカーのボディ",
+        kmb_cad_gear::GearBody {
+            part: kmb_cad_gear::body::Part::Anchor,
+            width: "5 mm".into(),
+            ..kmb_cad_gear::GearBody::new(g)
+        },
+    );
+    let mut doc = b.finish("脱進機");
+    let reg = registry();
+    let report = doc.recompute(&reg, &*k);
+    assert_ok(&report);
+    assert_eq!(visible_bodies(doc.data(), &reg, &report).len(), 2);
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(g) else {
+        panic!("輪郭")
+    };
+    let wheel_area = area(&Profile::from_value(&outputs["profile"]).unwrap());
+    let anchor_area = area(&Profile::from_value(&outputs[kmb_cad_gear::ANCHOR_OUTPUT]).unwrap());
+    for (id, a, width) in [(wheel, wheel_area, 3.0), (anchor, anchor_area, 5.0)] {
+        let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(id) else {
+            panic!("ボディ")
+        };
+        let kmb_core::Value::Shape(shape) = outputs["body"] else {
+            panic!("ボディの形")
+        };
+        let v = k.mass(shape).unwrap().volume;
+        assert!(close(v, a * width, 2e-3), "{v} vs {}", a * width);
+        assert_eq!(outputs.contains_key("gear"), id == wheel);
+    }
+}

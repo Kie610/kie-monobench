@@ -541,3 +541,53 @@ fn the_reference_circles_are_overlaid_faintly_while_the_gear_is_selected() {
         }
     }
 }
+
+#[test]
+fn the_escape_wheel_action_adds_the_wheel_and_the_anchor_as_separate_bodies() {
+    let added = inserts(
+        run(
+            GEAR_ADD,
+            json!({"kind":"escape_wheel","point":[10.0, 0.0, 0.0],"anchor_width":4.0,"bore":3.0}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(added.len(), 3);
+    assert_eq!(added[0].1["teeth"], json!("30"));
+    assert!(added[1].1.get("part").is_none());
+    assert_eq!(added[2].1["part"], json!("anchor"));
+    assert_eq!(added[2].1["width"], json!("4 mm"));
+    let mut doc = Document::new();
+    let id = doc
+        .apply_edits(
+            "がんぎ車",
+            vec![Edit::Insert {
+                type_id: added[0].0.clone(),
+                name: "がんぎ車".into(),
+                data: added[0].1.clone(),
+            }],
+        )
+        .unwrap()[0];
+    let report = doc.recompute(&registry(), &NullKernel);
+    assert_eq!(report.error_count(), 0, "{report:?}");
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(id) else {
+        panic!("輪郭を計算できる");
+    };
+    let spec =
+        kmb_interchange::GearSpec::from_value(&outputs[kmb_interchange::GEAR_OUTPUT]).unwrap();
+    assert_eq!(spec.kind, GearKind::EscapeWheel);
+    assert_eq!(spec.teeth, 30);
+    let e = spec.escapement.unwrap();
+    assert!((e.embraced - 7.5).abs() < 1e-12);
+    let distance = 30.0 / 45f64.to_radians().cos();
+    assert!((e.pivot[0] - 10.0).abs() < 1e-9 && (e.pivot[1] - distance).abs() < 1e-9);
+    let anchor = kmb_core::Profile::from_value(&outputs[crate::ANCHOR_OUTPUT]).unwrap();
+    assert_eq!(anchor.regions.len(), 1);
+    for args in [
+        json!({"kind":"external","embraced":7.5}),
+        json!({"kind":"external","anchor_width":3.0}),
+        json!({"kind":"escape_wheel","pallet_width":10.0}),
+        json!({"kind":"escape_wheel","teeth":4}),
+    ] {
+        assert!(run(GEAR_ADD, args.clone()).is_err(), "{args}");
+    }
+}
