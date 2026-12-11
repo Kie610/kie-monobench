@@ -38,6 +38,7 @@
 - 最後に段ごとの「通過/失敗」とかかった秒数を出す。失敗があれば終了コードが 1 になる。
 - clippy は警告を誤りとして扱う(`-D warnings`)。テストだけなら `--no-clippy`。
 - 普段の検査(手渡しの前・PC での取り込みを含む)は SMLib のカーネルだけで流し、`--truck` は付けない。truck の回は、公開の準備で truck のカーネルも配る前と、週に 1 回だけ流す(使うのは SMLib だけで、truck は戻すための控え)。
+  - プッシュ前: `--dependents-lower` は、選んだ crate に形の計算の試験(下の `TRUCK_TESTS`)があれば、`--truck` を付けたのと同じに truck の回も流す(`xtask/src/main.rs` の `pre_push_truck`)。PR の CI は毎回 truck の回を流すので、ここで流さないと truck だけで落ちる新しい試験と、`xtask/skips.toml` に無い実行中の飛ばしが、プッシュした後の CI で初めて見つかる(2026-12-08〜11 の PR の最初の検査 8 回のうち 5 回がこれで落ちた)。truck の回は SMLib の回と同時に動き、広い操作の試験は流さないので、時間はほぼ延びない。
   - 週に 1 回: `--all` は、検査の時間の記録(この節の下の `history.md`)で truck の回が最後に通ってから 7 日を過ぎていれば、`--truck` を付けたのと同じに truck の回も流す(`xtask/src/history.rs` の `truck_due`)。truck の回は SMLib の回と同時に動くので、全体の時間はほぼ延びない。SMLib だけで作る新しい形の操作の試験が、truck の飛ばしに入らないまま溜まるのを防ぐ(10-18 から 1 週間 truck の回を流さず、落ちる 12 件と表に無い飛ばし 17 件が溜まった)。記録はクラウドでは共有フォルダにあるのでコンテナをまたいで数え、PC では `target/verify/history.md` で数える。
   - truck の回で落ちたら、1 件ずつ truck の弱さか JC の退行かを確かめる(SMLib の回では通るか、truck の回で前に通っていたか、落ちた所の形)。退行なら直す。truck の弱さなら、試験の初めに `if k.is_truck() { kmb_contract::skip!("truck は…") }` と何が作れないかを書き、`xtask/skips.toml` の `[runtime]` に試験の名前と「truck の回(…)」を足す。新しい形の操作の試験を足す時も、truck で作れなければ同じに書く。
   - truck に頼っている所: SMLib の組み立てでも、STEP の読み込みは truck に任せている(`kmb-bundle` の `kernel_of`、`SmlibKernel::with_step_import`)。この読み込みの試験(`kmb-kernel-truck` 自身の試験と、`kmb-kernel-smlib`・`kmb-ui`・`kmb-samples` の STEP を読む試験)は SMLib の回にも入っているので、普段の検査で確かめ続ける。truck で形を作る処理(押し出し・ブーリアンなど)だけが普段の検査から外れる。
