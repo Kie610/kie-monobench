@@ -73,6 +73,7 @@ mod asm_tests;
 mod belt_tests;
 #[cfg(test)]
 mod bevel_gear_tests;
+mod clutch_tests;
 mod curvature_tests;
 mod curve_extrude_tests;
 mod datum_tests;

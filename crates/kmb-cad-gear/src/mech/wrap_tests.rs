@@ -113,6 +113,7 @@ fn wheels_off_the_plane_or_with_tilted_axes_are_errors() {
         escapement: None,
         mate_teeth: 0,
         shaft_angle: 0.0,
+        mechanism: None,
     };
     let (_, c) = wheel_plane(&[spec(0.0, 0.0), spec(100.0, 0.0)]).unwrap();
     assert!((c[1][0] - 100.0).abs() < 1e-9);
