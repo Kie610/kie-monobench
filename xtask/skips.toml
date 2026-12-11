@@ -7,6 +7,7 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+a_universal_joint_makes_three_bodies_that_do_not_interfere = "truck の回(円筒どうしの重なりを測るブーリアンで、体積を返さない)"
 rectangular_elliptic_and_cross_spokes_have_distinct_positive_actual_volumes = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 root_rounding_increases_actual_volume_for_all_three_sections = "truck の回(断面を相似に変える腕の Sweep に未対応)"
 letters_emboss_on_a_rod_and_follow_its_diameter = "truck の回(円筒への巻き付けに対応していない。対応していない誤りだけ確かめる)"

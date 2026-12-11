@@ -463,5 +463,7 @@ action-study-view-arrows = Show / hide arrows
 action-study-view-arrows-tip = Show or hide regularly spaced arrows indicating flow speed and direction
 action-mech-cam = Cam
 action-mech-cam-tip = Select a plane and center to create a cam and follower as separate bodies from a displacement diagram
+action-mech-universal-joint = Universal Joint
+action-mech-universal-joint-tip = Select a plane and a point on the input shaft to create a universal joint that links two angled shafts as three bodies
 action-cad-wrap = Wrap
 action-cad-wrap-tip = Wrap a sketch or text profile around the outside of a rod or the inner wall of a tube to emboss or engrave it

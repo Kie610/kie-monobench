@@ -1159,7 +1159,7 @@ fn command_args() -> Vec<kmb_core::Arg> {
 }
 
 /// クリックや宣言した引数で選んだ平面と、中心の世界座標を読む座標系。
-fn command_plane(
+pub(crate) fn command_plane(
     cx: &kmb_core::Context<'_>,
 ) -> Result<(kmb_cad::plane::PlaneRef, kmb_core::Plane), String> {
     use kmb_cad::plane::PlaneRef;
