@@ -1658,3 +1658,60 @@ fn a_cam_and_its_follower_make_separate_bodies_and_a_one_degree_motion_table() {
         0.01
     ));
 }
+
+/// 確かめること: 自在継手が入力のヨーク・十字・出力のヨークの 3 つのボディになり、置いた位置で
+/// どの 2 つも重ならないこと(β = 0・20・45 deg)。
+#[test]
+fn a_universal_joint_makes_three_bodies_that_do_not_interfere() {
+    use kmb_cad_gear::mech::universal::{
+        JOINT, JOINT_PART, JointPart, UniversalJoint, UniversalJointPart,
+    };
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は円筒どうしの重なりを測るブーリアンで、体積を返さない");
+    }
+    let mut reg = registry();
+    kmb_cad_gear::mech::register(&mut reg);
+    for deg in [0, 20, 45] {
+        let mut b = DocBuilder::new();
+        let joint = b.feature(
+            JOINT,
+            "自在継手",
+            UniversalJoint {
+                shaft_angle: format!("{deg} deg"),
+                ..Default::default()
+            },
+        );
+        for (name, part) in [("十字", JointPart::Cross), ("出力", JointPart::OutputYoke)] {
+            b.feature(JOINT_PART, name, UniversalJointPart { joint, part });
+        }
+        let mut doc = b.finish("自在継手");
+        let report = doc.recompute(&reg, &*k);
+        assert_ok(&report);
+        let bodies = visible_bodies(doc.data(), &reg, &report);
+        assert_eq!(bodies.len(), 3, "{deg} deg");
+        for (_, shape) in &bodies {
+            let volume = k.mass(*shape).unwrap().volume;
+            assert!(volume > 100.0, "{deg} deg");
+            // 重なりの測り方が働くこと: 自分との重なりは自分の体積
+            let own = k
+                .boolean(kmb_core::BooleanOp::Intersect, *shape, *shape)
+                .and_then(|s| k.mass(s))
+                .map_or(0.0, |m| m.volume);
+            assert!(close(own, volume, 1e-3), "{deg} deg: {own} vs {volume}");
+        }
+        for i in 0..3 {
+            for j in i + 1..3 {
+                let overlap = k
+                    .boolean(kmb_core::BooleanOp::Intersect, bodies[i].1, bodies[j].1)
+                    .ok()
+                    .and_then(|s| k.mass(s).ok())
+                    .map_or(0.0, |m| m.volume);
+                assert!(
+                    overlap.abs() < 1e-6,
+                    "{deg} deg: {i} と {j} が {overlap} 重なる"
+                );
+            }
+        }
+    }
+}
