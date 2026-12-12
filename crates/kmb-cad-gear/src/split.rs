@@ -65,6 +65,10 @@ pub struct Layout {
     pub along: P2,
     /// 割る面の法線(1 つ目の半分の側)
     pub across: P2,
+    /// 耳の厚さ(割る面から片側へ)
+    pub lug_thickness: f64,
+    /// ボルトの通し穴の径
+    pub hole: f64,
     pub warnings: Vec<String>,
 }
 
@@ -187,6 +191,8 @@ pub fn layout(i: &Input) -> Result<Layout, String> {
         holes,
         along,
         across,
+        lug_thickness: t,
+        hole: i.hole,
         warnings,
     })
 }
@@ -221,12 +227,11 @@ pub fn apply(
     body: ShapeHandle,
     plane: Plane,
     layout: &Layout,
-    lug_thickness: f64,
-    hole: f64,
     extent: f64,
     tag: &str,
 ) -> Result<(ShapeHandle, ShapeHandle), EvalError> {
     let err = kmb_cad::kernel_err;
+    let (lug_thickness, hole) = (layout.lug_thickness, layout.hole);
     let mut body = body;
     for lug in &layout.lugs {
         let p = polygon(plane, &lug.name, &lug.rect);

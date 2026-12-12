@@ -52,7 +52,7 @@ fn radii(ring: &ProfileLoop) -> (f64, f64) {
         .fold((f64::INFINITY, 0.0), |(lo, hi), r| (lo.min(r), hi.max(r)))
 }
 
-fn opt<'a>(src: &'a Option<String>) -> Option<&'a str> {
+fn opt(src: &Option<String>) -> Option<&str> {
     src.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -192,16 +192,7 @@ impl Shape {
                     * (self.tip
                         + (spans.rim.1 - spans.rim.0).abs()
                         + (spans.boss.1 - spans.boss.0).abs());
-                let (a, b) = split::apply(
-                    kernel,
-                    shape,
-                    self.plane,
-                    &layout,
-                    lug_thickness,
-                    hole,
-                    extent,
-                    &tag,
-                )?;
+                let (a, b) = split::apply(kernel, shape, self.plane, &layout, extent, &tag)?;
                 shape = a;
                 out.insert(HALF_OUTPUT.into(), Value::Shape(b));
             }
