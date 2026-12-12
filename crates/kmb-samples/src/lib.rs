@@ -8,6 +8,7 @@
 pub mod cam;
 mod drawing;
 mod edges;
+pub mod linkage;
 mod nest;
 pub use drawing::{
     drawing_assembly_document, drawing_box_document, drawing_cylinder_document,
@@ -24,6 +25,7 @@ pub use cam::{ReferenceCam, reference_cam, reference_cam_3d};
 pub use edges::{
     corner_document, cylinder_cut_from_bottom_document, fillet_then_chamfer_document, look_document,
 };
+pub use linkage::{four_bar_document, slider_crank_document};
 pub use sample::{ReferencePart, reference_part, reference_values};
 pub use sketch::{sample_document, sketch_dims_document, sketch_tools_document};
 pub use sweep::{SweepLoftSample, sweep_loft_document, sweep_loft_sample};
@@ -71,6 +73,8 @@ mod flow_tests;
 mod gear_edges_tests;
 #[cfg(test)]
 mod hole_tests;
+#[cfg(test)]
+mod linkage_tests;
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]

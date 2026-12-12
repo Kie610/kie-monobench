@@ -778,3 +778,104 @@ fn an_empty_script_does_not_save_a_document_with_recompute_errors() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     std::fs::remove_dir_all(d).ok();
 }
+
+/// ジョイントの一覧(`kmb run 文書 asm.joints` の表)の、名前が `name` の行の「今 … deg・mm」の値。
+fn now_value(table: &str, name: &str) -> f64 {
+    let line = table
+        .lines()
+        .find(|l| l.contains(&format!(" {name} ")))
+        .unwrap_or_else(|| panic!("{name} の行が無い: {table}"));
+    let rest = &line[line
+        .find("今 ")
+        .unwrap_or_else(|| panic!("今の値が無い: {line}"))
+        + "今 ".len()..];
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// 確かめること: 輪になる機構の見本(四節リンク・スライダクランク)を CLI で開き、クランクの角度を
+/// 変えると、ジョイントの一覧で揺れ腕の角度とピストンの位置(輪で決まる今の値)を式どおりに読める。
+/// 揺れ腕を輪を動かす側にして届かない角度を入れると、再計算は計算の誤り(終了の番号 2)で終わり、
+/// 輪を閉じるジョイントの名前と理由を出す。
+#[test]
+fn a_ring_mechanism_sample_is_turned_and_read_from_the_cli() {
+    use kmb_samples::linkage::{FOUR_BAR, SLIDER_CRANK, circles_meet, four_bar_points};
+    let d = temp_dir("ring");
+    let four = kmb_samples::linkage::four_bar(4);
+    let slider = kmb_samples::linkage::slider_crank(4);
+    kmb_session::save(&d.join("four.json"), &four.doc).unwrap();
+    kmb_session::save(&d.join("slider.json"), &slider.doc).unwrap();
+    // 四節リンク: クランクを 60 deg 回すと、揺れ腕は 2 つの円の交わりの向きまで回る
+    let [crank, coupler, rocker, _] = FOUR_BAR;
+    let [_, _, c0, dp] = four_bar_points();
+    let t = 150f64.to_radians();
+    let c = circles_meet([crank * t.cos(), crank * t.sin()], coupler, dp, rocker);
+    let angle = |p: [f64; 2]| (p[1] - dp[1]).atan2(p[0] - dp[0]).to_degrees();
+    let want = angle(c) - angle(c0);
+    ok(
+        &d,
+        &[
+            "param",
+            "value",
+            "four.json",
+            &four.crank.0.to_string(),
+            "angle",
+            "60 deg",
+        ],
+    );
+    let table = ok(&d, &["run", "four.json", "asm.joints"]);
+    let got = now_value(&table, "揺れ腕の軸");
+    assert!((got - want).abs() < 1e-3, "揺れ腕 {got} deg、式 {want} deg");
+    // スライダクランク: クランクを 120 deg 回すと、ピストンは連結棒で届く X まで滑る
+    let [crank, rod] = SLIDER_CRANK;
+    let t = 210f64.to_radians();
+    let (bx, by) = (crank * t.cos(), crank * t.sin());
+    let want = bx + (rod * rod - by * by).sqrt() - (rod * rod - crank * crank).sqrt();
+    ok(
+        &d,
+        &[
+            "param",
+            "value",
+            "slider.json",
+            &slider.crank.0.to_string(),
+            "angle",
+            "120 deg",
+        ],
+    );
+    let table = ok(&d, &["run", "slider.json", "asm.joints"]);
+    let got = now_value(&table, "ピストンの滑り");
+    assert!((got - want).abs() < 1e-3, "ピストン {got} mm、式 {want} mm");
+    // 揺れ腕を動かす側にして、届かない角度を入れる
+    let close = four.closing.unwrap();
+    let mut data = four.doc.data().feature(close).unwrap().data.clone();
+    data["driver"] = four.output.0.into();
+    ok(
+        &d,
+        &[
+            "feature",
+            "set",
+            "four.json",
+            &close.0.to_string(),
+            &data.to_string(),
+        ],
+    );
+    ok(
+        &d,
+        &[
+            "param",
+            "value",
+            "four.json",
+            &four.output.0.to_string(),
+            "angle",
+            "--",
+            "-120 deg",
+        ],
+    );
+    let (done, out, err) = jc(&d, &["recompute", "four.json"]);
+    assert!(!done);
+    assert_eq!(exit_code(&d, &["recompute", "four.json"]), 2, "{out}{err}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("輪を閉じる軸"))
+        .unwrap_or_else(|| panic!("閉じるジョイントの行が無い: {out}"));
+    assert!(line.contains("輪が閉じません"), "{out}");
+}
