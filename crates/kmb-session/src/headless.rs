@@ -231,6 +231,22 @@ impl Headless {
         }
     }
 
+    /// 保存先のファイルの控え(開いた時か最後に保存した時の物)。自動保存の写しに一緒に残す
+    /// ([`crate::Autosave::write`])。
+    pub fn disk_stamp(&self) -> Option<&crate::disk::DiskStamp> {
+        self.disk.as_ref()
+    }
+
+    /// 自動保存の写し `r` から戻した文書の控えを、写しを取った時の物にする([`Self::replace`] で
+    /// 写しの文書と元のパスに入れ替えた後に呼ぶ)。入れ替えた時に読み直した控えのままだと、写しの
+    /// 後でほかが保存した新しい中身を基準にしてしまい、保存がそれを黙って古い写しで上書きする。
+    /// 保存先が写しの元と違う時と、控えを持たない前の版の写しの時は何もしない。
+    pub fn recovered_from(&mut self, r: &crate::Recovery) {
+        if r.base.is_some() && self.path.is_some() && self.path == r.original {
+            self.disk = r.base.clone();
+        }
+    }
+
     /// 開いた後の最初の計算の結果で、前の版の伸びた面の名前の参照を今の名前に直す
     /// ([`Document::rename_old_faces`])。直したら `true`(呼ぶ側が計算し直す)。
     fn rename_old_faces(&mut self) -> bool {
