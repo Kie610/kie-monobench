@@ -555,6 +555,13 @@ impl Feature for GearBody {
         if self.herringbone {
             spec.hand = kmb_interchange::gear::Hand::Both;
         }
+        // ゼネバ車・がんぎ車・カウントホイールは、ジョイントの連動に使う曲線も出す
+        if let Some(curve) = kmb_interchange::animation::LeadCurve::from_gear(&spec) {
+            out.insert(
+                kmb_interchange::animation::LEAD_CURVE_OUTPUT.to_string(),
+                curve.to_value(),
+            );
+        }
         out.insert(GEAR_OUTPUT.to_string(), spec.to_value());
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)

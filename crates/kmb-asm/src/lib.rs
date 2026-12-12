@@ -26,6 +26,7 @@ pub mod inspect;
 pub mod joint;
 pub mod link;
 pub mod mass;
+pub mod mech_link;
 pub mod motion;
 pub mod motion_link;
 pub mod occurrence;
@@ -1222,6 +1223,21 @@ impl Extension for AsmCommands {
                 .disabled_if(
                     gear_mesh::belts(cx).is_empty().then_some("巻き掛けがいります"),
                 ),
+            Action::new(mech_link::MECH_LINK, "機構の動きを結ぶ", "cad")
+                .args([
+                    Arg::feature("mechanism", "機構(ゼネバ車・がんぎ車・カウントホイールのボディ、カム、自在継手)の機能の番号").required(),
+                    Arg::feature("joint", "連動元の回転のジョイントの機能の番号(駆動車・振り子の 1 往復・1 打・カム・入力の軸)").required(),
+                    Arg::feature("other", "動く側のジョイントの機能の番号(タイムラインで連動元より後ろ)").required(),
+                    Arg::flag("cross", "自在継手の十字を動かす(出力の軸でなく、入力のピンの軸のまわりの振れ)"),
+                    Arg::flag("flip", "連動する向きを逆にする"),
+                ])
+                .menu("組立")
+                .icon("joint")
+                .aliases("きこう 機構 ぜねば ゼネバ geneva がんぎ がんぎ車 escape かうんと カウントホイール かむ カム cam じざい 自在継手 universal かんけつ 間欠 れんどう 連動")
+                .hint("ゼネバ車・がんぎ車・カウントホイール・カム・自在継手の式で、動く側のジョイントを連動元の回る角に結ぶ(止まっては進む動き・従節の上下・不等速の回転)。連動元の側から動かす")
+                .disabled_if(
+                    mech_link::mechanisms(cx).is_empty().then_some("ゼネバ車・がんぎ車・カウントホイール・カム・自在継手がいります"),
+                ),
             Action::new(contact::NEW_CONTACT_SET, "新しい接触セット", "cad")
                 .args([
                     Arg::list("bodies", "ぶつかり合うボディの機能の番号の並び(省くと選んでいるボディ。2 つ以上)"),
@@ -1401,6 +1417,7 @@ impl Extension for AsmCommands {
             motion_link::MOTION_LINK => Some(motion_link::handles(cx)),
             gear_mesh::GEAR_MESH => Some(gear_mesh::handles(cx)),
             gear_mesh::BELT_LINK => Some(gear_mesh::belt_handles(cx)),
+            mech_link::MECH_LINK => Some(mech_link::handles(cx)),
             planetary::PLANETARY_LINK => Some(planetary::handles(cx)),
             anim::VISIBILITY | anim::APPEARANCE => Some(anim::part_handles(cx)),
             _ => None,
@@ -1435,6 +1452,7 @@ impl Extension for AsmCommands {
             motion_link::MOTION_LINK => motion_link::run(cx),
             gear_mesh::GEAR_MESH => gear_mesh::run(cx),
             gear_mesh::BELT_LINK => gear_mesh::run_belt(cx),
+            mech_link::MECH_LINK => mech_link::run(cx),
             planetary::PLANETARY_LINK => planetary::run(cx),
             rigid::NEW_RIGID_GROUP => rigid::new_group(cx, &picked_roots(cx)),
             constraint::NEW_CONSTRAINT => constraint::new_constraint(cx),

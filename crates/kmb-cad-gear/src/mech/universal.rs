@@ -509,6 +509,13 @@ impl Feature for UniversalJoint {
         let mut out = finish(ctx, input, None)?;
         out.insert(CROSS_RECIPE.into(), cross_body.to_value());
         out.insert(OUTPUT_YOKE_RECIPE.into(), output.to_value());
+        // 出力の軸と十字のジョイントの連動に使う曲線(入力の軸の角から)
+        if let Some(curve) = kmb_interchange::animation::LeadCurve::from_coupling(&spec) {
+            out.insert(
+                kmb_interchange::animation::LEAD_CURVE_OUTPUT.into(),
+                curve.to_value(),
+            );
+        }
         out.insert(COUPLING_OUTPUT.into(), spec.to_value());
         Ok(out)
     }

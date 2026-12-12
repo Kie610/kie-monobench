@@ -16,7 +16,10 @@
 //!
 //! 段は文書の区画 [`Storyboard`](`asm.animation`。組立のモジュール kmb-asm が名乗る)に入る。
 
+pub mod curve;
 pub mod ring;
+
+pub use curve::{LEAD_CURVE_OUTPUT, LeadCurve};
 
 use kmb_core::kernel::{self as k, Matrix4, P3};
 use kmb_core::{
@@ -133,8 +136,9 @@ pub struct Drive {
 
 /// ジョイントの連動元([`Drive::lead`])。この値は連動元の値の 1 次式
 /// `ratio × 連動元 + second.ratio × 2 つ目の連動元`(どれも内部の単位)。遊星歯車・差動のように、
-/// 2 つの動きから 3 つ目の動きが決まる組を結ぶ。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// 2 つの動きから 3 つ目の動きが決まる組を結ぶ。曲線([`LeadCurve`])があれば、1 つ目の項は
+/// `ratio × 曲線(連動元)`(ゼネバ車・段送り・カム・自在継手。`ratio` は向きの ±1)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lead {
     /// 連動元のジョイント(タイムラインで前にある)
     pub joint: FeatureId,
@@ -143,6 +147,9 @@ pub struct Lead {
     /// 2 つ目の連動元と比。無ければ連動元 1 つの比
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second: Option<LeadTerm>,
+    /// 連動元の角から機構の式で決める時の曲線。無ければ比
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<LeadCurve>,
 }
 
 /// 連動の 1 次式の 1 つの項([`Lead::second`])。
@@ -161,6 +168,7 @@ impl Lead {
             joint,
             ratio,
             second: None,
+            curve: None,
         }
     }
 
@@ -172,7 +180,8 @@ impl Lead {
     /// 連動元の値(内部の単位。`value_of` が返す)から決まるこの値。連動元の値が 1 つでも
     /// 分からなければ `None`。
     pub fn value(&self, mut value_of: impl FnMut(FeatureId) -> Option<f64>) -> Option<f64> {
-        let mut v = value_of(self.joint)? * self.ratio;
+        let x = value_of(self.joint)?;
+        let mut v = self.curve.as_ref().map_or(x, |c| c.at(x)) * self.ratio;
         if let Some(t) = self.second {
             v += value_of(t.joint)? * t.ratio;
         }
@@ -804,7 +813,7 @@ pub fn joint_poses(
         if ring_of(f.id).is_some_and(|r| rings[r].1.drives(f.id) == Some(false)) {
             continue;
         }
-        let v = match (values.get(&f.id), d.lead) {
+        let v = match (values.get(&f.id), &d.lead) {
             (Some(v), _) => d.from_shown(*v),
             // 連動元のどれかが動く時だけ。動かない連動元は今の値のまま
             (None, Some(l)) if l.joints().any(|j| inner.contains_key(&j)) => {

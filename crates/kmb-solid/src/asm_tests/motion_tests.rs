@@ -27,7 +27,7 @@ fn posed_bounds(t: &Bench, root: FeatureId, time: f64) -> ([f64; 3], [f64; 3]) {
     (lo, hi)
 }
 
-fn near_mm(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(super) fn near_mm(a: [f64; 3], b: [f64; 3]) -> bool {
     (0..3).all(|i| (a[i] - b[i]).abs() < 0.05)
 }
 
