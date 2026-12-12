@@ -22,6 +22,7 @@ use std::sync::Arc;
 mod mech_link_tests;
 mod motion_tests;
 mod occurrence_tests;
+mod path_joint_tests;
 mod ring_tests;
 
 /// 長方形 `[x, y, w, h]` を高さ `t` に押し出し、`z` だけ上げた箱。最後の機能を返す。
