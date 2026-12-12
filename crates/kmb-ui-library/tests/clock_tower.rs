@@ -125,7 +125,10 @@ fn the_clock_tower_sample_plays_and_the_hour_hand_follows_one_twelfth() {
         kmb_interchange::animation::poses(data, &modules.registry, h.state().report(), &steps, t);
     let m = turn_of(poses.get(&minute).expect("分の車が動く"));
     let hr = turn_of(poses.get(&hand).expect("時の針が動く"));
-    assert!(m.abs() > 1.0, "分の車が回っている: {m}°");
-    assert!((hr + m / 12.0).abs() < 1e-3, "分の車 {m}° で時の針 {hr}°");
+    // 段は 2 回り(時の針は 60° まで)なので、時の針の角は 1 回りの中に収まる。分の車の角は
+    // -180〜180° に折り返して読めるので、時の針から戻した分の車の角と 360° の倍数の違いで比べる
+    assert!(hr.abs() > 0.01, "時の針が回っている: {hr}°");
+    let off = (-12.0 * hr - m).rem_euclid(360.0);
+    assert!(off.min(360.0 - off) < 1e-3, "分の車 {m}° で時の針 {hr}°");
     h.state_mut().live_disconnect();
 }
