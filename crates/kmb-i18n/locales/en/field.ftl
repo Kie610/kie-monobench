@@ -2568,3 +2568,25 @@ field-cad-gear-pivot-hole = Pivot Hole Diameter
 field-cad-gear-pivot-hole-help = Empty uses 0.05 times the outside diameter; 0 means no hole.
 field-cad-gear-crutch-hole = Crutch Hole Diameter
 field-cad-gear-crutch-hole-help = Hole in the stem above the pivot. Empty uses 0.04 times the outside diameter; 0 means no hole.
+
+# Split gears and inserted teeth
+field-cad-gear-body-split = Split
+field-cad-gear-body-split-help = Number of pieces. With 2, the body is split in two by a plane through the axis, with lugs on the inside of the rim and the outside of the boss and bolt clearance holes through them. Empty or 0 does not split. The holes come out into open space beside the lugs, so make the web thinner than the face width or use spokes.
+field-cad-gear-body-split-angle = Split Line Angle
+field-cad-gear-body-split-angle-help = Measured from the profile plane's X. Empty means 0 deg.
+field-cad-gear-body-lug-width = Lug Width
+field-cad-gear-body-lug-width-help = Radial width. Empty means twice the bolt hole diameter.
+field-cad-gear-body-lug-thickness = Lug Thickness
+field-cad-gear-body-lug-thickness-help = Thickness from the split face to one side. Empty means 1.5 times the bolt hole diameter.
+field-cad-gear-body-bolt-hole = Bolt Hole Diameter
+field-cad-gear-body-bolt-hole-help = Empty means the normal clearance hole for M8.
+field-cad-gear-body-inserted-teeth = Inserted Teeth
+field-cad-gear-body-inserted-teeth-help = Cuts a rectangular mortise in the rim for each tooth and makes every tooth a separate body. The tooth root is a rectangle that fits the mortise.
+field-cad-gear-body-mortise-width = Mortise Width
+field-cad-gear-body-mortise-width-help = Used with inserted teeth. Empty means 0.8 times the module.
+field-cad-gear-body-mortise-depth = Mortise Depth
+field-cad-gear-body-mortise-depth-help = Used with inserted teeth. Empty means 0.6 times the rim band (the module when there is no rim band).
+field-cad-gear-body-mortise-clearance = Tenon Clearance
+field-cad-gear-body-mortise-clearance-help = Gap between the tenon and the mortise, on both sides of the width and at the bottom. Empty means 0.1 mm.
+field-cad-gear-piece-of = Gear Body
+field-cad-gear-piece-of-help = The gear body this piece comes from. Change the split line or the mortise size there.

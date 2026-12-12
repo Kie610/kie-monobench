@@ -87,6 +87,7 @@ mod fastener_tests;
 mod fillet_material_tests;
 mod fillet_rows_tests;
 mod gear_mech_tests;
+mod gear_split_tests;
 mod gear_tests;
 mod hole_tests;
 mod iges_tests;

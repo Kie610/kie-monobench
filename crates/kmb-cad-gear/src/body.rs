@@ -114,6 +114,33 @@ pub struct GearBody {
     pub operation: Operation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<FeatureId>,
+    /// 割る数(空か 0 なら割らない。今は 2 だけ)。もう片方の半分は「歯車の部品」のボディが読む
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
+    /// 割る線の角(輪郭の平面の X から。空なら 0 deg)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_angle: Option<String>,
+    /// 耳の幅(半径の向き。空ならボルトの穴の径の 2 倍)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lug_width: Option<String>,
+    /// 耳の厚さ(割る面から片側へ。空ならボルトの穴の径の 1.5 倍)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lug_thickness: Option<String>,
+    /// ボルトの通し穴の径(空ならねじの呼び M8 の通し穴の径、中級)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bolt_hole: Option<String>,
+    /// 植え歯: リムにほぞ穴を開け、歯を 1 枚ずつ「歯車の部品」のボディにする
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub inserted_teeth: bool,
+    /// ほぞ穴の幅(空ならモジュールの 0.8 倍)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mortise_width: Option<String>,
+    /// ほぞ穴の深さ(空ならリムの帯の 0.6 倍。帯が無ければモジュール)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mortise_depth: Option<String>,
+    /// ほぞのすき間(空なら 0.1 mm)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mortise_clearance: Option<String>,
 }
 
 impl GearBody {
@@ -131,6 +158,15 @@ impl GearBody {
             direction: Side::default(),
             operation: Operation::default(),
             target: None,
+            split: None,
+            split_angle: None,
+            lug_width: None,
+            lug_thickness: None,
+            bolt_hole: None,
+            inserted_teeth: false,
+            mortise_width: None,
+            mortise_depth: None,
+            mortise_clearance: None,
         }
     }
 }
@@ -211,9 +247,21 @@ impl Exprs for GearBody {
             v.push(&mut self.width);
         }
         v.extend(
-            [&mut self.web, &mut self.boss, &mut self.groove]
-                .into_iter()
-                .flatten(),
+            [
+                &mut self.web,
+                &mut self.boss,
+                &mut self.groove,
+                &mut self.split,
+                &mut self.split_angle,
+                &mut self.lug_width,
+                &mut self.lug_thickness,
+                &mut self.bolt_hole,
+                &mut self.mortise_width,
+                &mut self.mortise_depth,
+                &mut self.mortise_clearance,
+            ]
+            .into_iter()
+            .flatten(),
         );
         v
     }
@@ -365,6 +413,7 @@ impl Feature for GearBody {
         }
         let parts = Parts::from_value(ctx.output(self.gear, PARTS_OUTPUT)?).ok_or_else(not_gear)?;
         let mut warnings = Vec::new();
+        let pieces = crate::piece::Shape::of(self, &spec, &profile, &parts)?;
         let (web, boss) = if spec.kind.is_pulley() {
             if (specified_width - width).abs() > 1e-9 {
                 warnings.push(format!(
@@ -455,6 +504,7 @@ impl Feature for GearBody {
             return Err(EvalError::Other(HELICAL_SPOKE_SECTION_UNSUPPORTED.into()));
         }
         let wheel = spec.kind == kmb_interchange::GearKind::WormWheel;
+        let parts_web = parts.web.is_some();
         let recipe = if spec.kind == kmb_interchange::GearKind::Bevel {
             if self.direction != Side::Normal {
                 return Err(EvalError::InvalidData(
@@ -524,7 +574,19 @@ impl Feature for GearBody {
             }
             Recipe::Many { parts: recipes }
         };
-        let mut out = if wheel {
+        let mut out = if let Some(shape) = pieces {
+            let spans = crate::piece::Spans {
+                rim: (from, to),
+                web: if parts_web {
+                    self.part_span(from, to, web)
+                } else {
+                    (from, to)
+                },
+                boss: self.part_span(from, to, boss),
+            };
+            let body = finish(ctx, recipe, None)?;
+            shape.make(self, ctx, body, &spec, spans, &mut warnings)?
+        } else if wheel {
             if spec.helix_angle == 0.0 || spec.starts == 0 {
                 return Err(EvalError::InvalidData(
                     "ウォームホイールの進み角がありません".into(),
@@ -697,6 +759,15 @@ pub fn register(reg: &mut Registry) {
             ))
             .field(Field::bool("herringbone", "やまば").help("はすばは腕とボスも歯の幅にそろえ、穴とキー溝を含む円板全体をねじる").only_reference_of_type("gear",crate::GEAR,"kind","external|internal","external"))
             .field(Field::opt_expr("groove", "中央の溝の幅").length().help("やまばの時に使う。0 mm なら溝なし。歯の幅より小さくする。軽くする穴やキー溝があれば 0 mm にする").only_reference_of_type("gear",crate::GEAR,"kind","external|internal","external"))
+            .field(Field::opt_expr("split", "割る").unitless().step(2.0, 2.0).help("割る数。2 なら軸を通る平面で 2 つのボディに分け、リムの内側とボスの外側に耳を付けてボルトの通し穴を開ける。空か 0 なら割らない。穴は耳の外の空いた所へ抜けるので、円板は腕の厚さを歯の幅より薄くするか、ウェブを腕にする").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("split_angle", "割る線の角").angle().help("輪郭の平面の X から測る。空なら 0 deg").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("lug_width", "耳の幅").length().help("半径の向きの幅。空ならボルトの穴の径の 2 倍").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("lug_thickness", "耳の厚さ").length().help("割る面から片側への厚さ。空ならボルトの穴の径の 1.5 倍").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("bolt_hole", "ボルトの穴の径").length().help("空ならねじの呼び M8 の通し穴(中級)の径").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::bool("inserted_teeth", "植え歯").help("リムに歯の数だけ長方形のほぞ穴を開け、歯を 1 枚ずつ別のボディにする。歯の根はほぞ穴に入る長方形").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("mortise_width", "ほぞ穴の幅").length().help("植え歯の時に使う。空ならモジュールの 0.8 倍").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("mortise_depth", "ほぞ穴の深さ").length().help("植え歯の時に使う。空ならリムの帯の 0.6 倍(帯が無ければモジュール)").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
+            .field(Field::opt_expr("mortise_clearance", "ほぞのすき間").length().help("ほぞとほぞ穴の間。幅は両側、深さは底に取る。空なら 0.1 mm").only_reference_of_type("gear", crate::GEAR, "kind", "external", "external"))
             .fields(operation_fields()),
         |d| {
             let g: GearBody = serde_json::from_value(d.clone())
@@ -704,6 +775,7 @@ pub fn register(reg: &mut Registry) {
             Ok(Box::new(g))
         },
     );
+    crate::piece::register(reg);
 }
 #[cfg(test)]
 mod tests {

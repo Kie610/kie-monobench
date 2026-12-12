@@ -2568,3 +2568,25 @@ field-cad-gear-pivot-hole = 支点の穴の径
 field-cad-gear-pivot-hole-help = 空なら外径の 0.05 倍、0 なら穴なし
 field-cad-gear-crutch-hole = 振り竿の穴の径
 field-cad-gear-crutch-hole-help = 支点の上の柄の穴。空なら外径の 0.04 倍、0 なら穴なし
+
+# 割り歯車と植え歯
+field-cad-gear-body-split = 割る
+field-cad-gear-body-split-help = 割る数。2 なら軸を通る平面で 2 つのボディに分け、リムの内側とボスの外側に耳を付けてボルトの通し穴を開ける。空か 0 なら割らない。穴は耳の外の空いた所へ抜けるので、円板は腕の厚さを歯の幅より薄くするか、ウェブを腕にする
+field-cad-gear-body-split-angle = 割る線の角
+field-cad-gear-body-split-angle-help = 輪郭の平面の X から測る。空なら 0 deg
+field-cad-gear-body-lug-width = 耳の幅
+field-cad-gear-body-lug-width-help = 半径の向きの幅。空ならボルトの穴の径の 2 倍
+field-cad-gear-body-lug-thickness = 耳の厚さ
+field-cad-gear-body-lug-thickness-help = 割る面から片側への厚さ。空ならボルトの穴の径の 1.5 倍
+field-cad-gear-body-bolt-hole = ボルトの穴の径
+field-cad-gear-body-bolt-hole-help = 空ならねじの呼び M8 の通し穴(中級)の径
+field-cad-gear-body-inserted-teeth = 植え歯
+field-cad-gear-body-inserted-teeth-help = リムに歯の数だけ長方形のほぞ穴を開け、歯を 1 枚ずつ別のボディにする。歯の根はほぞ穴に入る長方形
+field-cad-gear-body-mortise-width = ほぞ穴の幅
+field-cad-gear-body-mortise-width-help = 植え歯の時に使う。空ならモジュールの 0.8 倍
+field-cad-gear-body-mortise-depth = ほぞ穴の深さ
+field-cad-gear-body-mortise-depth-help = 植え歯の時に使う。空ならリムの帯の 0.6 倍(帯が無ければモジュール)
+field-cad-gear-body-mortise-clearance = ほぞのすき間
+field-cad-gear-body-mortise-clearance-help = ほぞとほぞ穴の間。幅は両側、深さは底に取る。空なら 0.1 mm
+field-cad-gear-piece-of = 歯車のボディ
+field-cad-gear-piece-of-help = この部品を出す歯車のボディ。割る線や、ほぞ穴の寸法はそちらで直す
