@@ -73,7 +73,8 @@ fn a_large_document_keeps_its_versions_recovery_copy_and_undo_records_whole() {
 
     // 自動保存の写しにも丸ごと残り、復旧できる
     let mut auto = Autosave::new(&d);
-    auto.write(&doc, Some(&path), SystemTime::now()).unwrap();
+    auto.write(&doc, Some(&path), None, SystemTime::now())
+        .unwrap();
     let rs = recoveries(&d);
     assert_eq!(rs.len(), 1, "大きな写しも復旧の一覧に出る");
     assert_eq!(restore(&rs[0]).unwrap().to_json(), doc.to_json());

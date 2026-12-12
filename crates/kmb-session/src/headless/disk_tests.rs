@@ -56,3 +56,64 @@ fn saving_over_a_file_changed_elsewhere_is_refused_until_chosen() {
     assert!(screen2.doc().data().params.iter().any(|p| p.name == "u"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// 確かめること: 落ちた後に自動保存の写しから戻して保存する時、写しを取った後でほか(別の画面・
+/// CLI・AI)が同じファイルへ保存していたら、黙って古い写しで上書きせずに断る。上書きを選べば書ける。
+/// 写しを取った後に誰も書いていなければ、そのまま保存できる。
+#[test]
+fn saving_a_recovered_copy_over_a_newer_save_is_refused_until_chosen() {
+    let d = temp("recover");
+    let file = d.join("部品.kmb");
+    let data = d.join("data");
+    let mut screen = Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    screen.save(Some(&file)).unwrap();
+    // 保存した後に直して、自動保存の写しを取る(この後で落ちる)
+    screen.add_param("h", "3 mm").unwrap();
+    let mut auto = crate::Autosave::new(&data);
+    auto.write(
+        screen.doc(),
+        screen.path(),
+        screen.disk_stamp(),
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    drop(screen);
+
+    // 落ちている間に、ほか(CLI・AI)が同じファイルへ新しい中身を保存する
+    let mut cli = Headless::open(kmb_bundle::modules(), &file).unwrap();
+    cli.add_param("t", "1 mm").unwrap();
+    cli.save(None).unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap();
+
+    // 起動し直して写しから戻す
+    let r = crate::recoveries(&data).remove(0);
+    let mut back = Headless::new(kmb_bundle::modules());
+    back.replace(crate::restore(&r).unwrap(), r.original.clone());
+    back.recovered_from(&r);
+    assert!(back.changed_elsewhere(), "写しより新しい保存に気付く");
+    let e = back.save(None).unwrap_err();
+    assert!(e.contains("ほかで書き換えられています"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    // 上書きを選べば書ける
+    back.save_to(None, None, "", true).unwrap();
+    assert!(!back.changed_elsewhere());
+    assert!(back.doc().data().params.iter().any(|p| p.name == "h"));
+
+    // 写しの後で誰も書いていなければ、戻してそのまま保存できる
+    back.add_param("u", "2 mm").unwrap();
+    auto.write(
+        back.doc(),
+        back.path(),
+        back.disk_stamp(),
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    let r = crate::recoveries(&data).remove(0);
+    let mut again = Headless::new(kmb_bundle::modules());
+    again.replace(crate::restore(&r).unwrap(), r.original.clone());
+    again.recovered_from(&r);
+    assert!(!again.changed_elsewhere());
+    again.save(None).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}

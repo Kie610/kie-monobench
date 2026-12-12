@@ -96,3 +96,38 @@ fn saving_over_a_file_changed_elsewhere_asks_first() {
     assert!(!ws.cur.elsewhere);
     std::fs::remove_dir_all(&d).ok();
 }
+
+/// 落ちた後に開始画面で自動保存の写しから戻した文書は、写しの後でほか(CLI・AI)が同じファイルへ
+/// 保存していたら、保存しても古い写しで上書きせずに札を出す。
+#[test]
+fn saving_a_recovered_copy_over_a_newer_save_asks_first() {
+    let d = temp_dir("elsewhere-recover");
+    let file = d.join(format!("板.{}", kmb_core::DOCUMENT_EXTENSION));
+    let data = d.join("data");
+    let mut screen = kmb_session::Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    screen.save(Some(&file)).unwrap();
+    screen.add_param("h", "3 mm").unwrap();
+    kmb_session::Autosave::new(&data)
+        .write(
+            screen.doc(),
+            screen.path(),
+            screen.disk_stamp(),
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+    // 落ちている間に CLI が保存する
+    let mut cli = kmb_session::Headless::open(kmb_bundle::modules(), &file).unwrap();
+    cli.add_param("t", "1 mm").unwrap();
+    cli.save(None).unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+
+    let mut ws = Workspace::new(Document::new(), None, reg());
+    ws.home.recoveries = kmb_session::recoveries(&data);
+    ws.recover(0);
+    ws.wait();
+    ws.save();
+    assert!(ws.cur.elsewhere, "札を出す");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+    std::fs::remove_dir_all(&d).ok();
+}

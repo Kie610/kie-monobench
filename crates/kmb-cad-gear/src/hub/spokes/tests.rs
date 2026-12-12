@@ -152,6 +152,7 @@ fn old_parts_without_spokes_serialize_without_an_added_key() {
         web: None,
         boss: None,
         spokes: None,
+        layers: Vec::new(),
     };
     let v = serde_json::to_value(&p).unwrap();
     assert!(v.get("spokes").is_none());

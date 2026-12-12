@@ -143,7 +143,7 @@ fn autosave_waits_writes_and_is_recovered_until_cleared() {
     assert!(!a.due(t0 + Duration::from_secs(60), true));
     assert!(a.due(t0 + AUTOSAVE_INTERVAL, true));
     let orig = d.join("部品.json");
-    a.write(&doc_with("3 mm"), Some(&orig), t0 + AUTOSAVE_INTERVAL)
+    a.write(&doc_with("3 mm"), Some(&orig), None, t0 + AUTOSAVE_INTERVAL)
         .unwrap();
     let rs = recoveries(&d);
     assert_eq!(rs.len(), 1);

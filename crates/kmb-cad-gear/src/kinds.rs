@@ -4,8 +4,10 @@
 pub mod bevel;
 pub mod count_wheel;
 pub mod escapement;
+pub mod face;
 pub mod geneva;
 mod internal;
+pub mod lantern;
 pub mod pulley;
 pub mod rack;
 pub mod ratchet;
@@ -50,6 +52,12 @@ pub struct Params {
     pub addendum: f64,
     /// かさ歯車の相手の歯数と軸の交わる角。かさ歯車だけで使う。
     pub bevel: Option<bevel::Bevel>,
+    /// サイクロイドの歯形の相手(空ならインボリュート)。外歯の平歯車だけで使う。
+    pub cycloid: Option<crate::tooth::cycloid::Mate>,
+    /// ピン車の寸法(空なら既定)
+    pub lantern: Option<lantern::Lantern>,
+    /// フェース歯車の寸法(空なら既定)
+    pub face: Option<face::Face>,
 }
 
 impl Default for Params {
@@ -73,6 +81,9 @@ impl Default for Params {
             worm: None,
             addendum: 1.0,
             bevel: None,
+            cycloid: None,
+            lantern: None,
+            face: None,
         }
     }
 }
@@ -123,22 +134,8 @@ pub fn outline(kind: GearKind, p: &Params) -> Result<Outline, String> {
         GearKind::Ratchet => ratchet::outline(p),
         GearKind::Bevel => bevel::outline(p),
         GearKind::EscapeWheel => escapement::outline(p),
-        other => Err(format!(
-            "「{}」の形はまだ作れません(今作れるのは「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」と「{}」です)",
-            other.label(),
-            GearKind::External.label(),
-            GearKind::Internal.label(),
-            GearKind::Rack.label(),
-            GearKind::Bevel.label(),
-            GearKind::Sprocket.label(),
-            GearKind::FlatPulley.label(),
-            GearKind::VPulley.label(),
-            GearKind::RopeSheave.label(),
-            GearKind::Geneva.label(),
-            GearKind::CountWheel.label(),
-            GearKind::Ratchet.label(),
-            GearKind::EscapeWheel.label()
-        )),
+        GearKind::PinWheel => lantern::outline(p),
+        GearKind::Face => face::outline(p),
     }
 }
 
@@ -160,5 +157,19 @@ pub fn available(kind: GearKind) -> bool {
             | GearKind::CountWheel
             | GearKind::Ratchet
             | GearKind::EscapeWheel
+            | GearKind::PinWheel
+            | GearKind::Face
     )
+}
+
+/// 層で作る種類(ピン車・フェース歯車)の `profile` の領域とボディの層。ほかの種類は `None`。
+pub fn stacked(
+    kind: GearKind,
+    p: &Params,
+) -> Option<Result<(Region, Vec<crate::hub::Layer>), String>> {
+    match kind {
+        GearKind::PinWheel => Some(lantern::stacked(p)),
+        GearKind::Face => Some(face::stacked(p)),
+        _ => None,
+    }
 }

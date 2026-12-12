@@ -308,6 +308,7 @@ fn bulk_recovery_fixture(count: usize) -> (Workspace, std::path::PathBuf) {
             file,
             original: Some(dir.join(format!("部品{i}.json"))),
             saved_at: std::time::SystemTime::UNIX_EPOCH,
+            base: None,
         });
     }
     (ws, dir)

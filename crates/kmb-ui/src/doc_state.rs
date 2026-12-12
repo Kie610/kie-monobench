@@ -359,7 +359,12 @@ impl DocState {
         let Some(a) = self.modified.then_some(()).and(self.autosave.as_mut()) else {
             return Ok(false);
         };
-        a.write(self.work.doc(), self.work.path(), now)?;
+        a.write(
+            self.work.doc(),
+            self.work.path(),
+            self.work.disk_stamp(),
+            now,
+        )?;
         Ok(true)
     }
 
@@ -375,7 +380,12 @@ impl DocState {
         };
         a.interval = interval;
         if a.due(now, modified) {
-            a.write(self.work.doc(), self.work.path(), now)?;
+            a.write(
+                self.work.doc(),
+                self.work.path(),
+                self.work.disk_stamp(),
+                now,
+            )?;
         }
         Ok(())
     }

@@ -177,6 +177,11 @@ impl Headless {
                 if let Some(d) = detail {
                     o["reason"] = json!(d);
                 }
+                // 計算で失敗した機能には、道具の誤りの答えと同じ種類の名前を付ける(AI が理由の文を
+                // 読まずに、入力の誤りなどと分けられるように)
+                if state == "error" {
+                    o["kind"] = json!(kmb_core::ProblemKind::Compute);
+                }
                 // 目を閉じて 3D で隠している(計算と加工には使う)
                 if hidden.contains(&f.id) {
                     o["hidden"] = json!(true);

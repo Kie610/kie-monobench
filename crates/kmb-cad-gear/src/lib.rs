@@ -12,6 +12,10 @@
 //! より内の線・歯先の丸み)、`t<i>:tip`(歯先)、`t<i>:root`(i 枚目と次の歯の間の歯底)、`bore`(軸の
 //! 穴)。歯数を減らして消えた歯の面を指していた後ろの機能は、参照切れで止まる(別の歯へ付け替えない)。
 //! 内歯車は外径の円(`rim`)と、歯の輪郭の穴で作る。内向きの歯の先が `tip`、大径の歯底が `root`。
+//! サイクロイドの歯形では `t<i>:rneck` が歯元の半径の線、相手がピン車なら `t<i>:rfillet` が歯溝の底の
+//! ピンの半円。ピン車は円板 `disc` とピンの穴 `pin<i>`、フェース歯車は円板 `disc` で、ボディは層
+//! ([`hub::Layer`])で作る(ピン車の 2 枚の円板は `disc_a`・`disc_b`、フェース歯車の歯は `t<i>:r`・`t<i>:l`・
+//! `t<i>:tip`・`t<i>:heel`)。
 
 pub mod body;
 pub mod commands;
@@ -32,6 +36,7 @@ use kmb_core::{
     Curves, Dim, EvalCtx, EvalError, Feature, FeatureId, InputRef, Outputs, Payload, Plane,
     PointId, Points, Profile, ProfileEdge, ProfileLoop, Region, Registry, Segment,
 };
+use kmb_interchange::gear::ToothForm;
 use kmb_interchange::{GEAR_OUTPUT, GearAxis, GearKind, GearSpec, Mechanism, Turn};
 use serde::{Deserialize, Serialize};
 
@@ -153,9 +158,26 @@ pub struct Gear {
     #[serde(default, skip_serializing_if = "is_default")]
     pub v_section: VSection,
 
-    /// かさ歯車の相手の歯数
+    /// 歯形の曲線(外歯の平歯車だけ。サイクロイドは相手の歯数で歯末を決める)
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tooth_form: ToothForm,
+    /// サイクロイドの歯形で、相手がピン車(歯面をピンの中心の線からピンの半径だけずらす)
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mate_pin: bool,
+    /// かさ歯車とサイクロイドの歯形の相手の歯数(相手がピン車ならピンの数)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mate_teeth: Option<String>,
+    /// ピン車とフェース歯車の円板の径・厚さ(空なら種類ごとの既定)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_diameter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_thickness: Option<String>,
+    /// ピン車の円板の間のピンの長さ(空なら 12 mm)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_length: Option<String>,
+    /// フェース歯車の歯の半径の向きの長さ(空なら 2 × モジュール)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooth_length: Option<String>,
     /// かさ歯車の軸の交わる角(空なら 90 deg)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shaft_angle: Option<String>,
@@ -341,7 +363,13 @@ impl Default for Gear {
             rope_diameter: None,
             flange_height: None,
             v_section: VSection::default(),
+            tooth_form: ToothForm::default(),
+            mate_pin: false,
             mate_teeth: None,
+            disc_diameter: None,
+            disc_thickness: None,
+            pin_length: None,
+            tooth_length: None,
             shaft_angle: None,
             chain: ChainSize::default(),
             chain_pitch: None,
@@ -466,6 +494,10 @@ impl Exprs for Gear {
                 &mut self.pivot_angle,
                 &mut self.pivot_distance,
                 &mut self.mate_teeth,
+                &mut self.disc_diameter,
+                &mut self.disc_thickness,
+                &mut self.pin_length,
+                &mut self.tooth_length,
                 &mut self.shaft_angle,
                 &mut self.escape_diameter,
                 &mut self.escape_rake,
@@ -701,7 +733,64 @@ impl Gear {
         } else {
             None
         };
+        if self.tooth_form == ToothForm::Cycloid && self.kind != GearKind::External {
+            return Err(EvalError::InvalidData(
+                "サイクロイドの歯形は平歯車で指定してください".into(),
+            ));
+        }
+        let cycloid = if self.kind == GearKind::External && self.tooth_form == ToothForm::Cycloid {
+            let mate_teeth = given(&self.mate_teeth)
+                .map_or(Ok(20), |s| count(ctx, s))
+                .and_then(|n| {
+                    u32::try_from(n)
+                        .map_err(|_| EvalError::InvalidData("相手の歯数が大きすぎます".into()))
+                })?;
+            let pin_diameter = if self.mate_pin {
+                Some(len(
+                    &self.pin_diameter,
+                    "ピンの径",
+                    kinds::lantern::default_pin(module),
+                )?)
+            } else {
+                None
+            };
+            Some(tooth::cycloid::Mate {
+                mate_teeth,
+                pin_diameter,
+            })
+        } else {
+            None
+        };
+        let lantern = if self.kind == GearKind::PinWheel {
+            let d = kinds::lantern::Lantern::defaults(module, teeth);
+            let pin_diameter = len(&self.pin_diameter, "ピンの径", d.pin_diameter)?;
+            Some(kinds::lantern::Lantern {
+                pin_diameter,
+                disc_diameter: optional_len(&self.disc_diameter, "円板の径")?
+                    .unwrap_or(module * teeth as f64 + pin_diameter + 2.0 * module),
+                disc_thickness: len(&self.disc_thickness, "円板の厚さ", d.disc_thickness)?,
+                pin_length: len(&self.pin_length, "ピンの長さ", d.pin_length)?,
+            })
+        } else {
+            None
+        };
+        let face = if self.kind == GearKind::Face {
+            let d = kinds::face::Face::defaults(module, teeth);
+            let tooth_length = len(&self.tooth_length, "歯の長さ", d.tooth_length)?;
+            Some(kinds::face::Face {
+                tooth_length,
+                tooth_height: len(&self.tooth_height, "歯の高さ", d.tooth_height)?,
+                disc_diameter: optional_len(&self.disc_diameter, "円板の径")?
+                    .unwrap_or(module * teeth as f64 + tooth_length + 2.0 * module),
+                disc_thickness: len(&self.disc_thickness, "円板の厚さ", d.disc_thickness)?,
+            })
+        } else {
+            None
+        };
         Ok(kinds::Params {
+            cycloid,
+            lantern,
+            face,
             worm,
             addendum: 1.0,
             geneva,
@@ -872,6 +961,11 @@ impl Feature for Gear {
                 "ねじれの向きは右か左を選んでください。やまばはボディの欄で選びます".into(),
             ));
         }
+        if beta != 0.0 && params.cycloid.is_some() {
+            return Err(EvalError::InvalidData(
+                "ねじれ角はインボリュートの歯形で指定してください".into(),
+            ));
+        }
         if beta != 0.0
             && !self.is_worm()
             && !matches!(self.kind, GearKind::External | GearKind::Internal)
@@ -987,7 +1081,20 @@ impl Feature for Gear {
             },
             spokes,
         };
-        let layout = if shape.axial {
+        let stacked = kinds::stacked(self.kind, &params)
+            .transpose()
+            .map_err(EvalError::InvalidData)?;
+        let layer_top = stacked
+            .as_ref()
+            .map(|(_, layers)| layers.iter().map(|l| l.to).fold(0.0, f64::max));
+        let layout = if let Some((region, layers)) = stacked {
+            if hub_params != hub::Params::default() {
+                return Err(EvalError::InvalidData(
+                    "軽くする穴・ボス・キー溝は平歯車で指定してください".into(),
+                ));
+            }
+            stacked_layout(region, layers, bore).placed(plane, phase, center)
+        } else if shape.axial {
             if hub_params != hub::Params::default() {
                 return Err(EvalError::InvalidData(
                     "軽くする穴・ボス・キー溝は平歯車で指定してください".into(),
@@ -1011,6 +1118,7 @@ impl Feature for Gear {
                     web: None,
                     boss: None,
                     spokes: None,
+                    layers: Vec::new(),
                 },
                 profile,
             }
@@ -1046,7 +1154,7 @@ impl Feature for Gear {
             }
             // 内歯の穴とラック・鎖車の有限な輪郭を、分割せずボディへ渡す。
             let profile = Profile { plane: Plane::XY, regions: vec![Region { outer, holes }] };
-            hub::Layout { parts: hub::Parts { rim: profile.clone(), web: None, boss: None, spokes: None }, profile }
+            hub::Layout { parts: hub::Parts { rim: profile.clone(), web: None, boss: None, spokes: None, layers: Vec::new() }, profile }
         }.placed(plane, phase, center)
         };
         // がんぎ車のアンカーは回す角で回さず、支点を車の中心から平面の +Y に置く(回す角 0 で
@@ -1146,13 +1254,20 @@ impl Feature for Gear {
             || (shape.axial && !self.is_worm())
             || mechanism.is_some()
             || escape.is_some();
+        // サイクロイド・ピン車・フェース歯車は圧力角を持たない(諸元は 0)
+        let no_pressure =
+            params.cycloid.is_some() || matches!(self.kind, GearKind::PinWheel | GearKind::Face);
         let spec = GearSpec {
             kind: self.kind,
-            form: kmb_interchange::gear::ToothForm::Involute,
+            form: if params.cycloid.is_some() {
+                ToothForm::Cycloid
+            } else {
+                ToothForm::Involute
+            },
             module: if no_module { 0.0 } else { normal.module },
             // ウォームは軸方向、ホイールは軸に直角な断面のモジュール
             normal_module: beta != 0.0 && !self.is_worm(),
-            pressure_angle: if no_module {
+            pressure_angle: if no_module || no_pressure {
                 0.0
             } else {
                 normal.pressure_angle
@@ -1170,7 +1285,11 @@ impl Feature for Gear {
             helix_angle: beta,
             hand: self.hand,
             cone_angle: bevel_cone.map_or(0.0, |(d, _)| d),
-            mate_teeth: params.bevel.map_or(0, |b| b.mate_teeth),
+            mate_teeth: params
+                .bevel
+                .map(|b| b.mate_teeth)
+                .or(params.cycloid.map(|c| c.mate_teeth))
+                .unwrap_or(0),
             shaft_angle: params.bevel.map_or(0.0, |b| b.shaft_angle),
             chain_pitch: params.chain.map(|c| c.pitch),
             starts: params.worm.map_or(1, |w| w.starts),
@@ -1181,8 +1300,14 @@ impl Feature for Gear {
                     embraced: d.embrace * d.teeth as f64 / std::f64::consts::TAU,
                     pivot: plane.to_world([center[0], center[1] + d.pivot_distance]),
                 }),
+            pin_diameter: params
+                .lantern
+                .map(|l| l.pin_diameter)
+                .or(params.cycloid.and_then(|c| c.pin_diameter)),
         };
         let default_width = match bevel_cone {
+            // 層で作る種類は層の高さ(ボディは歯の幅の欄を使わない)
+            _ if layer_top.is_some() => layer_top.unwrap_or_default(),
             // 円錐の距離の 1/3(これを超えると注意)
             Some((_, distance)) => distance / 3.0,
             None => match (params.chain, params.worm) {
@@ -1261,6 +1386,52 @@ impl Feature for Gear {
     }
 }
 
+/// 層で作る種類(ピン車・フェース歯車)の輪郭とボディの層。軸の穴は `profile` と円板の層(外の輪の
+/// 名前が `disc` で始まる層)に開け、層ごとに名前の後ろをそろえる(`disc_a` の層は `bore_a`)。
+fn stacked_layout(mut region: Region, mut layers: Vec<hub::Layer>, bore: f64) -> hub::Layout {
+    let hole = |name: String| ProfileLoop {
+        edges: vec![ProfileEdge {
+            curve: None,
+            name,
+            segment: Segment::Circle {
+                center: [0.0; 2],
+                radius: bore / 2.0,
+            },
+            reversed: true,
+        }],
+    };
+    if bore > 0.0 {
+        region.holes.push(hole("bore".into()));
+        for layer in &mut layers {
+            for r in &mut layer.profile.regions {
+                let suffix = r
+                    .outer
+                    .edges
+                    .first()
+                    .and_then(|e| e.name.strip_prefix("disc"))
+                    .map(str::to_string);
+                if let Some(suffix) = suffix {
+                    r.holes.push(hole(format!("bore{suffix}")));
+                }
+            }
+        }
+    }
+    let profile = Profile {
+        plane: Plane::XY,
+        regions: vec![region],
+    };
+    hub::Layout {
+        parts: hub::Parts {
+            rim: profile.clone(),
+            web: None,
+            boss: None,
+            spokes: None,
+            layers,
+        },
+        profile,
+    }
+}
+
 /// かさ歯車の外端の断面と、ボディの外端の面に付けるボス。軸の穴・軽くする穴・キー溝・腕は付けない
 /// (ロフトの断面に穴を持てないため。軸の穴はボディの後に穴の機能で開ける)。
 fn bevel_layout(
@@ -1320,6 +1491,7 @@ fn bevel_layout(
             web: None,
             boss,
             spokes: None,
+            layers: Vec::new(),
         },
         profile,
     })
@@ -1369,19 +1541,21 @@ pub fn register(reg: &mut Registry) {
                         f.hide_choice(k.key())
                     }),
             )
-            .field(Field::expr("module", "モジュール").length().help("歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)。ウォームは軸方向、ウォームホイールは軸に直角な断面のモジュール").only("kind", "external|internal|rack|bevel|worm|worm_wheel", "external"))
+            .field(Field::expr("module", "モジュール").length().help("歯の大きさ。ねじれ角があれば歯直角のモジュール。ピッチ円の径 = モジュール × 歯数 / cos(ねじれ角)。ウォームは軸方向、ウォームホイールは軸に直角な断面のモジュール").only("kind", "external|internal|rack|bevel|worm|worm_wheel|pin_wheel|face", "external"))
             .field(Field::choice("rack_size", "ラックの長さの指定", &[("teeth", "歯数"), ("length", "長さ")]).only("kind", "rack", "external"))
-            .field(Field::expr("teeth", "歯数").unitless().step(1.0, 1.0).help("ラックでは長さの指定が「歯数」の時だけ使う").only("kind", "external|internal|rack|bevel|sprocket|ratchet|escape_wheel|worm_wheel", "external").and_only("rack_size", "teeth", "teeth"))
+            .field(Field::expr("teeth", "歯数").unitless().step(1.0, 1.0).help("ラックでは長さの指定が「歯数」の時だけ使う。ピン車はピンの数").only("kind", "external|internal|rack|bevel|sprocket|ratchet|escape_wheel|worm_wheel|pin_wheel|face", "external").and_only("rack_size", "teeth", "teeth"))
             .field(Field::opt_expr("rack_length", "ラックの長さ").length().help("歯を含む全長。円ピッチごとに入るだけの歯を並べる").only("kind", "rack", "external").and_only("rack_size", "length", "teeth"))
             .field(Field::opt_expr("rack_back", "背の厚さ").length().help("歯底から背の面まで。空ならモジュールの 2 倍").only("kind", "rack", "external"))
-            .field(Field::expr("pressure_angle", "圧力角").angle().help("ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角").only("kind", "external|internal|rack|bevel|worm|worm_wheel", "external"))
-            .field(Field::opt_expr("profile_shift", "転位係数").unitless().help("空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる。ウォームホイールは負にしてウォームとの隙間を作る").only("kind", "external|internal|bevel|worm_wheel", "external"))
-            .field(Field::opt_expr("mate_teeth", "相手の歯数").unitless().step(1.0, 3.0).help("かみ合うかさ歯車の歯数。空なら 20。ピッチ円錐の角は歯数の比と軸の交わる角で決まる").only("kind", "bevel", "external"))
+            .field(Field::choice("tooth_form", "歯形", &[("involute", "インボリュート"), ("cycloid", "サイクロイド")]).help("サイクロイドは古い時計の歯形。歯末を相手の歯数で決める").only("kind", "external", "external"))
+            .field(Field::bool("mate_pin", "相手がピン車").help("歯面をピンの中心の線からピンの半径だけずらし、歯溝の底をピンの半円にする").only("kind", "external", "external").and_only("tooth_form", "cycloid", "involute"))
+            .field(Field::expr("pressure_angle", "圧力角").angle().help("ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角").only("kind", "external|internal|rack|bevel|worm|worm_wheel", "external").and_only("tooth_form", "involute", "involute"))
+            .field(Field::opt_expr("profile_shift", "転位係数").unitless().help("空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる。ウォームホイールは負にしてウォームとの隙間を作る").only("kind", "external|internal|bevel|worm_wheel", "external").and_only("tooth_form", "involute", "involute"))
+            .field(Field::opt_expr("mate_teeth", "相手の歯数").unitless().step(1.0, 3.0).help("かさ歯車とサイクロイドの歯形で使う(インボリュートの平歯車では使わない)。空なら 20。かさ歯車はピッチ円錐の角を、サイクロイドは歯末を転がる円(相手のピッチ円の半径の半分)を決める。相手がピン車ならピンの数").only("kind", "bevel|external", "external"))
             .field(Field::opt_expr("shaft_angle", "軸の交わる角").angle().help("2 つのかさ歯車の軸の間の角。空なら 90 deg").only("kind", "bevel", "external"))
-            .field(Field::opt_expr("tip_round", "歯先の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0").only("kind", "external|internal|rack|bevel", "external"))
-            .field(Field::opt_expr("root_round", "歯底の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0.38").only("kind", "external|internal|rack|bevel", "external"))
-            .field(Field::opt_expr("bore", "軸の穴の径").length().only("kind", "external|sprocket|flat_pulley|v_pulley|rope_sheave|geneva|count_wheel|ratchet|escape_wheel|worm_wheel", "external").help("空か 0 なら穴なし"))
-            .field(Field::opt_expr("helix_angle", "ねじれ角").angle().help("空か 0 deg なら平歯車。0 deg 以上、90 deg 未満").only("kind", "external|internal", "external"))
+            .field(Field::opt_expr("tip_round", "歯先の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0").only("kind", "external|internal|rack|bevel", "external").and_only("tooth_form", "involute", "involute"))
+            .field(Field::opt_expr("root_round", "歯底の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0.38。相手がピン車の歯溝の底はピンの半円").only("kind", "external|internal|rack|bevel", "external"))
+            .field(Field::opt_expr("bore", "軸の穴の径").length().only("kind", "external|sprocket|flat_pulley|v_pulley|rope_sheave|geneva|count_wheel|ratchet|escape_wheel|worm_wheel|pin_wheel|face", "external").help("空か 0 なら穴なし"))
+            .field(Field::opt_expr("helix_angle", "ねじれ角").angle().help("空か 0 deg なら平歯車。0 deg 以上、90 deg 未満").only("kind", "external|internal", "external").and_only("tooth_form", "involute", "involute"))
             .field(Field::choice("hand", "ねじれの向き", &[("right", "右"), ("left", "左")]).only("kind", "external|internal|worm|worm_wheel", "external"))
             .field(Field::opt_expr("starts", "条数").unitless().step(1.0, 1.0).help("ウォームの歯すじの数。空なら 1。ウォームホイールは相手のウォームの条数").only("kind", "worm|worm_wheel", "external"))
             .field(Field::opt_expr("worm_diameter", "ウォームのピッチ円の径").length().help("空ならモジュールの 10 倍。進み角 = atan(モジュール × 条数 / この径)。ウォームホイールは相手のウォームの径").only("kind", "worm|worm_wheel", "external"))
@@ -1414,7 +1588,11 @@ pub fn register(reg: &mut Registry) {
             .field(Field::opt_expr("flange_height","縁の高さ").length().help("空なら 3 mm。ロープの中心からの高さ").only("kind","rope_sheave","external"))
             .field(Field::opt_expr("slot_count", "溝の数").unitless().step(1.0, 3.0).help("空なら 4。3〜12 の整数。駆動車が 1 回りする間に 1 / 溝の数 回り送る").only("kind", "geneva", "external"))
             .field(Field::opt_expr("drive_radius", "駆動ピンの半径").length().help("空なら 20 mm。駆動車の軸からピンの中心まで。軸の間 = 駆動ピンの半径 / sin(180° / 溝の数)").only("kind", "geneva", "external"))
-            .field(Field::opt_expr("pin_diameter", "ピンの径").length().help("空なら 5 mm。溝の幅 = ピンの径 + すき間").only("kind", "geneva", "external"))
+            .field(Field::opt_expr("pin_diameter", "ピンの径").length().help("ゼネバ車は空なら 5 mm で、溝の幅 = ピンの径 + すき間。ピン車と、相手がピン車のサイクロイドの歯車は空なら 0.45 × π × モジュール").only("kind", "geneva|pin_wheel|external", "external"))
+            .field(Field::opt_expr("disc_diameter", "円板の径").length().help("空ならピン車はピッチ円の径 + ピンの径 + 2 × モジュール、フェース歯車は歯の外の端の径 + 2 × モジュール").only("kind", "pin_wheel|face", "external"))
+            .field(Field::opt_expr("disc_thickness", "円板の厚さ").length().help("空なら 2 × モジュール").only("kind", "pin_wheel|face", "external"))
+            .field(Field::opt_expr("pin_length", "ピンの長さ").length().help("2 枚の円板の間のピンの長さ。空なら 12 mm").only("kind", "pin_wheel", "external"))
+            .field(Field::opt_expr("tooth_length", "歯の長さ").length().help("フェース歯車の歯の半径の向きの長さ。ピッチ円をはさんで並べる。空なら 2 × モジュール").only("kind", "face", "external"))
             .field(Field::opt_expr("clearance", "すき間").length().help("空なら 0.2 mm。溝の幅と、止める円板と凹みの間に足す").only("kind", "geneva", "external"))
             .field(Field::opt_expr("lock_radius", "止める円板の半径").length().help("空なら駆動ピンの半径 − ピンの径").only("kind", "geneva", "external"))
             .field(Field::text("counts", "打つ数の並び").help("空なら 1,2,3,…,12。i 番目の刻みは 1 打の角 × (1 から i までの打つ数の和) の所").only("kind", "count_wheel", "external"))
@@ -1422,7 +1600,7 @@ pub fn register(reg: &mut Registry) {
             .field(Field::opt_expr("wheel_diameter", "外径").length().help("空ならカウントホイールは 100 mm、つめ車は 50 mm").only("kind", "count_wheel|ratchet", "external"))
             .field(Field::opt_expr("notch_depth", "刻みの深さ").length().help("空なら 3 mm").only("kind", "count_wheel", "external"))
             .field(Field::opt_expr("notch_width", "刻みの幅").length().help("空なら 3 mm").only("kind", "count_wheel", "external"))
-            .field(Field::opt_expr("tooth_height", "歯の高さ").length().help("空なら 3 mm。歯先円から歯底円まで").only("kind", "ratchet", "external"))
+            .field(Field::opt_expr("tooth_height", "歯の高さ").length().help("つめ車は空なら 3 mm で、歯先円から歯底円まで。フェース歯車は空なら 2.5 × モジュールで、円板の上面から").only("kind", "ratchet|face", "external"))
             .field(Field::opt_expr("face_angle", "押す面の傾き").angle().help("空なら 10 deg。0 deg で半径の向き。正なら歯先が歯溝へ張り出し、つめが歯に食い込む").only("kind", "ratchet", "external"))
             .field(Field::choice("locks", "止める向き", &[("clockwise", "時計回りを止める"), ("counter_clockwise", "反時計回りを止める")]).only("kind", "ratchet", "external"))
             .field(Field::opt_expr("pawl_length", "つめの長さ").length().help("空なら外径の 0.3 倍。支点の中心からつめの先まで").only("kind", "ratchet", "external"))
