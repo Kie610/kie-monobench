@@ -19,6 +19,9 @@ kmb-cad-extrude.workspace = true
 kmb-cad-hole.workspace = true
 kmb-cad-pattern.workspace = true
 kmb-cad-edge.workspace = true
+kmb-cad-datum.workspace = true
+kmb-cad-gear.workspace = true
+kmb-interchange.workspace = true
 kmb-cam-commands.workspace = true
 kmb-strategy-face.workspace = true
 kmb-strategy-contour2d.workspace = true
@@ -51,7 +54,6 @@ kmb-text.workspace = true
 kmb-bundle = { workspace = true, features = ["smlib"] }
 kmb-post-carvera-air.workspace = true
 kmb-toolpath.workspace = true
-kmb-interchange.workspace = true
 kmb-cad-import-step.workspace = true
 
 [lints]

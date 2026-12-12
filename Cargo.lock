@@ -3088,8 +3088,10 @@ dependencies = [
  "kmb-asm",
  "kmb-bundle",
  "kmb-cad",
+ "kmb-cad-datum",
  "kmb-cad-edge",
  "kmb-cad-extrude",
+ "kmb-cad-gear",
  "kmb-cad-hole",
  "kmb-cad-import-step",
  "kmb-cad-pattern",
@@ -3559,11 +3561,13 @@ dependencies = [
  "egui_kittest",
  "kmb-bundle",
  "kmb-core",
+ "kmb-interchange",
  "kmb-samples",
  "kmb-session",
  "kmb-ui",
  "kmb-workspace-hack",
  "log",
+ "serde_json",
 ]
 
 [[package]]

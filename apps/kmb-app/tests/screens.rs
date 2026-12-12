@@ -13,7 +13,7 @@
 //! スクリプトを、台本ごとに 1 つのテストとして人の手順どおりに画面を通して流す(部品を名前で探し、
 //! マウスとキーで押す・打つ。中身は `kmb_ui::drive`・コマンド欄)。1 本だけ流すなら
 //! `cargo test -p kmb-app --test screens ui::熱の単位`。`shot <名前>` の写真は
-//! `JC_SCREENS_OUT` がある時だけ書く(`JC_SCREENS_BRIGHTNESS=light` なら明るい画面で撮る)。先頭の `#! sample part|cam|cam3d|box` で始める文書を選ぶ。
+//! `JC_SCREENS_OUT` がある時だけ書く(`JC_SCREENS_BRIGHTNESS=light` なら明るい画面で撮る)。先頭の `#! sample part|cam|cam3d|box|clock` で始める文書を選ぶ。
 //! `#! size 1280x800` で画面の論理の大きさを決める(`JC_SCREENS_SIZE` があればそちら)。
 //! `#! fonts` で kmb-text の試験のフォントを文字の編集器に足す。
 //! `#! open <パス>` は、開く窓で人がそのファイル(apps/kmb-app からのパス)を選んだことにする。
@@ -350,6 +350,7 @@ fn script_document(text: &str) -> kmb_core::Document {
         "sketch" => kmb_samples::sketch_tools_document(),
         "sweep" => kmb_samples::sweep_loft_document(),
         "sketch3d-line" => sketch3d_line_document(),
+        "clock" => kmb_bundle::Sample::ClockTower.make()(),
         "empty" => kmb_core::Document::new(),
         _ => kmb_samples::reference_document(),
     }

@@ -6,6 +6,7 @@
 //! (CAM の crate が CAD の crate に依存しないように)。
 
 pub mod cam;
+mod clock;
 mod drawing;
 mod edges;
 pub mod linkage;
@@ -22,6 +23,7 @@ mod sketch;
 mod sweep;
 
 pub use cam::{ReferenceCam, reference_cam, reference_cam_3d};
+pub use clock::{ClockTower, anchor_pivot, clock_tower, clock_tower_document};
 pub use edges::{
     corner_document, cylinder_cut_from_bottom_document, fillet_then_chamfer_document, look_document,
 };
@@ -65,6 +67,8 @@ mod cam_reference_tests;
 mod cam_rest_tests;
 #[cfg(test)]
 mod cam_tests;
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod fea_tests;
 #[cfg(test)]

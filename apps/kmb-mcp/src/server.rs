@@ -86,6 +86,9 @@ pub struct SampleArg {
     /// 面取りとフィレットを足し、走査線と等高線の 3D 仕上げも入れる(cam を含む)
     #[serde(default)]
     pub three_d: bool,
+    /// 基準部品の代わりに、歯車とジョイントの連動で動く時計塔の機械の見本で始める
+    #[serde(default)]
+    pub clock: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -674,8 +677,8 @@ tools! {
     fn app(s, a: AppArg) server "画面の道具は、画面の取り消しの履歴に入るので batch の外で使います" => s.app_tool(a);
     "文書ファイル(JSON)を開き、今の文書と置き換えて再計算し、status と同じ内容を返す。今の文書の保存されていない変更は確かめずに捨てるので、要るなら先に save する"
     fn open(s, a: PathArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.open(&a.path);
-    "基準部品の文書で始める(cam=true で加工も入れる)"
-    fn sample(s, a: SampleArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.sample(a.cam, a.three_d);
+    "基準部品の文書で始める(cam=true で加工も入れる。clock=true なら時計塔の機械の見本)"
+    fn sample(s, a: SampleArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.sample(a.cam, a.three_d, a.clock);
     "文書を JSON のファイルに保存し、保存先を saved で返す。path を省くと開いたファイル(または前に保存した場所)へ上書きし、どちらも無ければ失敗する。path に別の既存ファイルを指すと、overwrite が真の時だけ上書きする。開いた後にファイルがほかで(画面・CLI など)書き換えられていたら保存せずに断り(status の changed_elsewhere)、overwrite が真の時だけその変更を消して上書きする。直前の版は .bak に残る"
     fn save(s, a: SaveArg) outside "保存は batch の外で(途中の形を保存しないため)" => s.save(a.path.as_deref(), a.overwrite);
     "パラメータの式を変える(なければ足す)。comment と unit を渡すと表のコメントと単位も入れる。スケッチの寸法の名前(d1 など。status の dimensions)なら、その寸法の式を変える。形状と加工の経路は作り直される"

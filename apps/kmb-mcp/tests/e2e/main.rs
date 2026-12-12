@@ -62,7 +62,7 @@ fn reopened_gives_the_same_gcode(s: &mut Session, root: &std::path::Path, g: &st
 fn the_reference_part_has_the_expected_mass_and_survives_a_save() {
     let root = temp_root("part");
     let mut s = Session::new(root.clone());
-    assert_clean(&s.sample(false, false).unwrap());
+    assert_clean(&s.sample(false, false, false).unwrap());
     let m = mass_text(&s.mass().unwrap());
     golden::check("part.mass.txt", &m);
     s.save(Some("part.json"), false).unwrap();
@@ -75,7 +75,7 @@ fn the_reference_part_has_the_expected_mass_and_survives_a_save() {
 fn the_3d_cam_sample_writes_the_expected_gcode() {
     let root = temp_root("cam3d");
     let mut s = Session::new(root.clone());
-    assert_clean(&s.sample(true, true).unwrap());
+    assert_clean(&s.sample(true, true, false).unwrap());
     let g = gcode(&mut s);
     golden::check("cam3d.nc", &g);
     reopened_gives_the_same_gcode(&mut s, &root, &g);
@@ -88,7 +88,7 @@ fn the_3d_cam_sample_writes_the_expected_gcode() {
 fn the_2d_cam_sample_writes_the_expected_gcode_and_a_width_change_is_undone() {
     let root = temp_root("cam");
     let mut s = Session::new(root.clone());
-    assert_clean(&s.sample(true, false).unwrap());
+    assert_clean(&s.sample(true, false, false).unwrap());
     let g = gcode(&mut s);
     golden::check("cam.nc", &g);
     let sim = s.simulate(None, None).unwrap();
