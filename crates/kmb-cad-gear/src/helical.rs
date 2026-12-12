@@ -243,6 +243,7 @@ mod tests {
             starts: 1,
             mechanism: None,
             escapement: None,
+            pin_diameter: None,
         }
     }
     #[test]

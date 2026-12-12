@@ -30,8 +30,8 @@ use kmb_core::{
     Context, Edit, FeatureId, Gesture, Handle, HandleChoice, InputRef, Outcome, ParamStatus,
     Payload, Problem, ProblemKind, Value, body_root,
 };
-use kmb_interchange::gear::Hand;
 use kmb_interchange::gear::{BELT_DRIVE_OUTPUT, BeltDrive, BeltWheel};
+use kmb_interchange::gear::{Hand, ToothForm};
 use kmb_interchange::{GEAR_OUTPUT, GearKind, GearSpec};
 use serde_json::json;
 use std::f64::consts::{PI, TAU};
@@ -76,6 +76,8 @@ pub enum Pair {
     Worm { worm: usize },
     /// かさ歯車とかさ歯車(軸が円錐の頂点で交わる)
     Bevel,
+    /// フェース歯車と、軸が直角のピン車か平歯車。`face` はフェース歯車が 1 つ目(0)か 2 つ目(1)か
+    Face { face: usize },
 }
 
 fn found(message: String) -> Problem {
@@ -202,26 +204,77 @@ fn hand_label(h: Hand) -> &'static str {
     }
 }
 
-/// まだかみ合わせを結べない種類(後の作業で足す)。
-fn not_yet(kind: GearKind) -> bool {
-    matches!(kind, GearKind::Face | GearKind::PinWheel)
+fn cycloid(s: &GearSpec) -> bool {
+    s.form == ToothForm::Cycloid
+}
+
+/// サイクロイドの歯形の組: 互いの相手の歯数が合い、ピン車が相手ならピンの径が合うか。
+fn check_cycloid(a: &GearSpec, b: &GearSpec) -> Result<(), Problem> {
+    let pins = |s: &GearSpec| s.kind == GearKind::PinWheel;
+    for (g, other) in [(a, b), (b, a)] {
+        if g.kind != GearKind::External {
+            continue;
+        }
+        if !cycloid(g) {
+            return Err(found(format!(
+                "歯形が合いません。{}にはサイクロイドの歯形の平歯車を組んでください",
+                if pins(other) {
+                    "ピン車"
+                } else {
+                    "サイクロイドの歯車"
+                }
+            )));
+        }
+        if g.mate_teeth != other.teeth {
+            return Err(found(format!(
+                "相手の歯数が合いません(歯数 {} の歯車の相手の歯数は {}、相手の{}は {})",
+                g.teeth,
+                g.mate_teeth,
+                if pins(other) {
+                    "ピンの数"
+                } else {
+                    "歯数"
+                },
+                other.teeth
+            )));
+        }
+        match (pins(other), g.pin_diameter, other.pin_diameter) {
+            (true, Some(x), Some(y)) if (x - y).abs() <= SAME * x.max(1.0) => {}
+            (true, Some(x), Some(y)) => {
+                return Err(found(format!(
+                    "ピンの径が違います(歯車は {x:.3} mm のピン、ピン車は {y:.3} mm)"
+                )));
+            }
+            (true, _, _) => {
+                return Err(found(
+                    "ピン車には「相手がピン車」にしたサイクロイドの歯車を組んでください".into(),
+                ));
+            }
+            (false, Some(_), _) => {
+                return Err(found(
+                    "「相手がピン車」の歯車はピン車と組んでください".into(),
+                ));
+            }
+            (false, None, _) => {}
+        }
+    }
+    Ok(())
 }
 
 /// 2 つの諸元がかみ合う組かを確かめる。組の種類と注意を返す。
 pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem> {
-    for s in [a, b] {
-        if not_yet(s.kind) {
-            return Err(Problem::new(
-                ProblemKind::Unavailable,
-                format!(
-                    "「{}」のかみ合わせはまだ結べません(結べるのは平歯車・内歯車・ラック・鎖車・かさ歯車・ウォームとウォームホイールです)",
-                    s.kind.label()
-                ),
-            ));
-        }
-    }
     let mut notes = Vec::new();
     let pair = match (a.kind, b.kind) {
+        (GearKind::External, GearKind::External) if cycloid(a) || cycloid(b) => {
+            check_cycloid(a, b)?;
+            Pair::External
+        }
+        (GearKind::External, GearKind::PinWheel) | (GearKind::PinWheel, GearKind::External) => {
+            check_cycloid(a, b)?;
+            Pair::External
+        }
+        (GearKind::Face, GearKind::PinWheel | GearKind::External) => Pair::Face { face: 0 },
+        (GearKind::PinWheel | GearKind::External, GearKind::Face) => Pair::Face { face: 1 },
         (GearKind::External, GearKind::External) => Pair::External,
         (GearKind::External, GearKind::Internal) => Pair::Internal { ring: 1 },
         (GearKind::Internal, GearKind::External) => Pair::Internal { ring: 0 },
@@ -233,7 +286,7 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
         (GearKind::WormWheel, GearKind::Worm) => Pair::Worm { worm: 1 },
         (x, y) => {
             return Err(found(format!(
-                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・かさ歯車とかさ歯車・ウォームとウォームホイール)",
+                "「{}」と「{}」はかみ合わせられない組み合わせです(外歯と外歯・外歯と内歯・外歯とラック・鎖車と鎖車・かさ歯車とかさ歯車・ウォームとウォームホイール・サイクロイドの歯車とピン車・フェース歯車とピン車か平歯車)",
                 x.label(),
                 y.label()
             )));
@@ -249,6 +302,26 @@ pub fn check(a: &GearSpec, b: &GearSpec) -> Result<(Pair, Vec<String>), Problem>
     );
     if pair == Pair::Bevel {
         check_bevel(a, b, da, db)?;
+    }
+    if let Pair::Face { .. } = pair {
+        let between = k::dot(da, db).clamp(-1.0, 1.0).acos();
+        if (between - PI / 2.0).abs() > PARALLEL {
+            return Err(found(format!(
+                "軸が直角ではありません(軸の間の角 {:.3} deg)。フェース歯車の相手は、軸をフェース歯車の面に平行に置いてください",
+                between.to_degrees()
+            )));
+        }
+        if (a.module - b.module).abs() > SAME * a.module.abs().max(1.0) {
+            return Err(found(format!(
+                "モジュールが違います({:.4} mm と {:.4} mm)",
+                a.module, b.module
+            )));
+        }
+        notes.push(
+            "フェース歯車の組は回す角と位置を直しません(相手の軸を歯の上に置き、ピンか歯を歯溝に合わせてください)"
+                .into(),
+        );
+        return Ok((pair, notes));
     }
     let tilt = len(k::cross(da, db));
     if pair != Pair::Bevel && tilt > PARALLEL {
@@ -380,7 +453,7 @@ fn theory(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
         Pair::External => a.pitch_radius + b.pitch_radius,
         Pair::Internal { .. } => (a.pitch_radius - b.pitch_radius).abs(),
         Pair::Rack { rack } => [a, b][1 - rack].pitch_radius,
-        Pair::Chain | Pair::Bevel => 0.0,
+        Pair::Chain | Pair::Bevel | Pair::Face { .. } => 0.0,
         Pair::Worm { worm: 0 } => worm::theory(a, b),
         Pair::Worm { .. } => worm::theory(b, a),
     }
@@ -500,7 +573,7 @@ pub fn placement(pair: Pair, a: &GearSpec, b: &GearSpec, keep: bool) -> Placemen
                 }
             }
         }
-        Pair::Chain => Placement {
+        Pair::Chain | Pair::Face { .. } => Placement {
             origin: b.axis.origin,
             phase: b.phase,
         },
@@ -542,7 +615,7 @@ pub fn center_gap(pair: Pair, a: &GearSpec, b: &GearSpec) -> f64 {
             let (_, n) = rack_dirs(r);
             k::dot(k::sub(g.axis.origin, r.axis.origin), n) - g.pitch_radius
         }
-        Pair::Chain => 0.0,
+        Pair::Chain | Pair::Face { .. } => 0.0,
         Pair::Bevel => len(k::sub(apex(b), apex(a))),
         Pair::Worm { worm: 0 } => worm::gap(a, b),
         Pair::Worm { .. } => worm::gap(b, a),
@@ -668,6 +741,23 @@ pub fn link_amounts(
             (sign, turn, travel)
         };
     }
+    if let Pair::Face { face } = pair {
+        let (f, g, f_axis, g_axis) = if face == 0 {
+            (a, b, a_axis, b_axis)
+        } else {
+            (b, a, b_axis, a_axis)
+        };
+        let s = face_sense(f, g);
+        let sign = s
+            * k::dot(f_axis, k::normalize(f.axis.direction))
+            * k::dot(g_axis, k::normalize(g.axis.direction));
+        let (zl, zf) = if a_leads {
+            (a.teeth, b.teeth)
+        } else {
+            (b.teeth, a.teeth)
+        };
+        return (sign, "360 deg".into(), format!("360 deg * {zl} / {zf}"));
+    }
     // 外歯どうしは逆の向き、内歯と鎖は同じ向き。ジョイントの値は、軸の向きを掛けた回る角。
     // かさ歯車は頂点へ向く自分の軸のまわりに測ると、外歯どうしと同じく逆の向きに回る
     let e = if matches!(pair, Pair::External | Pair::Bevel) {
@@ -688,6 +778,22 @@ pub fn link_amounts(
     };
     // 前の歯車が 1 回りで、後ろの歯車は z前 / z後 回り
     (sign, "360 deg".into(), format!("360 deg * {zl} / {zf}"))
+}
+
+/// フェース歯車 `f` を自分の軸のまわりに正に回した時、相手 `g` が自分の軸のまわりに正に回るなら +1。
+/// かみ合う点(相手のピッチ円の、フェース歯車の面に近い側)で、2 つの速さの向きを比べる。
+fn face_sense(f: &GearSpec, g: &GearSpec) -> f64 {
+    let nf = k::normalize(f.axis.direction);
+    let ng = k::normalize(g.axis.direction);
+    let toward = if k::dot(k::sub(g.axis.origin, f.axis.origin), nf) >= 0.0 {
+        k::scale(nf, -1.0)
+    } else {
+        nf
+    };
+    let p = k::add(g.axis.origin, k::scale(toward, g.pitch_radius));
+    let vf = k::cross(nf, k::sub(p, f.axis.origin));
+    let vg = k::cross(ng, k::scale(toward, g.pitch_radius));
+    if k::dot(vf, vg) < 0.0 { -1.0 } else { 1.0 }
 }
 
 /// 2 つの歯車をかみ合わせる。引数: `gear`・`other`(歯車のボディの機能)、`align`(2 つ目の回す角と
@@ -793,7 +899,7 @@ pub fn run(cx: &Context<'_>) -> Result<Outcome, Problem> {
     let mut edits = Vec::new();
     // 位置を合わせる
     let gap = center_gap(pair, &a.spec, &b.spec);
-    if align && pair != Pair::Chain {
+    if align && !matches!(pair, Pair::Chain | Pair::Face { .. }) {
         let outline = outline_of(cx, b.feature);
         match outline.and_then(|o| cx.data.feature(o).map(|e| (o, e.data.clone()))) {
             None => notes.push(format!(
@@ -854,7 +960,7 @@ pub fn run(cx: &Context<'_>) -> Result<Outcome, Problem> {
                 edits.push(Edit::SetData { id: oid, data });
             }
         }
-    } else if gap.abs() > GAP && pair != Pair::Chain {
+    } else if gap.abs() > GAP && !matches!(pair, Pair::Chain | Pair::Face { .. }) {
         notes.push(gap_note(pair, gap, &a.spec, &b.spec, false));
     }
     for (id, j) in joints {
@@ -1092,6 +1198,7 @@ mod tests {
             starts: 1,
             mechanism: None,
             escapement: None,
+            pin_diameter: None,
         }
     }
 
@@ -1114,6 +1221,77 @@ mod tests {
         assert!(d.abs() < 1e-12, "{d}");
     }
 
+    /// サイクロイドの組・ピン車・フェース歯車の確かめと比の向き。
+    #[test]
+    fn cycloid_pin_and_face_pairs_are_checked_and_linked() {
+        let cyc = |z: u32, mate: u32, at: [f64; 2]| GearSpec {
+            form: ToothForm::Cycloid,
+            pressure_angle: 0.0,
+            mate_teeth: mate,
+            ..spur(z, at, 0.0)
+        };
+        // サイクロイドどうしは互いの相手の歯数が合えば外歯と同じ組
+        let (pair, _) = check(&cyc(20, 30, [0.0, 0.0]), &cyc(30, 20, [25.0, 0.0])).unwrap();
+        assert_eq!(pair, Pair::External);
+        assert!(check(&cyc(20, 24, [0.0, 0.0]), &cyc(30, 20, [25.0, 0.0])).is_err());
+        assert!(check(&cyc(20, 30, [0.0, 0.0]), &spur(30, [25.0, 0.0], 0.0)).is_err());
+        // ピン車: 「相手がピン車」のピンの径とピンの数が合うこと
+        let pin = GearSpec {
+            kind: GearKind::PinWheel,
+            pin_diameter: Some(1.4),
+            pressure_angle: 0.0,
+            ..spur(8, [19.0, 0.0], 0.0)
+        };
+        let wheel = GearSpec {
+            pin_diameter: Some(1.4),
+            ..cyc(30, 8, [0.0, 0.0])
+        };
+        let (pair, _) = check(&wheel, &pin).unwrap();
+        assert_eq!(pair, Pair::External);
+        assert!(check(&cyc(30, 8, [0.0, 0.0]), &pin).is_err());
+        let thin = GearSpec {
+            pin_diameter: Some(1.0),
+            ..pin.clone()
+        };
+        assert!(
+            check(&wheel, &thin)
+                .unwrap_err()
+                .message
+                .contains("ピンの径")
+        );
+        // フェース歯車: 軸が直角のピン車と組み、比の向きは速さの向きで決める
+        let face = GearSpec {
+            kind: GearKind::Face,
+            pressure_angle: 0.0,
+            ..spur(30, [0.0, 0.0], 0.0)
+        };
+        let mut side = GearSpec {
+            axis: kmb_interchange::GearAxis {
+                origin: [0.0, 15.0, 6.0],
+                direction: [0.0, 1.0, 0.0],
+                reference: [1.0, 0.0, 0.0],
+            },
+            ..pin.clone()
+        };
+        let (pair, notes) = check(&face, &side).unwrap();
+        assert_eq!(pair, Pair::Face { face: 0 });
+        assert_eq!(notes.len(), 1);
+        let z = [0.0, 0.0, 1.0];
+        let y = [0.0, 1.0, 0.0];
+        let (s1, lead, follow) = link_amounts(pair, &face, &side, z, y, true);
+        assert_eq!(
+            (lead.as_str(), follow.as_str()),
+            ("360 deg", "360 deg * 30 / 8")
+        );
+        // 相手を反対の側(軸の向きを逆)に置くと向きが変わる
+        side.axis.direction = [0.0, -1.0, 0.0];
+        let (s2, _, _) = link_amounts(pair, &face, &side, z, [0.0, -1.0, 0.0], true);
+        assert!(s1 * s2 < 0.0);
+        let mut flat = side.clone();
+        flat.axis.direction = [0.0, 0.0, 1.0];
+        assert!(check(&face, &flat).is_err());
+    }
+
     /// 合わない組・まだ結べない種類・鎖車の組の確かめ。
     #[test]
     fn checks_reject_mismatches_and_accept_chains_with_the_same_pitch() {
@@ -1126,7 +1304,7 @@ mod tests {
         assert!(check(&a, &c).unwrap_err().message.contains("平行"));
         let mut face = spur(30, [25.0, 0.0], 0.0);
         face.kind = GearKind::Face;
-        assert_eq!(check(&a, &face).unwrap_err().kind, ProblemKind::Unavailable);
+        assert!(check(&a, &face).unwrap_err().message.contains("直角"));
         // はすば: 外歯どうしは右と左が逆
         let (mut h1, mut h2) = (a.clone(), spur(30, [25.0, 0.0], 0.0));
         h1.helix_angle = 0.3;

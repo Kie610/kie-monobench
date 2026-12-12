@@ -364,6 +364,9 @@ impl Feature for GearBody {
             return self.mate(ctx, specified_width);
         }
         let parts = Parts::from_value(ctx.output(self.gear, PARTS_OUTPUT)?).ok_or_else(not_gear)?;
+        if !parts.layers.is_empty() {
+            return self.layered(ctx, spec, &parts.layers, specified_width);
+        }
         let mut warnings = Vec::new();
         let (web, boss) = if spec.kind.is_pulley() {
             if (specified_width - width).abs() > 1e-9 {
@@ -566,6 +569,69 @@ impl Feature for GearBody {
 }
 
 impl GearBody {
+    /// 層で作る種類(ピン車・フェース歯車)のボディ。厚さは輪郭の欄で決まるので、歯の幅の欄は使わない。
+    fn layered(
+        &self,
+        ctx: &mut EvalCtx<'_>,
+        mut spec: GearSpec,
+        layers: &[crate::hub::Layer],
+        specified_width: f64,
+    ) -> Result<Outputs, EvalError> {
+        if self.herringbone
+            || self.web.is_some()
+            || self.boss.is_some()
+            || self.groove.is_some()
+            || self.spoke_section != SpokeSection::Rectangle
+        {
+            return Err(EvalError::InvalidData(format!(
+                "{}には腕・ボス・やまば・腕の断面を指定できません",
+                spec.kind.label()
+            )));
+        }
+        if self.operation == Operation::Intersect {
+            return Err(EvalError::InvalidData(format!(
+                "{}の交差には対応していません。新しいボディ・結合・切り取りを選んでください",
+                spec.kind.label()
+            )));
+        }
+        let top = layers.iter().map(|l| l.to).fold(0.0, f64::max);
+        let mut warnings = Vec::new();
+        if !self.width.trim().is_empty() && (specified_width - top).abs() > 1e-9 {
+            warnings.push(format!(
+                "{}は歯の幅を使いません。輪郭の欄で決まる高さ {top:.3} mm で作りました",
+                spec.kind.label()
+            ));
+        }
+        let shift = |v: f64| match self.direction {
+            Side::Normal => v,
+            Side::Reverse => -v,
+            Side::Symmetric => v - top / 2.0,
+        };
+        let parts = layers
+            .iter()
+            .map(|l| {
+                let (a, b) = (shift(l.from), shift(l.to));
+                Recipe::Extrude {
+                    operation: self.operation,
+                    profile: l.profile.clone(),
+                    from: a.min(b),
+                    to: a.max(b),
+                    through: false,
+                    stop: None,
+                    taper: 0.0,
+                }
+            })
+            .collect();
+        let mut out = finish(ctx, Recipe::Many { parts }, self.target)?;
+        let from = shift(0.0).min(shift(top));
+        let n = spec.axis.direction;
+        spec.axis.origin = [0, 1, 2].map(|i| spec.axis.origin[i] + n[i] * from);
+        spec.face_width = Some(top);
+        out.insert(GEAR_OUTPUT.to_string(), spec.to_value());
+        kmb_core::add_warnings(&mut out, warnings);
+        Ok(out)
+    }
+
     /// ウォームのボディ。長さは輪郭の軸を含む断面の長さで、歯の幅の欄は使わない。
     fn worm(
         &self,

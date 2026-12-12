@@ -264,6 +264,9 @@ pub struct GearSpec {
     /// がんぎ車の脱進機の値(ほかは空)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escapement: Option<Escapement>,
+    /// ピンの径。ピン車は自分のピンの、相手をピン車にしたサイクロイドの歯車は相手のピンの(ほかは空)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_diameter: Option<f64>,
 }
 
 /// がんぎ車と組むアンカーの値。振り子の 1 往復でがんぎ車を 1 歯(ピッチ角)進める連動が読む。
