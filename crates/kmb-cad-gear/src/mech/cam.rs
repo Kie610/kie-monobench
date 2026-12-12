@@ -930,6 +930,11 @@ impl Feature for Cam {
         );
         out.insert("profile".into(), profile.to_value());
         out.insert(FOLLOWER_PROFILE.into(), follower.to_value());
+        // 従節のジョイントの連動に使う曲線(カムの角から従節の変位)
+        out.insert(
+            kmb_interchange::animation::LEAD_CURVE_OUTPUT.into(),
+            kmb_interchange::animation::LeadCurve::from_cam(&spec).to_value(),
+        );
         out.insert(CAM_OUTPUT.into(), spec.to_value());
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)

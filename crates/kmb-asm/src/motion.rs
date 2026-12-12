@@ -87,6 +87,7 @@ pub fn run(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             }
             label = format!("{jname} のキーを消す(ステップ {step})");
         } else {
+            crate::anim::refuse_curve_follower(&d)?;
             let value = cx.arg_f64("value")?.unwrap_or_else(|| d.to_shown(d.value));
             study.track_mut(joint).set_key(step, value);
             label = format!("{jname} のキー(ステップ {step}: {value})");

@@ -348,6 +348,13 @@ pub struct Joint {
     /// このジョイントがこれだけ動く(2 つ目の連動元の分。空なら 360 deg か 10 mm)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub link_follow2: String,
+    /// 連動の形を決める機構(連動の曲線を出す機能: ゼネバ車・がんぎ車・カウントホイールのボディ、
+    /// カム、自在継手)。選ぶと比の欄は使わず、連動元の回る角から機構の式で値を決める(向きの反転は使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_mech: Option<FeatureId>,
+    /// 自在継手の十字を動かす(出力の軸の角でなく、入力のピンの軸のまわりの十字の振れ)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_cross: bool,
 }
 
 impl Exprs for Joint {
@@ -670,7 +677,7 @@ impl Joint {
         let (l, h) = (one(d.min, "下限")?, one(d.max, "上限")?);
         let tag = d.tag;
         let mut v = match self.lead(ctx)? {
-            Some(l) if key == self.main_key() => self.leader_value(ctx, l)?,
+            Some(l) if key == self.main_key() => self.leader_value(ctx, &l)?,
             _ => (d.read)(ctx, d.value, d.what)?,
         };
         if let Some(l) = l
@@ -753,6 +760,9 @@ impl Joint {
             "10 mm"
         };
         let sign = if self.link_flip { -1.0 } else { 1.0 };
+        if let Some(mech) = self.link_mech {
+            return self.curve_lead(ctx, joint, &leader, mech, sign).map(Some);
+        }
         let ratio = |leader: &Drive, lead: &str, follow: &str, what: &str| {
             let lead_default = if leader.slide { "10 mm" } else { "360 deg" };
             let a = read(
@@ -795,7 +805,70 @@ impl Joint {
             joint,
             ratio: first,
             second,
+            curve: None,
         }))
+    }
+
+    /// 機構の曲線で決める連動(連動元は回転のジョイント 1 つ。比は向きの ±1 だけ)。
+    fn curve_lead(
+        &self,
+        ctx: &EvalCtx<'_>,
+        joint: FeatureId,
+        leader: &Drive,
+        mech: FeatureId,
+        sign: f64,
+    ) -> Result<anim::Lead, EvalError> {
+        let bad = |m: String| Err(EvalError::InvalidData(m));
+        let Some(mut curve) =
+            anim::LeadCurve::from_value(ctx.output(mech, anim::LEAD_CURVE_OUTPUT)?)
+        else {
+            return bad(format!(
+                "機能 {mech} は連動の形を決める機構(ゼネバ車・がんぎ車・カウントホイール・カム・自在継手)ではありません"
+            ));
+        };
+        if self.link_cross {
+            match &mut curve {
+                anim::LeadCurve::Universal { cross, .. } => *cross = true,
+                _ => {
+                    return bad(
+                        "十字を動かすのは、連動の形が自在継手の時だけです(「自在継手の十字を動かす」を外してください)"
+                            .into(),
+                    );
+                }
+            }
+        }
+        curve.check().map_err(EvalError::InvalidData)?;
+        if leader.slide {
+            return bad(format!(
+                "{}の連動元は回転のジョイントにしてください(回る角から値を決めます)",
+                curve.label()
+            ));
+        }
+        if curve.slide() != !self.kind.turns() {
+            return bad(if curve.slide() {
+                format!(
+                    "{}の従節は直動なので、スライダのジョイントにしてください",
+                    curve.label()
+                )
+            } else {
+                format!(
+                    "{}で動く側は回るので、回転のジョイントにしてください",
+                    curve.label()
+                )
+            });
+        }
+        if self.linked2().is_some() {
+            return bad(format!(
+                "{}の連動は連動元 1 つです(2 つ目の連動元を外してください)",
+                curve.label()
+            ));
+        }
+        Ok(anim::Lead {
+            joint,
+            ratio: sign,
+            second: None,
+            curve: Some(curve),
+        })
     }
 
     /// 連動元のジョイントの今の様子。
@@ -812,12 +885,21 @@ impl Joint {
     }
 
     /// 連動元の今の値から決まるこの値(内部の単位)。
-    fn leader_value(&self, ctx: &EvalCtx<'_>, l: anim::Lead) -> Result<f64, EvalError> {
-        let mut v = self.leader(ctx, l.joint)?.value * l.ratio;
-        if let Some(t) = l.second {
-            v += self.leader(ctx, t.joint)?.value * t.ratio;
+    /// アニメーション・モーション スタディと同じ式([`anim::Lead::value`])で決める。
+    fn leader_value(&self, ctx: &EvalCtx<'_>, l: &anim::Lead) -> Result<f64, EvalError> {
+        let mut failed = None;
+        let v = l.value(|j| match self.leader(ctx, j) {
+            Ok(d) => Some(d.value),
+            Err(e) => {
+                failed = Some(e);
+                None
+            }
+        });
+        match (v, failed) {
+            (Some(v), _) => Ok(v),
+            (None, Some(e)) => Err(e),
+            (None, None) => Err(EvalError::InvalidData("連動元の値がありません".into())),
         }
-        Ok(v)
     }
 
     /// 土台の今の置き場所(前のジョイントの動きを順に掛けた物)。
@@ -1138,6 +1220,9 @@ impl Feature for Joint {
             for j in self.linked().into_iter().chain(self.linked2()) {
                 v.push(output(j, DRIVE_SLOT));
             }
+            if let Some(m) = self.link_mech.filter(|_| self.linked().is_some()) {
+                v.push(output(m, anim::LEAD_CURVE_OUTPUT));
+            }
         }
         for i in expr_refs(self)? {
             if !v.contains(&i) {
@@ -1302,6 +1387,8 @@ pub fn descriptor() -> Descriptor {
     .field(link(Field::opt_output("link_joint2", "2 つ目の連動元", DRIVE_SLOT)).help("遊星歯車・差動のように 2 つの動きから決まる時の、タイムラインで前にあるもう 1 つのジョイント。値は 2 つの連動元から決まる分の和"))
     .field(link(Field::opt_expr("link_lead2", "2 つ目の連動元の動き").formula()).help("2 つ目の連動元がこれだけ動く時に(空なら 360 deg か 10 mm)"))
     .field(link(Field::opt_expr("link_follow2", "2 つ目の分の動き").formula()).help("2 つ目の連動元の分で、このジョイントがこれだけ動く(逆向きは負の値。空なら 360 deg か 10 mm)"))
+    .field(link(Field::opt_output("link_mech", "連動の形を決める機構", anim::LEAD_CURVE_OUTPUT)).help("ゼネバ車・がんぎ車・カウントホイール・カム・自在継手を選ぶと、比でなく連動元の回る角から機構の式で値を決める(連動元・動く側のジョイントの値が 0 の時が置いた形。連動元の動き・この動きの欄は使わない)"))
+    .field(link(Field::bool("link_cross", "自在継手の十字を動かす")).help("連動の形が自在継手の時、出力の軸でなく十字を、入力のピンの軸のまわりに振らせる(入力の軸に乗った回転のジョイントに使う)"))
     .no_raw_editor()
 }
 
@@ -1374,6 +1461,8 @@ pub fn new_joint(moving: Part, base: Option<Part>, bodies: Vec<FeatureId>, o: &O
         link_joint2: None,
         link_lead2: String::new(),
         link_follow2: String::new(),
+        link_mech: None,
+        link_cross: false,
     }
 }
 

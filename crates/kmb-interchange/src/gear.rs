@@ -419,22 +419,28 @@ impl Payload for CamSpec {
 impl CamSpec {
     /// カムの回る角 `angle` での従節の変位(区間の法則で補間する。1 回りより先は繰り返す)。
     pub fn displacement(&self, angle: f64) -> f64 {
-        let total: f64 = self.segments.iter().map(|s| s.span).sum();
-        if total <= 0.0 {
-            return 0.0;
-        }
-        let mut a = angle.rem_euclid(total);
-        let mut at = 0.0;
-        for s in &self.segments {
-            if a <= s.span || std::ptr::eq(s, self.segments.last().expect("区間がある")) {
-                let u = if s.span > 0.0 { a / s.span } else { 1.0 };
-                return at + s.lift * s.law.ratio(u);
-            }
-            a -= s.span;
-            at += s.lift;
-        }
-        at
+        cam_displacement(&self.segments, angle)
     }
+}
+
+/// 変位の線図 `segments` の、カムの回る角 `angle` での従節の変位(区間ごとに古典の運動の法則で
+/// 補間する。1 回りより先は繰り返す)。
+pub fn cam_displacement(segments: &[CamSegment], angle: f64) -> f64 {
+    let total: f64 = segments.iter().map(|s| s.span).sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let mut a = angle.rem_euclid(total);
+    let mut at = 0.0;
+    for (i, s) in segments.iter().enumerate() {
+        if a <= s.span || i + 1 == segments.len() {
+            let u = if s.span > 0.0 { a / s.span } else { 1.0 };
+            return at + s.lift * s.law.ratio(u);
+        }
+        a -= s.span;
+        at += s.lift;
+    }
+    at
 }
 
 /// 軸どうしをつなぐ物の種類。

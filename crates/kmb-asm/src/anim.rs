@@ -404,6 +404,18 @@ pub(crate) fn drives(cx: &Context<'_>) -> Vec<(FeatureId, String, anim::Drive)> 
         .collect()
 }
 
+/// 機構の曲線(ゼネバ車・段送り・カム・自在継手)で連動するジョイントは、連動する側の値から連動元を
+/// 決められない区間があるので、段やキーで直に動かさず理由を返す(黙って別の値にしない)。
+pub(crate) fn refuse_curve_follower(d: &anim::Drive) -> Result<(), kmb_core::Problem> {
+    match d.lead.as_ref().and_then(|l| l.curve.as_ref()) {
+        Some(c) => Err(kmb_core::Problem::new(
+            kmb_core::ProblemKind::Unavailable,
+            c.reverse_refusal(),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// ジョイントの動きの手順: ジョイントの軸の線をクリック。
 pub fn drive_handles(cx: &Context<'_>) -> Vec<Handle> {
     let mut h = Handle::new(
@@ -445,6 +457,7 @@ pub fn drive(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         .into_iter()
         .find(|(j, _, _)| *j == id)
         .ok_or("回転かスライダのジョイントではありません")?;
+    refuse_curve_follower(&d)?;
     // スライダの既定の動き: 動く部品の軸の向きの長さ
     let roots: Vec<FeatureId> = d
         .bodies
