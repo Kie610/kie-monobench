@@ -16,6 +16,7 @@ pub mod prism;
 pub mod regions;
 pub mod stop_at;
 pub mod thin;
+pub mod thread_size;
 mod timeline;
 mod visibility;
 pub use axis::AxisRef;

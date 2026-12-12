@@ -625,3 +625,41 @@ fn geneva_and_ratchet_actions_add_the_driver_or_pawl_as_a_second_body() {
         assert!(outputs.contains_key(output) && outputs.contains_key(crate::MATE_OUTPUT));
     }
 }
+
+/// 確かめること: 割ると植え歯は、歯車のボディの欄に値を入れ、もう片方の半分と歯数ぶんの歯を部品の
+/// ボディとして足し、それぞれ部品の木にまとめる。外歯の平歯車でない時と、割らない時の割る欄は誤り。
+#[test]
+fn split_and_inserted_teeth_add_the_pieces_and_group_them() {
+    let Outcome::Change { edits, .. } = run(
+        GEAR_ADD,
+        json!({"teeth": 12, "split": 2, "split_angle": 30.0, "bolt_hole": 4.5, "inserted_teeth": true}),
+    )
+    .unwrap() else {
+        panic!("文書を変える");
+    };
+    let mut inserted = Vec::new();
+    let mut groups = Vec::new();
+    for e in edits {
+        match e {
+            Edit::Insert { type_id, data, .. } => inserted.push((type_id, data)),
+            Edit::AddBodies { name, bodies, .. } => groups.push((name, bodies)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(inserted.len(), 2 + 1 + 12);
+    let body = &inserted[1].1;
+    assert_eq!(
+        (&body["split"], &body["split_angle"], &body["bolt_hole"]),
+        (&json!("2"), &json!("30 deg"), &json!("4.5 mm"))
+    );
+    assert_eq!(body["inserted_teeth"], json!(true));
+    assert_eq!(inserted[2].1, json!({"of": {"$new": 1}, "piece": "half"}));
+    assert_eq!(inserted[14].1["index"], json!(11));
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].1.iter().map(|b| b.0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(groups[1].1.len(), 12);
+    assert_eq!(groups[1].1[0].0, 3);
+    assert!(run(GEAR_ADD, json!({"kind": "internal", "split": 2})).is_err());
+    assert!(run(GEAR_ADD, json!({"split": 3})).is_err());
+    assert!(run(GEAR_ADD, json!({"split_angle": 10.0})).is_err());
+}

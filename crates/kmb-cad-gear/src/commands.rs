@@ -129,6 +129,15 @@ fn args(body: bool) -> Vec<Arg> {
             Arg::flag("herringbone", "やまばの歯すじにする"),
             Arg::length("groove", "やまばの中央の溝の幅(省くと 0 mm)"),
             Arg::length("anchor_width", "がんぎ車のアンカーの厚さ(省くと 10 mm)"),
+            Arg::integer("split", "割る数(2 なら軸を通る平面で 2 つのボディに分け、耳とボルトの通し穴を付ける。外歯の平歯車だけ)"),
+            Arg::angle("split_angle", "割る線の角(輪郭の平面の X から。省くと 0 deg)"),
+            Arg::length("lug_width", "耳の幅(省くとボルトの穴の径の 2 倍)"),
+            Arg::length("lug_thickness", "耳の厚さ(割る面から片側へ。省くとボルトの穴の径の 1.5 倍)"),
+            Arg::length("bolt_hole", "ボルトの通し穴の径(省くとねじの呼び M8 の通し穴の径)"),
+            Arg::flag("inserted_teeth", "植え歯にする(リムにほぞ穴を開け、歯を 1 枚ずつ別のボディにする。外歯の平歯車だけ)"),
+            Arg::length("mortise_width", "ほぞ穴の幅(省くとモジュールの 0.8 倍)"),
+            Arg::length("mortise_depth", "ほぞ穴の深さ(省くとリムの帯の 0.6 倍)"),
+            Arg::length("mortise_clearance", "ほぞのすき間(省くと 0.1 mm)"),
         ]);
     }
     v
@@ -694,11 +703,13 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
         if groove != 0.0 {
             data["groove"] = json!(format!("{groove} mm"));
         }
+        let pieces = pieces(cx, kind, &mut data)?;
         edits.push(Edit::Insert {
             type_id: GEAR_BODY.into(),
             name: format!("歯車のボディ{}", cx.count_of(GEAR_BODY) + 1),
             data,
         });
+        edits.extend(pieces);
         if kind == GearKind::EscapeWheel {
             let mut anchor = json!({"gear": {"$new": 0}, "part": "anchor"});
             if let Some(width) = cx.arg_f64("anchor_width")? {
@@ -746,6 +757,105 @@ fn add(cx: &Context<'_>, body: bool) -> Result<Outcome, Problem> {
         },
         edits,
     })
+}
+
+/// 割り歯車の半分と植え歯の歯を、歯車の部品のボディとして足し、部品の木にまとめる編集。輪郭は
+/// この変更の 0 番目、歯車のボディは 1 番目に足す機能。歯の数は操作の歯数で決め、後で輪郭の歯数を
+/// 増やした分の歯は部品にならない(減らした分の部品は参照切れで止まる)。
+fn pieces(
+    cx: &Context<'_>,
+    kind: GearKind,
+    data: &mut serde_json::Value,
+) -> Result<Vec<Edit>, Problem> {
+    let split = cx.arg("split").and_then(|v| v.as_u64()).unwrap_or(0);
+    let inserted = cx
+        .arg("inserted_teeth")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if split == 0 && !inserted {
+        for key in [
+            "split_angle",
+            "lug_width",
+            "lug_thickness",
+            "bolt_hole",
+            "mortise_width",
+            "mortise_depth",
+            "mortise_clearance",
+        ] {
+            if cx.arg(key).is_some() {
+                return Err(format!("{key} は割るか植え歯の時だけ指定できます").into());
+            }
+        }
+        return Ok(Vec::new());
+    }
+    if kind != GearKind::External || cx.arg_f64("helix_angle")?.unwrap_or(0.0) != 0.0 {
+        return Err(kmb_core::Problem::new(
+            kmb_core::ProblemKind::Unavailable,
+            "割る・植え歯は、ねじれ角の無い外歯の歯車だけで使えます",
+        ));
+    }
+    if split != 0 && split != crate::split::PIECES as u64 {
+        return Err(format!("割る数は {} だけです", crate::split::PIECES).into());
+    }
+    if split != 0 {
+        data["split"] = json!(split.to_string());
+        if let Some(a) = cx.arg_f64("split_angle")? {
+            data["split_angle"] = json!(format!("{a} deg"));
+        }
+    }
+    for key in ["lug_width", "lug_thickness", "bolt_hole"] {
+        if let Some(v) = cx.arg_f64(key)? {
+            data[key] = json!(mm(v));
+        }
+    }
+    if inserted {
+        data["inserted_teeth"] = json!(true);
+    }
+    for key in ["mortise_width", "mortise_depth", "mortise_clearance"] {
+        if let Some(v) = cx.arg_f64(key)? {
+            data[key] = json!(mm(v));
+        }
+    }
+    let n = cx.count_of(GEAR) + 1;
+    let mut edits = Vec::new();
+    let mut names = vec![(1, "半分1".to_string())];
+    if split != 0 {
+        edits.push(Edit::Insert {
+            type_id: crate::piece::GEAR_PIECE.into(),
+            name: format!("歯車{n}の半分2"),
+            data: json!({"of": {"$new": 1}, "piece": "half"}),
+        });
+        names.push((2, "半分2".into()));
+    }
+    let mut teeth = Vec::new();
+    if inserted {
+        let z = cx.arg("teeth").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+        for i in 0..z {
+            teeth.push((names.len() + 1 + i, format!("歯{}", i + 1)));
+            edits.push(Edit::Insert {
+                type_id: crate::piece::GEAR_PIECE.into(),
+                name: format!("歯車{n}の歯{}", i + 1),
+                data: json!({"of": {"$new": 1}, "piece": "tooth", "index": i}),
+            });
+        }
+    }
+    if split != 0 {
+        edits.push(Edit::AddBodies {
+            component: None,
+            name: format!("割り歯車{n}"),
+            parent: None,
+            bodies: names,
+        });
+    }
+    if inserted {
+        edits.push(Edit::AddBodies {
+            component: None,
+            name: format!("植え歯{n}"),
+            parent: None,
+            bodies: teeth,
+        });
+    }
+    Ok(edits)
 }
 
 /// 歯車の参照の線の種類(凡例の名前つき)。

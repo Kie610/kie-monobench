@@ -23,6 +23,9 @@ pub mod helical;
 pub mod hub;
 pub mod kinds;
 pub mod mech;
+pub mod mortise;
+pub mod piece;
+pub mod split;
 pub mod tooth;
 
 pub use body::{GEAR_BODY, GearBody, Part, SpokeSection};

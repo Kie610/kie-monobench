@@ -79,6 +79,7 @@ cad.gear	kmb-cad-gear
 cad.gear@1	kmb-cad-gear
 cad.gear_body@1	kmb-cad-gear
 cad.gear_outline	kmb-cad-gear
+cad.gear_piece@1	kmb-cad-gear
 cad.hole_add	kmb-cad-hole
 cad.hole_on_face	kmb-cad-hole
 cad.hole_to_face	kmb-cad-hole
