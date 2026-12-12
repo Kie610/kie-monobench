@@ -19,6 +19,7 @@ use kmb_sketch::SketchPlane;
 use serde_json::json;
 use std::sync::Arc;
 
+mod mech_link_tests;
 mod motion_tests;
 mod occurrence_tests;
 mod ring_tests;
