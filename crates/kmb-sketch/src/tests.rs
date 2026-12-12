@@ -1669,3 +1669,66 @@ fn dragging_a_line_tangent_to_an_arc_keeps_the_arcs_far_end() {
         }
     }
 }
+
+/// 線の上の 2 点(線の端か、線の上に載せた点)の距離の値を変えても、もう一方の点は線の向きに
+/// 対して同じ側に残る(反対側へ跳んで 2 倍離れた所に来ない)。
+#[test]
+fn a_distance_along_a_line_keeps_the_point_on_its_side() {
+    use ConstraintKind as K;
+    let dot = |u: [f64; 2], w: [f64; 2]| u[0] * w[0] + u[1] * w[1];
+    let sub = |u: [f64; 2], w: [f64; 2]| [u[0] - w[0], u[1] - w[1]];
+    // 測る 2 点: 0 = A と線の上の P、1 = 線の端どうし A と B、2 = P と B
+    for pair in 0..3 {
+        for reverse in [false, true] {
+            for fixed in 0..3 {
+                for (from, to) in [(10.0, 30.0), (30.0, 10.0), (10.0, 1.0), (5.0, 60.0)] {
+                    let mut s = Sketch::default();
+                    let a = s.add_point(0.0, 0.0);
+                    let along = |t: f64| (0.8 * t, 0.6 * t);
+                    let (bx, by) = along(if pair == 1 { from } else { 40.0 });
+                    let b = s.add_point(bx, by);
+                    let l = s.add_line(a, b);
+                    let (px, py) = along(if pair == 2 {
+                        40.0 - from
+                    } else {
+                        from.min(35.0)
+                    });
+                    let p = s.add_point(px, py);
+                    s.add_constraint(K::PointOnLine { point: p, line: l });
+                    match fixed {
+                        1 => drop(s.add_constraint(K::Fix { point: a })),
+                        2 => drop(s.add_constraint(K::Fix { point: p })),
+                        _ => {}
+                    }
+                    let (mut u, mut w) = [(a, p), (a, b), (p, b)][pair];
+                    if reverse {
+                        std::mem::swap(&mut u, &mut w);
+                    }
+                    let id = s.add_constraint(K::Distance {
+                        a: u,
+                        b: w,
+                        value: format!("{from} mm"),
+                    });
+                    let before = solve(&s, &HashMap::from([(id, from)])).unwrap();
+                    s.adopt_solution(&before);
+                    // 値だけを変えて解き直す(保存されている位置は前の値の形)
+                    let after = solve(&s, &HashMap::from([(id, to)])).unwrap();
+                    let at = |sol: &Solution, e| sol.points[&e];
+                    let side = |sol: &Solution| {
+                        dot(sub(at(sol, w), at(sol, u)), sub(at(sol, b), at(sol, a)))
+                    };
+                    let got = sub(at(&after, w), at(&after, u));
+                    let case = format!("組 {pair} 逆 {reverse} 固定 {fixed} {from} → {to} mm");
+                    assert!(
+                        (got[0].hypot(got[1]) - to).abs() < 1e-6,
+                        "{case}: 距離が {got:?}"
+                    );
+                    assert!(
+                        side(&before) * side(&after) > 0.0,
+                        "{case}: 点が線の反対側へ跳んだ"
+                    );
+                }
+            }
+        }
+    }
+}
