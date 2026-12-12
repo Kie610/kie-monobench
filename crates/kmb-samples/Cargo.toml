@@ -21,7 +21,6 @@ kmb-cad-pattern.workspace = true
 kmb-cad-edge.workspace = true
 kmb-cad-datum.workspace = true
 kmb-cad-gear.workspace = true
-kmb-asm.workspace = true
 kmb-interchange.workspace = true
 kmb-cam-commands.workspace = true
 kmb-strategy-face.workspace = true
