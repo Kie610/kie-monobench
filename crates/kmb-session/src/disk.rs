@@ -6,13 +6,15 @@
 //!   違う時だけ中身を読み、指紋も違えば「ほかで変わった」とする。同期の道具などが時刻だけを
 //!   変えても、中身が同じなら知らせない。
 //! - ファイルが消えた時は変わったとしない(保存すれば書き戻すだけで、誰の変更も消えない)。
+//! - 控えは自動保存の写しにも残す。落ちた後に写しから戻した文書は、写しを取った時の控えと比べる
+//!   ので、写しの後でほかが保存した新しい中身に気付く(`crate::Headless::recovered_from`)。
 
-use std::hash::{Hash, Hasher};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::SystemTime;
 
 /// ある時のファイルの控え。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskStamp {
     len: u64,
     modified: Option<SystemTime>,
@@ -46,11 +48,12 @@ impl DiskStamp {
     }
 }
 
-/// 中身の指紋(同じプロセスの中で比べるだけなので、標準の hasher で足りる)。
+/// 中身の指紋(FNV-1a)。写しに残して次の起動で比べるので、版やプロセスで変わらない計算にする
+/// (標準の hasher は計算の仕方が版で変わってよいことになっている)。
 fn print(bytes: &[u8]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut h);
-    h.finish()
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 #[cfg(test)]

@@ -632,6 +632,8 @@ impl Workspace {
     }
 
     /// 自動保存の写しから戻す。元のパスがあればそこに保存する文書として開き、未保存の印を付ける。
+    /// 元のファイルの控えは写しを取った時の物にする(写しの後でほかが保存していれば、保存の前に
+    /// 知らせて上書きを選ばせる。`kmb_session::Headless::recovered_from`)。
     pub fn recover(&mut self, i: usize) {
         let Some(r) = self.home.recoveries.get(i).cloned() else {
             return;
@@ -640,6 +642,7 @@ impl Workspace {
             Ok(doc) => {
                 self.make_room();
                 self.replace_document(doc, r.original.clone());
+                self.cur.work.recovered_from(&r);
                 self.cur.modified = true;
                 kmb_session::discard(&r);
                 self.home.recoveries.remove(i);

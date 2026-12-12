@@ -528,11 +528,16 @@ pub struct Recovery {
     /// 元の文書のパス(無題なら `None`)
     pub original: Option<PathBuf>,
     pub saved_at: SystemTime,
+    /// 写しを取った時に文書が基にしていた元のファイルの控え(開いた時か最後に保存した時の物)。
+    /// 前の版の写しと、元のファイルが無かった時は `None`。
+    pub base: Option<disk::DiskStamp>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct RecoveryFile {
     original: Option<PathBuf>,
+    #[serde(default)]
+    base: Option<disk::DiskStamp>,
     document: serde_json::Value,
 }
 
@@ -598,16 +603,19 @@ impl Autosave {
     }
 
     /// 写しを書く。書けなくても次の間隔までは試し直さない(毎こま試して誤りとログを重ねない)。
+    /// `base` は元のファイルの控え([`Headless::disk_stamp`])。戻した時の比べる基準にする。
     pub fn write(
         &mut self,
         doc: &Document,
         original: Option<&Path>,
+        base: Option<&disk::DiskStamp>,
         now: SystemTime,
     ) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("{} を作れません: {e}", self.dir.display()))?;
         let f = RecoveryFile {
             original: original.map(Path::to_path_buf),
+            base: base.cloned(),
             document: serde_json::from_str(&doc.to_json()).expect("文書は JSON"),
         };
         self.last = Some(now);
@@ -775,6 +783,7 @@ pub fn recoveries(data_dir: &Path) -> Vec<Recovery> {
                 file: e.path(),
                 original: f.original,
                 saved_at: e.metadata().ok()?.modified().ok()?,
+                base: f.base,
             })
         })
         .collect();
