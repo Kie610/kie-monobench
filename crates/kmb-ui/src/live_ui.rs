@@ -653,6 +653,10 @@ impl Workspace {
                 if let Some(w) = why {
                     o["reason"] = json!(w);
                 }
+                // 画面の無い道の状態と同じく、計算で失敗した機能に誤りの種類を付ける
+                if state == "error" {
+                    o["kind"] = json!(kmb_core::ProblemKind::Compute);
+                }
                 o
             })
             .collect();

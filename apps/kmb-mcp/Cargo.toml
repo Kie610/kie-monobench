@@ -28,6 +28,7 @@ kmb-workspace-hack = { version = "0.1", path = "../../crates/kmb-workspace-hack"
 
 [dev-dependencies]
 kmb-format.workspace = true
+kmb-samples.workspace = true
 
 [features]
 # SMLib のカーネルを入れる(外すと truck だけ。`--no-default-features`)
