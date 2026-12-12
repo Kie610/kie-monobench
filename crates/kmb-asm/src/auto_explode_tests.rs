@@ -317,6 +317,7 @@ fn auto_explode_uses_all_eight_corners_after_a_rotation_and_translation() {
         bodies: vec![FeatureId(2)],
         dofs: vec![],
         lead: None,
+        along: None,
     };
     f.report.features.push(FeatureResult {
         id: joint,

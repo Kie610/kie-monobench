@@ -6,7 +6,8 @@
 //! 値の線を重ねる。
 //!
 //! 設計の形・値・部品表は変えない。3D のビューだけが [`body_poses`] の行列でボディを動かして描く
-//! (アニメーションと同じ [`crate::animation::joint_poses`])。
+//! (アニメーションと同じ [`crate::animation::joint_poses_over`]。入り切りのある連動は 0 から今のステップまで
+//! 値をたどる)。
 //!
 //! 文書には組立のモジュール(kmb-asm)が名乗る区画 [`MotionStudies`](`asm.motion`)として入る
 //! (版 3 までの文書では上の階の `motion_studies`。読む時に区画へ移す)。
@@ -20,6 +21,8 @@ use std::collections::BTreeMap;
 pub const STUDY_STEPS: u32 = 100;
 /// 端から端まで再生する長さの既定(秒)。
 pub const STUDY_SECONDS: f64 = 4.0;
+/// 入り切りのある連動をたどる間隔(ステップ)。
+const SAMPLE_STEPS: f64 = 0.25;
 /// 1 つの文書に持てるスタディの数の上限。
 const MAX_STUDIES: usize = 50;
 
@@ -222,7 +225,14 @@ pub fn body_poses(
     study: &MotionStudy,
     s: f64,
 ) -> BTreeMap<FeatureId, Matrix4> {
-    let by_root = crate::animation::joint_poses(data, registry, report, &study.values_at(s));
+    let by_root = crate::animation::joint_poses_over(
+        data,
+        registry,
+        report,
+        &|at| study.values_at(at),
+        s,
+        SAMPLE_STEPS,
+    );
     crate::animation::bodies_of_roots(data, registry, report, &by_root)
 }
 

@@ -31,6 +31,7 @@ pub mod motion;
 pub mod motion_link;
 pub mod occurrence;
 pub mod part;
+pub mod path_joint;
 pub mod planetary;
 pub mod position;
 pub mod rigid;
@@ -84,6 +85,7 @@ pub fn register(reg: &mut Registry) {
     reg.declare_section::<kmb_interchange::contact::Contacts>();
     reg.declare_section::<kmb_interchange::animation::Storyboard>();
     joint::register(reg);
+    path_joint::register(reg);
     link::register(reg);
     occurrence::register(reg);
     fastener::register(reg);
@@ -1238,6 +1240,34 @@ impl Extension for AsmCommands {
                 .disabled_if(
                     mech_link::mechanisms(cx).is_empty().then_some("ゼネバ車・がんぎ車・カウントホイール・カム・自在継手がいります"),
                 ),
+            Action::new(path_joint::PATH_JOINT_ADD, "経路に沿って動かす", "cad")
+                .args([
+                    Arg::feature("belt", "巻き掛けの機能の番号").required(),
+                    Arg::list("bodies", "動かすボディの機能の番号の並び(省くと鎖の環のボディ全部。ベルトとロープは印のボディを選ぶ)"),
+                    Arg::feature("joint", "連動する車を回す回転のジョイントの機能の番号(省くと掛けた車を回すジョイントのうち最初の物。無ければ距離で動かす)"),
+                    Arg::flag("flip", "進む向きを逆にする"),
+                ])
+                .menu("組立")
+                .icon("joint")
+                .aliases("けいろ 経路 くさり 鎖 べると ベルト ろーぷ ロープ おくり 送り chain belt path")
+                .hint("鎖の環やベルトの印を、巻き掛けの経路に沿って車の回転に合わせて進める(1 つの値で全部の環を動かす)")
+                .disabled_if(
+                    gear_mesh::belts(cx).is_empty().then_some("巻き掛けがいります"),
+                ),
+            Action::new(path_joint::CLUTCH_LINK, "クラッチで入り切りする", "cad")
+                .args([
+                    Arg::feature("clutch", "クラッチの機能の番号").required(),
+                    Arg::feature("shift", "クラッチの動く側を動かすスライダのジョイントの機能の番号").required(),
+                    Arg::feature("joint", "入力の軸を回す回転のジョイントの機能の番号").required(),
+                    Arg::feature("other", "出力の軸を回す回転のジョイントの機能の番号(タイムラインで入力の軸とシフトより後ろ)").required(),
+                ])
+                .menu("組立")
+                .icon("joint")
+                .aliases("くらっち クラッチ clutch いりきり 入り切り しふと シフト れんどう 連動")
+                .hint("出力の軸を入力の軸に同じ速さで連動させ、クラッチの動く側を入れた時だけ回す(切ると止まり、入れるとその位置から続ける)")
+                .disabled_if(
+                    path_joint::clutches(cx).is_empty().then_some("クラッチがいります"),
+                ),
             Action::new(contact::NEW_CONTACT_SET, "新しい接触セット", "cad")
                 .args([
                     Arg::list("bodies", "ぶつかり合うボディの機能の番号の並び(省くと選んでいるボディ。2 つ以上)"),
@@ -1418,6 +1448,8 @@ impl Extension for AsmCommands {
             gear_mesh::GEAR_MESH => Some(gear_mesh::handles(cx)),
             gear_mesh::BELT_LINK => Some(gear_mesh::belt_handles(cx)),
             mech_link::MECH_LINK => Some(mech_link::handles(cx)),
+            path_joint::PATH_JOINT_ADD => Some(path_joint::handles(cx)),
+            path_joint::CLUTCH_LINK => Some(path_joint::clutch_handles(cx)),
             planetary::PLANETARY_LINK => Some(planetary::handles(cx)),
             anim::VISIBILITY | anim::APPEARANCE => Some(anim::part_handles(cx)),
             _ => None,
@@ -1453,6 +1485,8 @@ impl Extension for AsmCommands {
             gear_mesh::GEAR_MESH => gear_mesh::run(cx),
             gear_mesh::BELT_LINK => gear_mesh::run_belt(cx),
             mech_link::MECH_LINK => mech_link::run(cx),
+            path_joint::PATH_JOINT_ADD => path_joint::run(cx),
+            path_joint::CLUTCH_LINK => path_joint::run_clutch(cx),
             planetary::PLANETARY_LINK => planetary::run(cx),
             rigid::NEW_RIGID_GROUP => rigid::new_group(cx, &picked_roots(cx)),
             constraint::NEW_CONSTRAINT => constraint::new_constraint(cx),

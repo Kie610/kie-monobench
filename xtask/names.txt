@@ -12,6 +12,7 @@ asm.belt_link	kmb-asm
 asm.bom	kmb-asm
 asm.bom_csv	kmb-asm
 asm.closing_joint@1	kmb-asm
+asm.clutch_link	kmb-asm
 asm.constraint@1	kmb-asm
 asm.contact_reach	kmb-asm
 asm.contacts	kmb-asm
@@ -42,6 +43,8 @@ asm.new_rigid_group	kmb-asm
 asm.occurrence@1	kmb-asm
 asm.occurrence_detach	kmb-asm
 asm.occurrence_sync	kmb-asm
+asm.path_joint	kmb-asm
+asm.path_joint@1	kmb-asm
 asm.place_occurrence	kmb-asm
 asm.planetary_link	kmb-asm
 asm.position@1	kmb-asm

@@ -531,6 +531,21 @@ pub struct BeltDrive {
     /// 鎖の環の数(ベルトとロープは 0)
     #[serde(default)]
     pub links: u32,
+    /// 経路(ピッチ線。閉じた線)。組立の「経路に沿って動かす」が、鎖の環やベルトの印を車の回転に
+    /// 合わせて進めるのに読む。1 つ目の鎖の環は距離 0 から始まる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<crate::animation::DrivePath>,
+}
+
+impl BeltDrive {
+    /// 鎖のピッチ(環 1 つの経路の上の長さ)。ベルトとロープは 0。
+    pub fn pitch(&self) -> f64 {
+        if self.links > 0 {
+            self.length / self.links as f64
+        } else {
+            0.0
+        }
+    }
 }
 
 impl Payload for BeltDrive {

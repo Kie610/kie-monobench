@@ -12,7 +12,8 @@
 //! ベルトとロープ: 断面(平は長方形、V は型の台形、ロープは円)を経路に沿ってスイープする。
 //!
 //! 諸元 [`BeltDrive`](出力 `belt_drive`)に掛けた車と巻き付く向きを入れ、組立の「巻き掛けでつなぐ」が
-//! 車どうしの回転の比を結ぶのに読む。鎖・ベルトが経路に沿って進む動きはここでは作らない。
+//! 車どうしの回転の比を結ぶのに読む。経路(ピッチ線)も諸元に入れ、組立の「経路に沿って動かす」が
+//! 鎖の環やベルトの印を車の回転に合わせて進めるのに読む。
 
 use crate::kinds::pulley::VSection;
 use crate::kinds::sprocket::ChainSize;
@@ -23,6 +24,7 @@ use kmb_core::{
     EvalCtx, EvalError, Feature, FeatureId, InputRef, Outputs, Payload, PlanarPath, Plane, Profile,
     ProfileEdge, ProfileLoop, Region, Registry, Segment,
 };
+use kmb_interchange::animation::{DrivePath, PathPiece};
 use kmb_interchange::gear::{BELT_DRIVE_OUTPUT, BeltDrive, BeltKind, BeltWheel};
 use kmb_interchange::{GEAR_OUTPUT, GearKind, GearSpec};
 use serde::{Deserialize, Serialize};
@@ -154,6 +156,34 @@ impl BeltPath {
             s -= l;
         }
         self.pieces[0].at(0.0)
+    }
+
+    /// 組立が経路に沿って動かすのに読む形(閉じた経路)。
+    pub fn drive_path(&self, plane: Plane) -> DrivePath {
+        DrivePath {
+            plane,
+            pieces: self
+                .pieces
+                .iter()
+                .map(|p| match *p {
+                    Piece::Line { a, b } => PathPiece::Line { a, b },
+                    Piece::Arc {
+                        c,
+                        r,
+                        from,
+                        sweep,
+                        ccw,
+                    } => PathPiece::Arc {
+                        c,
+                        r,
+                        from,
+                        sweep,
+                        ccw,
+                    },
+                })
+                .collect(),
+            closed: true,
+        }
     }
 
     /// 名前つきの区間(スイープの経路)。
@@ -870,6 +900,7 @@ impl Feature for Belt {
             crossed: self.crossed,
             length: path.length,
             links,
+            path: Some(path.drive_path(plane)),
         };
         out.insert(BELT_DRIVE_OUTPUT.to_string(), drive.to_value());
         kmb_core::add_warnings(&mut out, warnings);

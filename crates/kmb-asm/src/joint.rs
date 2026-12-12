@@ -355,6 +355,16 @@ pub struct Joint {
     /// 自在継手の十字を動かす(出力の軸の角でなく、入力のピンの軸のまわりの十字の振れ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cross: bool,
+    /// 連動を入り切りするシフトのジョイント(クラッチの動く側のスライダ)。値が `link_gate_at` を
+    /// 越えた時だけ連動し、切れている間は止まる([`anim::LeadGate`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_gate: Option<FeatureId>,
+    /// 連動が入るシフトの値(スライダなら距離、回転なら角度。例: `-1.5 mm`)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link_gate_at: String,
+    /// シフトの値がしきい値以下の時に入る(既定は以上の時)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_gate_below: bool,
 }
 
 impl Exprs for Joint {
@@ -394,6 +404,7 @@ impl Exprs for Joint {
             &mut self.link_follow,
             &mut self.link_lead2,
             &mut self.link_follow2,
+            &mut self.link_gate_at,
         ] {
             if !e.trim().is_empty() {
                 v.push(e);
@@ -676,8 +687,11 @@ impl Joint {
         };
         let (l, h) = (one(d.min, "下限")?, one(d.max, "上限")?);
         let tag = d.tag;
+        // 入り切りが切れている間は欄の値の位置で止まる
         let mut v = match self.lead(ctx)? {
-            Some(l) if key == self.main_key() => self.leader_value(ctx, &l)?,
+            Some(l) if key == self.main_key() && self.engaged(ctx, &l)? => {
+                self.leader_value(ctx, &l)?
+            }
             _ => (d.read)(ctx, d.value, d.what)?,
         };
         if let Some(l) = l
@@ -721,6 +735,40 @@ impl Joint {
     /// 連動するか(連動元を選んである時)。
     pub fn linked(&self) -> Option<FeatureId> {
         self.link_joint.filter(|_| self.drive_by == DriveBy::Link)
+    }
+
+    /// 入り切りのシフトのジョイント(連動する時だけ)。
+    pub fn gated(&self) -> Option<FeatureId> {
+        self.link_gate.filter(|_| self.linked().is_some())
+    }
+
+    /// 連動の入り切り(シフトのジョイントの値としきい値)。入り切りが無ければ `None`。
+    fn gate(&self, ctx: &EvalCtx<'_>) -> Result<Option<anim::LeadGate>, EvalError> {
+        let Some(g) = self.gated() else {
+            return Ok(None);
+        };
+        if Some(g) == self.linked() || Some(g) == self.linked2() {
+            return Err(EvalError::InvalidData(
+                "入り切りのシフトのジョイントが連動元と同じです(クラッチを動かすスライダを選んでください)"
+                    .into(),
+            ));
+        }
+        let shift = self.leader(ctx, g)?;
+        let e = if self.link_gate_at.trim().is_empty() {
+            if shift.slide { "0 mm" } else { "0 deg" }
+        } else {
+            self.link_gate_at.as_str()
+        };
+        let at = if shift.slide {
+            length(ctx, e, "入り切りのしきい値")?
+        } else {
+            angle(ctx, e, "入り切りのしきい値")?
+        };
+        Ok(Some(anim::LeadGate {
+            joint: g,
+            at,
+            below: self.link_gate_below,
+        }))
     }
 
     /// 2 つ目の連動元(連動する時だけ)。
@@ -806,6 +854,7 @@ impl Joint {
             ratio: first,
             second,
             curve: None,
+            gate: self.gate(ctx)?,
         }))
     }
 
@@ -868,6 +917,7 @@ impl Joint {
             ratio: sign,
             second: None,
             curve: Some(curve),
+            gate: self.gate(ctx)?,
         })
     }
 
@@ -882,6 +932,14 @@ impl Joint {
                 "連動元 {joint} は回転かスライダのジョイントではありません"
             ))),
         }
+    }
+
+    /// 連動が今入っているか(入り切りが無ければいつも真)。
+    fn engaged(&self, ctx: &EvalCtx<'_>, l: &anim::Lead) -> Result<bool, EvalError> {
+        let Some(g) = l.gate else {
+            return Ok(true);
+        };
+        Ok(g.engaged(self.leader(ctx, g.joint)?.value))
     }
 
     /// 連動元の今の値から決まるこの値(内部の単位)。
@@ -1160,6 +1218,7 @@ impl Joint {
             bodies: self.bodies.clone(),
             dofs: self.dofs(origin, (z, x, y)),
             lead: self.lead(ctx)?,
+            along: None,
         };
         Ok((m, warnings, Some(drive)))
     }
@@ -1222,6 +1281,9 @@ impl Feature for Joint {
             }
             if let Some(m) = self.link_mech.filter(|_| self.linked().is_some()) {
                 v.push(output(m, anim::LEAD_CURVE_OUTPUT));
+            }
+            if let Some(g) = self.gated() {
+                v.push(output(g, DRIVE_SLOT));
             }
         }
         for i in expr_refs(self)? {
@@ -1389,6 +1451,9 @@ pub fn descriptor() -> Descriptor {
     .field(link(Field::opt_expr("link_follow2", "2 つ目の分の動き").formula()).help("2 つ目の連動元の分で、このジョイントがこれだけ動く(逆向きは負の値。空なら 360 deg か 10 mm)"))
     .field(link(Field::opt_output("link_mech", "連動の形を決める機構", anim::LEAD_CURVE_OUTPUT)).help("ゼネバ車・がんぎ車・カウントホイール・カム・自在継手を選ぶと、比でなく連動元の回る角から機構の式で値を決める(連動元・動く側のジョイントの値が 0 の時が置いた形。連動元の動き・この動きの欄は使わない)"))
     .field(link(Field::bool("link_cross", "自在継手の十字を動かす")).help("連動の形が自在継手の時、出力の軸でなく十字を、入力のピンの軸のまわりに振らせる(入力の軸に乗った回転のジョイントに使う)"))
+    .field(link(Field::opt_output("link_gate", "入り切りのシフト", DRIVE_SLOT)).help("クラッチの動く側を動かすスライダなど、タイムラインで前にあるジョイント。その値がしきい値を越えた時だけ連動し、切れている間は止まる"))
+    .field(link(Field::opt_expr("link_gate_at", "入るシフトの値").formula()).help("シフトのジョイントがこの値以上(下の切り替えで以下)の時に連動が入る(スライダなら距離、回転なら角度。空なら 0)"))
+    .field(link(Field::bool("link_gate_below", "しきい値以下で入る")).help("シフトの値がしきい値以下の時に連動が入る"))
     .no_raw_editor()
 }
 
@@ -1463,6 +1528,9 @@ pub fn new_joint(moving: Part, base: Option<Part>, bodies: Vec<FeatureId>, o: &O
         link_follow2: String::new(),
         link_mech: None,
         link_cross: false,
+        link_gate: None,
+        link_gate_at: String::new(),
+        link_gate_below: false,
     }
 }
 
