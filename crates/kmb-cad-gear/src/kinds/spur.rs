@@ -13,6 +13,9 @@ use crate::tooth::{
 use std::f64::consts::PI;
 
 pub fn outline(p: &Params) -> Result<Outline, String> {
+    if let Some(mate) = p.cycloid {
+        return cycloid(p, mate);
+    }
     if p.teeth < 3 {
         return Err("歯数は 3 以上にしてください".into());
     }
@@ -28,6 +31,32 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
             ("root", [0.0, 0.0], h.tooth.root_radius),
         ],
         warnings: h.warnings,
+        reference_lines: Vec::new(),
+        mate: None,
+    })
+}
+
+/// サイクロイドの歯形([`crate::tooth::cycloid`])。転位と歯先の丸みは持たない。
+fn cycloid(p: &Params, mate: crate::tooth::cycloid::Mate) -> Result<Outline, String> {
+    if p.profile_shift != 0.0 || p.tip_round != 0.0 {
+        return Err("転位係数と歯先の丸みはインボリュートの歯形で指定してください".into());
+    }
+    let (tooth, pitch, warnings) = crate::tooth::cycloid::half(&crate::tooth::cycloid::Cycloid {
+        module: p.module,
+        teeth: p.teeth,
+        mate_teeth: mate.mate_teeth,
+        pin_diameter: mate.pin_diameter,
+        root_round: p.root_round,
+    })?;
+    Ok(Outline {
+        axial: false,
+        edges: ring_of_teeth(&tooth, p.teeth),
+        reference: vec![
+            ("pitch", [0.0, 0.0], pitch),
+            ("tip", [0.0, 0.0], tooth.tip_radius),
+            ("root", [0.0, 0.0], tooth.root_radius),
+        ],
+        warnings,
         reference_lines: Vec::new(),
         mate: None,
     })

@@ -111,6 +111,7 @@ fn wheels_off_the_plane_or_with_tilted_axes_are_errors() {
         chain_pitch: None,
         starts: 1,
         escapement: None,
+        pin_diameter: None,
         mate_teeth: 0,
         shaft_angle: 0.0,
         mechanism: None,

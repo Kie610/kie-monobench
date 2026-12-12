@@ -18,6 +18,18 @@ pub struct Parts {
     pub boss: Option<Profile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spokes: Option<spokes::Arms>,
+    /// 層ごとに押し出す領域(ピン車の円板とピン、フェース歯車の円板と歯)。空でなければ、ボディは
+    /// ほかの領域でなくこれを押し出す。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
+}
+
+/// 輪郭の平面から法線の向きへ `from`〜`to` に押し出す領域。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub profile: Profile,
+    pub from: f64,
+    pub to: f64,
 }
 
 impl Payload for Parts {
@@ -275,6 +287,7 @@ pub fn layout(
         holes.extend(web_hole);
         Parts {
             spokes: None,
+            layers: Vec::new(),
             rim,
             web: Some(with_region(circle("rim:inner", [0.0; 2], rim_inner), holes)),
             boss: (boss_radius > 0.0).then(|| {
@@ -287,6 +300,7 @@ pub fn layout(
     } else {
         Parts {
             spokes: None,
+            layers: Vec::new(),
             rim: profile.clone(),
             web: None,
             boss: None,
@@ -325,6 +339,9 @@ impl Layout {
             if let Some(pads) = &mut arms.root_pads {
                 place(pads);
             }
+        }
+        for layer in &mut self.parts.layers {
+            place(&mut layer.profile);
         }
         self
     }

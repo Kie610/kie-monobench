@@ -453,6 +453,7 @@ pub fn layout(
                 tip_width: p.tip_width,
                 root_pads: (!pads.is_empty()).then(|| make(pads)),
             }),
+            layers: Vec::new(),
         },
     })
 }

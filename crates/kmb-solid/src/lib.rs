@@ -91,6 +91,8 @@ mod gear_tests;
 mod hole_tests;
 mod iges_tests;
 #[cfg(test)]
+mod lantern_face_gear_tests;
+#[cfg(test)]
 mod link_tests;
 mod mesh_import_tests;
 mod modify_tests;
