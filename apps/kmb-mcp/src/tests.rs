@@ -12,7 +12,7 @@ fn temp_root(name: &str) -> std::path::PathBuf {
 fn a_session_edits_the_part_and_rebuilds_the_program() {
     let root = temp_root("edit");
     let mut s = Session::new(root.clone());
-    let st = s.sample(true, false).unwrap();
+    let st = s.sample(true, false, false).unwrap();
     assert_eq!(st["errors"], 0, "{st}");
     let before = s.mass().unwrap()[0]["max"][0].as_f64().unwrap();
     let st = s.set_param("width", "70 mm").unwrap();
@@ -56,7 +56,7 @@ fn a_session_edits_the_part_and_rebuilds_the_program() {
 fn a_broken_reference_is_reported_with_its_reason() {
     let root = temp_root("broken");
     let mut s = Session::new(root.clone());
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     // 形状の側のポケット(押し出しの切り取り)は、加工の側と同じ名前なので ID で探す
     let cut = s.status()["features"]
         .as_array()
@@ -96,7 +96,7 @@ fn every_file_arg_of_every_action_stays_inside_the_allowed_folders() {
     let outside = temp_root("file-args-outside");
     std::fs::write(outside.join("secret.png"), b"x").unwrap();
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let actions = s.work.actions(None);
     let mut checked = 0;
     for a in &actions {
@@ -226,7 +226,7 @@ fn a_link_rewritten_to_point_outside_is_not_read() {
     let outside = temp_root("link-outside-src");
     let name = format!("part.{}", kmb_core::DOCUMENT_EXTENSION);
     let mut part = Session::new(root.clone());
-    part.sample(false, false).unwrap();
+    part.sample(false, false, false).unwrap();
     part.save(Some(&name), true).unwrap();
     // 外にも読めば通る同じ文書を置く(確かめが無ければ読んで差し替えてしまう)
     std::fs::copy(root.join(&name), outside.join(&name)).unwrap();
@@ -265,7 +265,7 @@ fn paths_outside_the_root_and_allowed_folders_are_refused() {
     let extra = temp_root("allow-extra");
     let outside = temp_root("allow-outside");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let e = s
         .export("../escape.stl", None, None, None, false)
         .unwrap_err();
@@ -503,7 +503,7 @@ fn a_step_file_inside_the_root_is_imported_stood_up_and_undone_and_one_outside_i
 #[test]
 fn design_properties_are_set_read_and_undone() {
     let mut s = Session::new(temp_root("props"));
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let set: std::collections::BTreeMap<String, String> = [
         ("title".to_string(), "台座".to_string()),
         ("material".to_string(), "A5052".to_string()),
@@ -536,7 +536,7 @@ fn saved_versions_are_listed_named_and_restored() {
     let root = temp_root("versions");
     let _ = std::fs::remove_dir_all(root.join(".jc"));
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     // タグ・ジャンル・プロジェクトは設計の属性に入る
     let set: std::collections::BTreeMap<String, String> = [
         ("tags".to_string(), "治具, アルミ、治具".to_string()),
@@ -596,7 +596,7 @@ fn types_describe_the_data_of_each_feature() {
 fn module_actions_are_listed_and_run_like_on_the_screen() {
     let root = temp_root("actions");
     let mut s = Session::new(root.clone());
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let setup = s.status()["setups"][0]["id"].as_u64().unwrap();
     let list = s.actions(Some(setup));
     let ids: Vec<&str> = list
@@ -749,7 +749,7 @@ fn settings_and_the_undo_history_are_reachable() {
     assert!(s.set_settings("no.such", &json!({})).is_err());
     assert_eq!(machine(&s.settings())["value"]["rapid_feed"], 1234.0);
     // 取り消しの履歴に、変えたパラメータと値が出る
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     s.set_param("width", "70 mm").unwrap();
     let h = s.history();
     assert_eq!(
@@ -766,7 +766,7 @@ fn settings_and_the_undo_history_are_reachable() {
 #[test]
 fn the_shortest_distance_uses_the_true_shape_and_a_point_can_be_classified() {
     let mut s = Session::new(temp_root("exact"));
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let topo = s.topology(None).unwrap();
     let body = &topo["bodies"][0];
     let id = body["id"].as_u64().unwrap();
@@ -835,7 +835,7 @@ fn the_shortest_distance_uses_the_true_shape_and_a_point_can_be_classified() {
 fn faces_and_edges_are_listed_and_measured_and_a_hole_on_a_curved_face_is_refused() {
     let root = temp_root("measure");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let topo = s.topology(None).unwrap();
     let body = &topo["bodies"][0];
     let id = body["id"].as_u64().unwrap();
@@ -995,7 +995,7 @@ fn faces_and_edges_are_listed_and_measured_and_a_hole_on_a_curved_face_is_refuse
 #[test]
 fn a_batch_refuses_bad_steps_rolls_back_on_failure_and_undoes_as_one() {
     let mut s = Session::new(temp_root("batch"));
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     // --- 受け付けない手があれば何もしない
     let start = s.status();
     for (bad, why) in [
@@ -1099,7 +1099,7 @@ fn a_batch_refuses_bad_steps_rolls_back_on_failure_and_undoes_as_one() {
 #[test]
 fn a_batch_of_value_edits_recomputes_the_shape_once() {
     let mut s = Session::new(temp_root("batch-once"));
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let before = s.recomputes();
     let steps = serde_json::from_value(json!([
         {"tool": "set_param", "args": {"name": "width", "expr": "70 mm"}},
@@ -1175,7 +1175,7 @@ fn an_unknown_tool_in_the_batch_names_the_close_ones() {
 fn a_screenshot_is_a_png_of_the_part_and_can_mark_faces() {
     let root = temp_root("shot");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let arg = |v: Value| -> crate::server::ScreenshotArg { serde_json::from_value(v).unwrap() };
     let (png, info) = s
         .screenshot(&arg(json!({"width": 320, "height": 240})))
@@ -1245,7 +1245,7 @@ fn base64_matches_the_standard_alphabet_and_padding() {
 fn feature_values_are_listed_and_edited_and_param_views_filter_by_body() {
     let root = temp_root("views");
     let mut s = Session::new(root.clone());
-    let st = s.sample(false, false).unwrap();
+    let st = s.sample(false, false, false).unwrap();
     // 機能の値: 板の押し出しの距離(thickness)が出る
     let values = st["values"].as_array().expect("機能の値");
     let plate = values
@@ -1417,7 +1417,7 @@ fn saving_next_to_the_document_open_on_the_screen_is_allowed() {
     }
     let next_to = doc.join("b.kmb").display().to_string();
     let mut s = Session::new(work.clone()).with_data_dir(data.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     // 画面が無い間は断る
     let e = s.save(Some(&next_to), false).unwrap_err();
     assert!(e.message.contains("外"), "{}", e.message);
@@ -1457,7 +1457,7 @@ fn saving_next_to_the_document_open_on_the_screen_is_allowed() {
 fn simulating_without_a_cell_uses_the_same_grid_as_the_screen() {
     let root = temp_root("sim-default");
     let mut s = Session::new(root.clone());
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let mcp = s.simulate(None, None).unwrap();
     let id = s
         .work
@@ -1484,7 +1484,7 @@ fn simulating_without_a_cell_uses_the_same_grid_as_the_screen() {
 fn the_view_is_exported_to_dxf_and_svg() {
     let root = temp_root("export-view");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     for ext in ["dxf", "svg"] {
         let r = s.export(&format!("a.{ext}"), None, Some(&json!("top")), None, false);
         assert!(r.is_ok(), "{ext}: {r:?}");
@@ -1506,7 +1506,7 @@ fn the_view_is_exported_to_dxf_and_svg() {
 fn values_read_in_an_inch_document_round_trip_through_set_value() {
     let root = temp_root("inch-round-trip");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let mut set = std::collections::BTreeMap::new();
     set.insert("units".to_string(), "in".to_string());
     s.properties(&set).unwrap();
@@ -1550,7 +1550,7 @@ fn values_read_in_an_inch_document_round_trip_through_set_value() {
 fn a_binary_file_needs_an_out_path() {
     let root = temp_root("binary-out");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let r = s.run_action("io.export_3mf", None, None, &json!({}), None);
     let e = r.expect_err("3MF は文字にできない");
     assert!(e.message.contains("out"), "{e}");
@@ -1573,7 +1573,7 @@ fn a_binary_file_needs_an_out_path() {
 fn a_face_appearance_is_kept_in_the_3mf() {
     let root = temp_root("3mf-face");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let topo = s.topology(None).unwrap();
     let body = topo["bodies"][0]["id"].as_u64().unwrap();
     let face = topo["bodies"][0]["faces"][0]["name"].clone();
@@ -1605,7 +1605,7 @@ fn a_face_appearance_is_kept_in_the_3mf() {
 fn run_action_checks_the_arguments_against_the_declaration() {
     let root = temp_root("declared-args");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let list = s.actions(None);
     let stl = list
         .as_array()
@@ -1765,7 +1765,7 @@ fn the_render_scene_is_kept_per_document() {
             .map(|g| g["value"]["width"].clone())
             .expect("シーンの設定")
     };
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let r = s
         .set_settings("render.scene", &json!({"width": 800}))
         .unwrap();
@@ -1779,7 +1779,7 @@ fn the_render_scene_is_kept_per_document() {
         serde_json::from_str(&std::fs::read_to_string(root.join("a.json")).unwrap()).unwrap();
     assert_eq!(saved["sections"]["render.scene"]["data"]["width"], 800);
     // 新しい文書は前回使った設定。そこで変えても、前の文書の設定は変わらない
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     assert_eq!(width(&s.settings()), 800);
     s.set_settings("render.scene", &json!({"width": 640}))
         .unwrap();
@@ -1870,7 +1870,7 @@ fn the_ai_moves_features_in_the_timeline() {
 #[test]
 fn the_ai_saves_and_uses_named_views() {
     let mut s = Session::new(temp_root("views"));
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let n0 = s.named_views()["named_views"].as_array().unwrap().len();
     let a: crate::server::SaveViewArg = serde_json::from_value(json!({
         "name": "斜め", "target": [1.0, 2.0, 3.0], "yaw": -60.0, "pitch": 30.0, "roll": 15.0,
@@ -1917,7 +1917,7 @@ fn the_ai_saves_and_uses_named_views() {
 #[test]
 fn the_ai_copies_features_and_links_the_copies_together() {
     let mut s = Session::new(temp_root("paste"));
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let feats = s.status()["features"].as_array().unwrap().clone();
     let pocket = feats
         .iter()
@@ -1969,7 +1969,7 @@ fn the_ai_copies_features_and_links_the_copies_together() {
 #[test]
 fn the_ai_moves_and_duplicates_components() {
     let mut s = Session::new(temp_root("components"));
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let feats = s.status()["features"].as_array().unwrap().clone();
     let pocket = feats
         .iter()
@@ -2038,7 +2038,7 @@ fn the_ai_moves_and_duplicates_components() {
 #[test]
 fn the_ai_activates_a_component_and_new_bodies_go_into_it() {
     let mut s = Session::new(temp_root("active-component"));
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let feats = s.status()["features"].as_array().unwrap().clone();
     let pocket = feats
         .iter()
@@ -2101,7 +2101,7 @@ fn the_ai_activates_a_component_and_new_bodies_go_into_it() {
 fn roll_back_moves_the_timeline_mark_and_refuses_positions_out_of_range() {
     let root = temp_root("roll-back");
     let mut s = Session::new(root);
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let rolled = |st: &Value| {
         st["features"]
             .as_array()
@@ -2134,7 +2134,7 @@ fn roll_back_moves_the_timeline_mark_and_refuses_positions_out_of_range() {
 fn a_mistyped_action_id_suggests_the_close_ones() {
     let root = temp_root("near-action");
     let mut s = Session::new(root);
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let e = s
         .run_action_at("io.exprot_stl", None, None, &json!({}), Some("a.stl"))
         .unwrap_err();
@@ -2146,7 +2146,7 @@ fn a_mistyped_action_id_suggests_the_close_ones() {
 fn sketch_entities_are_found_by_conditions() {
     let root = temp_root("find");
     let mut s = Session::new(root.clone());
-    let st = s.sample(false, false).unwrap();
+    let st = s.sample(false, false, false).unwrap();
     let sketch = st["features"]
         .as_array()
         .unwrap()
@@ -2209,7 +2209,7 @@ fn pack_shares_the_session_and_enforces_the_allowed_output_folder() {
     );
     let root = temp_root("pack");
     let mut s = Session::new(root.clone());
-    s.sample(false, false).unwrap();
+    s.sample(false, false, false).unwrap();
     let before = s.document().to_json();
     let r = s
         .pack("delivery.zip", kmb_session::PackOptions::default())
@@ -2231,7 +2231,7 @@ fn pack_shares_the_session_and_enforces_the_allowed_output_folder() {
 #[test]
 fn the_ai_reads_inertia_and_the_mass_properties_table() {
     let mut s = Session::new(temp_root("inertia"));
-    s.sample(true, false).unwrap();
+    s.sample(true, false, false).unwrap();
     let bodies = s.mass().unwrap();
     let b = &bodies[0];
     let m = b["principal_moments"].as_array().expect("主慣性").clone();

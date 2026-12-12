@@ -144,9 +144,11 @@ impl Session {
     }
 
     /// 基準部品の文書で始める(`cam` なら加工も、`three_d` なら面取り、フィレット、
-    /// 走査線と等高線の仕上げも入れる)。保存先はまだない。
-    pub fn sample(&mut self, cam: bool, three_d: bool) -> Reply {
-        let kind = if three_d {
+    /// 走査線と等高線の仕上げも入れる。`clock` なら時計塔の機械)。保存先はまだない。
+    pub fn sample(&mut self, cam: bool, three_d: bool, clock: bool) -> Reply {
+        let kind = if clock {
+            Sample::ClockTower
+        } else if three_d {
             Sample::Cam3d
         } else if cam {
             Sample::Cam

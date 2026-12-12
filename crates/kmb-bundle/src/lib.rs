@@ -181,16 +181,19 @@ pub enum Sample {
     Cam,
     /// 面取り・フィレットつきの基準部品と 3D の仕上げ
     Cam3d,
+    /// 時計塔の機械(歯車の機能を一通り使い、ジョイントの連動で動く)
+    ClockTower,
 }
 
 impl Sample {
-    pub const ALL: [Sample; 3] = [Sample::Part, Sample::Cam, Sample::Cam3d];
+    pub const ALL: [Sample; 4] = [Sample::Part, Sample::Cam, Sample::Cam3d, Sample::ClockTower];
 
     pub fn label(self) -> &'static str {
         match self {
             Sample::Part => "基準部品",
             Sample::Cam => "基準部品と 2.5D の加工",
             Sample::Cam3d => "基準部品と 3D の仕上げ",
+            Sample::ClockTower => "時計塔の機械",
         }
     }
 
@@ -200,6 +203,8 @@ impl Sample {
             Sample::Part => kmb_samples::reference_document,
             Sample::Cam => kmb_samples::reference_cam_document,
             Sample::Cam3d => kmb_samples::reference_cam_3d_document,
+            // 動きのつなぎを操作で付けるので、モジュールの一式で組む
+            Sample::ClockTower => || kmb_samples::clock_tower_document(&modules()),
         }
     }
 }

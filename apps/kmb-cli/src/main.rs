@@ -156,6 +156,9 @@ enum Command {
         /// 面取りとフィレットを足し、走査線と等高線の 3D 仕上げも入れる(`--cam` を含む)
         #[arg(long = "3d")]
         three_d: bool,
+        /// 基準部品の代わりに、歯車とジョイントの連動で動く時計塔の機械の見本を作る
+        #[arg(long)]
+        clock: bool,
     },
     /// セットアップの G-code を Carvera Air 向けに書き出す(出力先がなければ標準出力)
     Gcode {
@@ -981,14 +984,21 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             }
         }
         Command::Convert { input, out, args } => batch::convert(&input, &out, &args)?,
-        Command::Sample { file, cam, three_d } => {
+        Command::Sample {
+            file,
+            cam,
+            three_d,
+            clock,
+        } => {
             if file.exists() {
                 return Err(Problem::new(
                     ProblemKind::File,
                     format!("{} は既にあります", file.display()),
                 ));
             }
-            let kind = if three_d {
+            let kind = if clock {
+                Sample::ClockTower
+            } else if three_d {
                 Sample::Cam3d
             } else if cam {
                 Sample::Cam
