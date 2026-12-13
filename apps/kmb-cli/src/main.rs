@@ -1195,7 +1195,12 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
 fn main() -> ExitCode {
     // ログとクラッシュ報告を手元に残す(送信しない)。残せなくても動く
     kmb_session::logging::init(kmb_session::default_data_dir().as_deref(), "kmb-cli");
-    log::info!("引数: {:?}", std::env::args().skip(1).collect::<Vec<_>>());
+    // 引数は OS の形のままログに出す(名前が Unicode にならないファイルでも落ちない。パスは clap が
+    // PathBuf のまま受け、文字列の要る引数が変換できなければ clap の誤り = 入力の誤りになる)
+    log::info!(
+        "引数: {:?}",
+        kmb_session::startup::args_for_log(&kmb_session::startup::launch_args())
+    );
     let _crash = kmb_session::default_data_dir().and_then(|d| {
         kmb_session::crash::install(&d, "kmb-cli")
             .map_err(|e| eprintln!("クラッシュ報告を残せません: {e}"))

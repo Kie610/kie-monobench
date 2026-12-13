@@ -10,6 +10,7 @@
 //! - 文書を 1 つ渡された起動は、動いている画面があればその画面へ開く頼みを渡して終える
 //!   ([`file_to_pass`]・[`crate::live::pass_open`])。`--new-window` を付けると渡さずに新しい窓で開く。
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -23,11 +24,30 @@ pub const NEW_WINDOW_ARG: &str = "--new-window";
 /// 起動の引数のうち、動いている画面へ開く頼みとして渡すファイル。引数が在るファイル 1 つだけの時
 /// (エクスプローラーで文書を開いた時の形)に限り、`--` で始まる引数(見本・安全モード・新しい窓など)
 /// があれば渡さない。
-pub fn file_to_pass(args: &[String]) -> Option<PathBuf> {
+pub fn file_to_pass(args: &[OsString]) -> Option<PathBuf> {
     match args {
-        [one] if !one.starts_with("--") && Path::new(one).is_file() => Some(PathBuf::from(one)),
+        [one] if !is_option(one) && Path::new(one).is_file() => Some(PathBuf::from(one)),
         _ => None,
     }
+}
+
+/// 起動の引数(プログラムの名前を除く)。名前が Unicode にならないファイル(古い文字コードの名前など)
+/// でも落ちないよう、OS の形のまま読む(`std::env::args` は Unicode でない引数で止まる)。ファイルの
+/// パスはこのまま渡し、文字列が要る引数だけを呼ぶ側で変換する。
+pub fn launch_args() -> Vec<OsString> {
+    std::env::args_os().skip(1).collect()
+}
+
+/// ログに出す形の引数。Unicode にならない所は置き換えの文字で表す。
+pub fn args_for_log(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// `--` で始まる引数か(名前が Unicode でなくても見分ける)。
+fn is_option(arg: &OsString) -> bool {
+    arg.as_encoded_bytes().starts_with(b"--")
 }
 
 /// 窓が開く前に続けて止まったら、次を安全モードにする回数。
@@ -178,22 +198,36 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("部品.kmb");
         std::fs::write(&f, "{}").unwrap();
-        let file = f.display().to_string();
+        let file = OsString::from(&f);
         assert_eq!(
             super::file_to_pass(std::slice::from_ref(&file)),
             Some(f.clone())
         );
         assert_eq!(super::file_to_pass(&[]), None);
         assert_eq!(
-            super::file_to_pass(&[d.join("無い.kmb").display().to_string()]),
+            super::file_to_pass(&[d.join("無い.kmb").into_os_string()]),
             None
         );
-        assert_eq!(super::file_to_pass(&[d.display().to_string()]), None);
+        assert_eq!(super::file_to_pass(&[d.clone().into_os_string()]), None);
         assert_eq!(
-            super::file_to_pass(&[super::NEW_WINDOW_ARG.to_string(), file.clone()]),
+            super::file_to_pass(&[super::NEW_WINDOW_ARG.into(), file.clone()]),
             None
         );
         assert_eq!(super::file_to_pass(&["--sample".into()]), None);
+        // 名前が Unicode にならないファイルも渡せる(ログには置き換えの文字で出る)
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let mut b = d.join("古い名前").into_os_string().into_vec();
+            b.push(0xff);
+            let odd = OsString::from_vec(b);
+            std::fs::write(&odd, "{}").unwrap();
+            assert_eq!(
+                super::file_to_pass(std::slice::from_ref(&odd)),
+                Some(PathBuf::from(&odd))
+            );
+            assert!(super::args_for_log(&[odd])[0].ends_with('\u{FFFD}'));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

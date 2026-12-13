@@ -879,3 +879,57 @@ fn a_ring_mechanism_sample_is_turned_and_read_from_the_cli() {
         .unwrap_or_else(|| panic!("閉じるジョイントの行が無い: {out}"));
     assert!(line.contains("輪が閉じません"), "{out}");
 }
+
+/// Unicode にならない名前(Linux は不正な UTF-8 のバイト、Windows は対にならない代用の符号)。
+fn not_unicode(name: &str) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut b = name.as_bytes().to_vec();
+        b.push(0xff);
+        std::ffi::OsString::from_vec(b)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut w: Vec<u16> = name.encode_utf16().collect();
+        w.push(0xD800);
+        std::ffi::OsString::from_wide(&w)
+    }
+}
+
+/// 確かめること: 名前が Unicode にならないファイルを渡されても落ちず、在れば開き、無ければ
+/// ファイルの誤り(5)で終える。鍵など文字列の要る引数が Unicode でなければ入力の誤り(1)。
+#[test]
+fn a_file_whose_name_is_not_unicode_does_not_crash() {
+    let d = temp_dir("not-unicode");
+    ok(&d, &["sample", "a.json"]);
+    let run = |args: &[std::ffi::OsString]| {
+        Command::new(env!("CARGO_BIN_EXE_kmb"))
+            .args(args)
+            .current_dir(&d)
+            .env("XDG_DATA_HOME", d.join("data"))
+            .env("APPDATA", d.join("data"))
+            .output()
+            .expect("kmb を起動できる")
+    };
+    let odd = not_unicode("部品");
+    let missing = run(&["actions".into(), odd.clone()]);
+    assert_eq!(
+        missing.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    // 在るファイルは開ける(Windows でも対にならない代用の符号の名前は作れる)
+    std::fs::copy(d.join("a.json"), d.join(&odd)).unwrap();
+    let opened = run(&["actions".into(), odd.clone()]);
+    assert_eq!(
+        opened.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&opened.stderr)
+    );
+    let key = run(&["run".into(), "a.json".into(), odd]);
+    assert_eq!(key.status.code(), Some(1));
+}
