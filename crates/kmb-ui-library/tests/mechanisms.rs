@@ -1,6 +1,6 @@
 //! 確かめること: 開始画面の「見本とはじめての手順」から見本「カム・自在継手・クラッチ・巻き掛け」を開くと、
-//! 再計算が誤り無く終わる。作業空間をアニメーションに替えて「再生」を押し、少し進めて「止める」を押すと、
-//! 止めた時刻で従節がカムの回った角の線図の値だけ上がっている。操作は MCP の ui_* の道具だけで行う。
+//! 再計算が誤り無く終わる。作業空間をアニメーションに替えて「再生」を押し、「止める」を押すと時刻が
+//! 進んで止まっている。カムが 1 回りする段の途中の時刻で、従節がカムの回った角の線図の値だけ上がっている。操作は MCP の ui_* の道具だけで行う。
 
 use egui_kittest::Harness;
 use kmb_core::FeatureId;
@@ -107,19 +107,26 @@ fn the_mechanism_sample_plays_and_the_follower_rises_by_the_cam_diagram() {
     click(&mut h, &dir.0, "作業空間: 設計");
     click(&mut h, &dir.0, "アニメーション");
     click(&mut h, &dir.0, "再生");
-    // 段は 10 秒が 3 つなので、押してすぐ止めれば途中で止まる
     assert!(h.state().is_animation_playing());
     click(&mut h, &dir.0, "止める");
     assert!(!h.state().is_animation_playing());
-    let t = h.state().animation_time();
+    let played = h.state().animation_time();
+    assert!(played > 0.0, "再生で時刻が進む: {played} 秒");
+
+    // 止めた時刻は押す間に実際に過ぎた時間で決まり、実行機の混み具合で変わる(10〜20 秒だとカムは
+    // 1 段目の終わりの 360° にいて動きが無い)。置き方は、1 段目(カムの 1 回り)の途中の決めた時刻で確かめる
     let data = h.state().document().data();
     let steps = kmb_interchange::animation::steps(data);
     assert!(
-        t > 0.0 && t < kmb_interchange::animation::duration(&steps),
-        "途中で止まる: {t} 秒"
+        matches!(
+            steps.first().map(|s| &s.kind),
+            Some(kmb_interchange::animation::StepKind::Drive { .. })
+        ),
+        "1 段目はカムの軸の動き"
     );
+    let t = steps[0].seconds * 0.3;
 
-    // 止めた時刻の置き方: 従節は +Y へ、カムの回った角の線図の値だけ上がっている
+    // その時刻の置き方: 従節は +Y へ、カムの回った角の線図の値だけ上がっている
     let modules = kmb_bundle::modules();
     let report = h.state().report();
     let poses = kmb_interchange::animation::poses(data, &modules.registry, report, &steps, t);
