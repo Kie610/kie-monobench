@@ -402,13 +402,14 @@ fn main() -> Result<(), String> {
     // ログとクラッシュ報告を手元に残す(送信しない)。残せなくても動く
     kmb_session::logging::init(kmb_session::default_data_dir().as_deref(), "kie-monobench");
     timing.mark("ログを始める");
-    log::info!("引数: {:?}", std::env::args().skip(1).collect::<Vec<_>>());
+    // 起動の引数は OS の形のまま読む(名前が Unicode にならないファイルでも落ちない)
+    let mut args = startup::launch_args();
+    log::info!("引数: {:?}", startup::args_for_log(&args));
     let _crash = kmb_session::default_data_dir().and_then(|d| {
         kmb_session::crash::install(&d, "kie-monobench")
             .map_err(|e| eprintln!("クラッシュ報告を残せません: {e}"))
             .ok()
     });
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut safe_mode = startup::env_on(std::env::var(startup::SAFE_MODE_ENV).ok().as_deref());
     if let Some(i) = args.iter().position(|a| a == "--safe-mode") {
         args.remove(i);

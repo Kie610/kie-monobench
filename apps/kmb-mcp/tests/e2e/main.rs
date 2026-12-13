@@ -5,6 +5,7 @@
 //! `JC_BLESS=1 cargo nextest run -p kmb-mcp --test e2e` で書き直し、差分を読んでからコミットする。
 //! 小数は 0.0015 までの違いを許す(PC とクラウドで C++ の丸めが違っても通るように)。
 
+mod args;
 mod golden;
 
 use kmb_mcp::Session;
