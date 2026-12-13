@@ -359,15 +359,15 @@ pub fn clock_tower_document(modules: &Modules) -> Document {
     }
 }
 
-/// 文書を計算し直しながら操作を順に実行する。
-struct Runner<'a> {
-    doc: Document,
-    modules: &'a Modules,
-    report: RecomputeReport,
+/// 文書を計算し直しながら操作を順に実行する(機構の見本も使う)。
+pub(crate) struct Runner<'a> {
+    pub(crate) doc: Document,
+    pub(crate) modules: &'a Modules,
+    pub(crate) report: RecomputeReport,
 }
 
 impl<'a> Runner<'a> {
-    fn new(doc: Document, modules: &'a Modules) -> Result<Self, String> {
+    pub(crate) fn new(doc: Document, modules: &'a Modules) -> Result<Self, String> {
         let mut r = Runner {
             doc,
             modules,
@@ -424,8 +424,37 @@ impl<'a> Runner<'a> {
             .ok_or_else(|| "つめの支点の穴が見つかりません".into())
     }
 
+    /// 機能 `id` の出力 `key` の諸元。
+    pub(crate) fn output<T: kmb_core::Payload>(
+        &self,
+        id: FeatureId,
+        key: &str,
+    ) -> Result<T, String> {
+        let cx = Context::new(
+            self.doc.data(),
+            &self.report,
+            &self.modules.registry,
+            &self.modules.kernel,
+        );
+        cx.output(id, key)
+            .and_then(T::from_value)
+            .ok_or_else(|| format!("機能 {} が {key} を出しません", id.0))
+    }
+
+    /// ボディ `root` の今の外形の箱(最小, 最大)。
+    pub(crate) fn bounds(&self, root: FeatureId) -> Result<([f64; 3], [f64; 3]), String> {
+        let data = self.doc.data();
+        let reg = &self.modules.registry;
+        let shape = kmb_core::visible_bodies(data, reg, &self.report)
+            .into_iter()
+            .find(|(id, _)| kmb_core::body_root(data, reg, *id) == root)
+            .ok_or_else(|| format!("機能 {} のボディが見えません", root.0))?
+            .1;
+        self.modules.kernel.bounds(shape).map_err(|e| e.to_string())
+    }
+
     /// アニメーションの段の長さを全部 `seconds` 秒にする。
-    fn set_seconds(&mut self, seconds: f64) -> Result<(), String> {
+    pub(crate) fn set_seconds(&mut self, seconds: f64) -> Result<(), String> {
         let data = self.doc.data();
         let steps = kmb_interchange::animation::steps(data)
             .into_iter()
@@ -442,7 +471,7 @@ impl<'a> Runner<'a> {
     }
 
     /// 機能を 1 つ足して計算し直す(動きのつなぎを持たない物だけ)。
-    fn insert(&mut self, type_id: &str, name: &str, data: Value) -> Result<(), String> {
+    pub(crate) fn insert(&mut self, type_id: &str, name: &str, data: Value) -> Result<(), String> {
         self.doc
             .apply_edits(
                 name,
@@ -456,9 +485,20 @@ impl<'a> Runner<'a> {
         self.recompute()
     }
 
-    fn run(&mut self, id: &str, args: Value) -> Result<(), String> {
+    pub(crate) fn run(&mut self, id: &str, args: Value) -> Result<(), String> {
+        self.run_on(id, args, None)
+    }
+
+    /// 機能 `selected` を選んだ状態で操作を実行する(右クリックの操作)。
+    pub(crate) fn run_on(
+        &mut self,
+        id: &str,
+        args: Value,
+        selected: Option<FeatureId>,
+    ) -> Result<(), String> {
         let cx = Context {
             args: &args,
+            selected,
             ..Context::new(
                 self.doc.data(),
                 &self.report,
