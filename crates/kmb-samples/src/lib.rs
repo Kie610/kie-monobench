@@ -10,6 +10,7 @@ mod clock;
 mod drawing;
 mod edges;
 pub mod linkage;
+mod mech;
 mod nest;
 pub use drawing::{
     drawing_assembly_document, drawing_box_document, drawing_cylinder_document,
@@ -28,6 +29,7 @@ pub use edges::{
     corner_document, cylinder_cut_from_bottom_document, fillet_then_chamfer_document, look_document,
 };
 pub use linkage::{four_bar_document, slider_crank_document};
+pub use mech::{CAM_DIAGRAM, Mechanisms, mechanisms, mechanisms_document};
 pub use sample::{ReferencePart, reference_part, reference_values};
 pub use sketch::{sample_document, sketch_dims_document, sketch_tools_document};
 pub use sweep::{SweepLoftSample, sweep_loft_document, sweep_loft_sample};
@@ -83,6 +85,8 @@ mod linkage_tests;
 mod machine_tests;
 #[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod mech_tests;
 #[cfg(test)]
 mod nest_tests;
 #[cfg(test)]

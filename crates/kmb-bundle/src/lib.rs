@@ -183,10 +183,18 @@ pub enum Sample {
     Cam3d,
     /// 時計塔の機械(歯車の機能を一通り使い、ジョイントの連動で動く)
     ClockTower,
+    /// 歯車以外の機構(カム・自在継手・クラッチ・鎖・ベルトを、ジョイントの連動で動かす)
+    Mechanisms,
 }
 
 impl Sample {
-    pub const ALL: [Sample; 4] = [Sample::Part, Sample::Cam, Sample::Cam3d, Sample::ClockTower];
+    pub const ALL: [Sample; 5] = [
+        Sample::Part,
+        Sample::Cam,
+        Sample::Cam3d,
+        Sample::ClockTower,
+        Sample::Mechanisms,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -194,6 +202,7 @@ impl Sample {
             Sample::Cam => "基準部品と 2.5D の加工",
             Sample::Cam3d => "基準部品と 3D の仕上げ",
             Sample::ClockTower => "時計塔の機械",
+            Sample::Mechanisms => "カム・自在継手・クラッチ・巻き掛け",
         }
     }
 
@@ -205,6 +214,7 @@ impl Sample {
             Sample::Cam3d => kmb_samples::reference_cam_3d_document,
             // 動きのつなぎを操作で付けるので、モジュールの一式で組む
             Sample::ClockTower => || kmb_samples::clock_tower_document(&modules()),
+            Sample::Mechanisms => || kmb_samples::mechanisms_document(&modules()),
         }
     }
 }
