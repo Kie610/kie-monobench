@@ -440,38 +440,34 @@ mod tests {
 
     #[test]
     fn a_fake_3d_mouse_turns_the_design_view_until_it_is_turned_off() {
-        let m = kmb_ui_mouse3d::Mouse3d::fake();
-        // 報告 2 = 回転。ひねりをいっぱいに
-        m.feed(&[2, 0, 0, 0, 0, 0xA2, 0xFE]);
+        // 作り物の時計は止まっていて、進めた分だけ進む(手を放した扱いが実行機の混み具合に左右されない)
         let ws = Workspace::new(
             kmb_samples::reference_document(),
             None,
             kmb_bundle::modules(),
         )
-        .with_mouse3d(m);
+        .with_mouse3d(kmb_ui_mouse3d::Mouse3d::fake());
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1200.0, 800.0))
             .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
         h.run();
+        fn device<'h>(h: &'h egui_kittest::Harness<'_, Workspace>) -> &'h kmb_ui_mouse3d::Mouse3d {
+            h.state().win.mouse3d.as_ref().unwrap()
+        }
         let yaw0 = h.state().cur.camera.yaw;
-        h.state_mut()
-            .win
-            .mouse3d
-            .as_ref()
-            .unwrap()
-            .feed(&[2, 0, 0, 0, 0, 0xA2, 0xFE]);
-        h.run();
+        // 報告 2 = 回転。ひねりをいっぱいに
+        device(&h).feed(&[2, 0, 0, 0, 0, 0xA2, 0xFE]);
+        h.step();
         let yaw1 = h.state().cur.camera.yaw;
         assert!((yaw1 - yaw0).abs() > 1e-4, "回った: {yaw0} → {yaw1}");
+        // 手を放すと止まる
+        device(&h).advance(kmb_ui_mouse3d::report::RELEASE_AFTER);
+        h.run();
+        let yaw2 = h.state().cur.camera.yaw;
         // 切ると動かない
         h.state_mut().win.layout.mouse3d.enabled = false;
-        h.state_mut()
-            .win
-            .mouse3d
-            .as_ref()
-            .unwrap()
-            .feed(&[2, 0, 0, 0, 0, 0xA2, 0xFE]);
+        device(&h).feed(&[2, 0, 0, 0, 0, 0xA2, 0xFE]);
         h.run();
-        assert_eq!(h.state().cur.camera.yaw, yaw1);
+        assert_eq!(h.state().cur.camera.yaw, yaw2);
     }
 }

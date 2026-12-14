@@ -1741,6 +1741,7 @@ mod tests {
 
     #[test]
     fn fake_mouse3d_axes_use_the_navigation_curve_and_do_not_steal_buttons() {
+        // 作り物の時計は止まっているので、間の組み立てに時間がかかっても手を放した扱いにならない
         let device = kmb_ui_mouse3d::Mouse3d::fake();
         device.feed(&[2, 0, 0, 0, 0, 0xA2, 0xFE]);
         device.feed(&[3, 1, 0, 0, 0]);
