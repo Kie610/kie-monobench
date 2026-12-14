@@ -202,6 +202,9 @@ impl Workspace {
                         requested.material,
                         || c.cancelled(),
                     )
+                    .map(|b| {
+                        b.map(|b| b.with_face_area(kernel, requested.shape, &requested.pick.face))
+                    })
                     .map_err(ReadError::Kernel)
                 }))
                 .unwrap_or(Err(ReadError::Panicked));

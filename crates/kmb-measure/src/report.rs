@@ -66,8 +66,15 @@ pub(crate) fn deg(r: f64) -> String {
     format!("{:.2}°", r.to_degrees())
 }
 
-/// 1 つ選んだ時の値。
+/// 1 つ選んだ時の値(面積は網で数えた値)。
 pub fn describe(g: &Geo) -> Vec<(String, String)> {
+    describe_face(g, None)
+}
+
+/// 1 つ選んだ時の値。面なら `exact_area` に形そのもので求めた面積(カーネルが答えた時)を渡すと、
+/// 網で数えた面積の代わりに出す(網の弦は曲面の内側を通るので、網の面積は本当の値より小さい)。
+/// 円柱の面は、形そのものの面積がある時だけ面積の行を足す。
+pub fn describe_face(g: &Geo, exact_area: Option<f64>) -> Vec<(String, String)> {
     let row = |k: &str, v: String| (k.to_string(), v);
     match &g.kind {
         Kind::Point(p) => vec![row("位置 X, Y, Z", xyz(*p))],
@@ -103,16 +110,22 @@ pub fn describe(g: &Geo) -> Vec<(String, String)> {
             if !c.closed {
                 v.push(row("回る角度", deg(c.sweep)));
             }
+            if let Some(a) = exact_area {
+                v.push(row("面積", area(a)));
+            }
             v
         }
         Kind::Curve { length } => vec![row("長さ(網で)", mm(*length))],
         Kind::Plane {
             normal, area: a, ..
         } => vec![
-            row("面積", area(*a)),
+            row("面積", area(exact_area.unwrap_or(*a))),
             row("向き(法線)", numbers(*normal).replace(".000", "")),
         ],
-        Kind::Surface { area: a } => vec![row("面積(網で)", area(*a))],
+        Kind::Surface { area: a } => vec![match exact_area {
+            Some(e) => row("面積", area(e)),
+            None => row("面積(網で)", area(*a)),
+        }],
     }
 }
 
@@ -437,6 +450,9 @@ pub struct BodyFacts {
     pub sheet: bool,
     /// 付けた物理材料の名前と密度(g/cm³)。あれば質量も出す
     pub material: Option<(String, f64)>,
+    /// 選んだ面の、形そのもので求めた面積(mm²。[`BodyFacts::with_face_area`])。無ければ面積の行は
+    /// 網で数えた値になる
+    pub face_area: Option<f64>,
 }
 
 impl BodyFacts {
@@ -484,7 +500,23 @@ impl BodyFacts {
             props,
             sheet,
             material,
+            face_area: None,
         }))
+    }
+
+    /// 選んだ面 `face` の面積を、表示用の網でなく形そのもの(カーネルの面の上の積分)で求めて持つ。
+    /// カーネルが形のままで求められない時は持たない(面積の行は網で数えた値と示す)。
+    pub fn with_face_area(
+        mut self,
+        kernel: &dyn kmb_core::Kernel,
+        shape: kmb_core::ShapeHandle,
+        face: &str,
+    ) -> Self {
+        self.face_area = kernel
+            .face_area(shape, face)
+            .ok()
+            .filter(|a| a.is_finite() && *a > 0.0);
+        self
     }
 
     /// 行(体積・表面積・外形・重心、材料があれば材料と質量と、求められれば主慣性モーメント)。
@@ -548,8 +580,8 @@ impl BodyFacts {
 }
 
 /// 選んだ物(1〜2 つ)を測った結果。画面の測る道具の窓と MCP の `measure` が同じ行を出す。
-/// 1 つなら形の値(長穴の端なら長穴の寸法も)、面を 1 つなら `body`(そのボディの体積・表面積・外形。
-/// 呼ぶ側がカーネルで求める)も足す。2 つなら [`compare`]。網が変わって見つからない物は飛ばす。
+/// 1 つなら形の値(長穴の端なら長穴の寸法も)、面を 1 つなら `body`(そのボディの体積・表面積・外形と、
+/// 選んだ面の形そのものの面積。呼ぶ側がカーネルで求める)も足す。2 つなら [`compare`]。網が変わって見つからない物は飛ばす。
 pub fn measure(
     scene: &(impl Meshes + ?Sized),
     picks: &[Target],
@@ -592,7 +624,8 @@ pub fn measure_exact(
     };
     match geos.as_slice() {
         [g] => {
-            let mut rows = describe(g);
+            // 面を 1 つなら、呼ぶ側が形そのもので求めた面積(無ければ網で数えた値)
+            let mut rows = describe_face(g, body.as_ref().and_then(|b| b.face_area));
             let mut report = Report::default();
             if let Some(s) = slot {
                 rows.extend(describe_slot(&s));
