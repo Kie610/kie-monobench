@@ -8,6 +8,7 @@ use kmb_core::{
     Context, FeatureId, Outcome, ShapeHandle, Table, TableColumn, TableMark, TableOption,
     body_labels, body_root,
 };
+use kmb_format::csv;
 use serde::Serialize;
 
 mod cylinder;
@@ -660,25 +661,17 @@ pub fn bom_table(rows: &[BomRow]) -> Table {
     }
 }
 
-/// CSV の 1 つの値(RFC 4180)。
-fn cell(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-/// 部品表の CSV(RFC 4180。表計算ソフトが UTF-8 と分かるように頭に BOM を付ける)。
+/// 部品表の CSV(RFC 4180。表計算ソフトが UTF-8 と分かるように頭に BOM を付ける)。名前と材料は
+/// 文字の欄として書き、頭が式の記号なら表計算ソフトが式にしないよう守る([`kmb_format::csv`])。
 pub fn bom_csv(rows: &[BomRow]) -> String {
     let mut t =
         String::from("\u{feff}番号,名前,数,材料,長さ(mm),幅(mm),厚さ(mm),体積(cm3),質量(g)\r\n");
     for (i, r) in rows.iter().enumerate() {
         let line = [
             (i + 1).to_string(),
-            cell(&r.names.join("、")),
+            csv::text(&r.names.join("、")),
             r.count.to_string(),
-            cell(&r.material),
+            csv::text(&r.material),
             format!("{:.1}", r.size[0]),
             format!("{:.1}", r.size[1]),
             format!("{:.1}", r.size[2]),

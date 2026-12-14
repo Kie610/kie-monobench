@@ -13,6 +13,7 @@ layer = "cad"
 kmb-look.workspace = true
 kmb-core.workspace = true
 kmb-interchange.workspace = true
+kmb-format.workspace = true
 kmb-cad.workspace = true
 kmb-sketch-solver.workspace = true
 serde.workspace = true

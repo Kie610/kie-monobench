@@ -153,6 +153,23 @@ fn bom_csv_quotes_names_and_leaves_unknown_mass_empty() {
     assert_eq!(lines[2], "2,ボディ3,1,,10.0,10.0,10.0,1.000,");
 }
 
+/// 部品表の CSV: 頭が式の記号の名前・材料には `'` が付き、表計算ソフトで式として動かない。
+#[test]
+fn bom_csv_guards_leading_formula_marks() {
+    let rows = vec![BomRow {
+        names: vec!["=1+1".into()],
+        kind: "ボディ".into(),
+        count: 1,
+        material: "@SUM(A1)".into(),
+        size: [10.0, 10.0, 10.0],
+        volume: 1000.0,
+        mass: None,
+    }];
+    let csv = bom_csv(&rows);
+    let lines: Vec<&str> = csv.trim_end().split("\r\n").collect();
+    assert_eq!(lines[1], "1,'=1+1,1,'@SUM(A1),10.0,10.0,10.0,1.000,");
+}
+
 /// 部品表の表: 列の鍵と既定で出す列。合計質量は数を掛け、質量の無い行は空。文は既定の列だけで、
 /// 数の列は右に寄せる。
 #[test]

@@ -14,6 +14,7 @@ use kmb_core::{
     Document, DocumentData, FeatureId, Op, Param, ParamKey, ParamStatus, ParamUnit,
     RecomputeReport, Registry, Transaction,
 };
+use kmb_format::csv;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -153,10 +154,18 @@ pub fn export(name: &str, rows: Vec<Row>, format: Format) -> String {
         })
         .expect("表の行は必ず JSON にできる"),
         Format::Csv => {
-            let mut out = csv_line(COLUMNS.iter().map(|c| c.to_string()));
+            let mut out = csv_line(COLUMNS.iter().map(|c| csv::text(c)));
             for r in rows {
+                // 計算した値だけが数の欄。式・名前・コメントは利用者が書いた文字なので、
+                // 表計算ソフトが式にしないよう頭の記号を守る
                 out.push_str(&csv_line([
-                    r.kind, r.row, r.label, r.expr, r.value, r.unit, r.comment,
+                    csv::text(&r.kind),
+                    csv::text(&r.row),
+                    csv::text(&r.label),
+                    csv::text(&r.expr),
+                    csv::number(&r.value),
+                    csv::text(&r.unit),
+                    csv::text(&r.comment),
                 ]));
             }
             out
@@ -164,18 +173,9 @@ pub fn export(name: &str, rows: Vec<Row>, format: Format) -> String {
     }
 }
 
+/// 書き終えた欄(`kmb_format::csv` で囲み・守りを済ませた物)を 1 行にする。
 fn csv_line(cells: impl IntoIterator<Item = String>) -> String {
-    let cells: Vec<String> = cells
-        .into_iter()
-        .map(|c| {
-            if c.contains([',', '"', '\n', '\r']) || c.starts_with(' ') || c.ends_with(' ') {
-                format!("\"{}\"", c.replace('"', "\"\""))
-            } else {
-                c
-            }
-        })
-        .collect();
-    format!("{}\r\n", cells.join(","))
+    format!("{}\r\n", cells.into_iter().collect::<Vec<_>>().join(","))
 }
 
 /// CSV を欄の並びにする(二重引用符で囲んだ欄の中のカンマ・改行・`""` を扱う)。
@@ -252,8 +252,11 @@ pub fn parse(text: &str, format: Format) -> Result<Vec<Row>, String> {
                 return Err("CSV の 1 行目に row と expr の列がありません".into());
             };
             let (kind, unit, comment) = (col("kind"), col("unit"), col("comment"));
+            // 書き出しが文字の欄の頭に付けた `'` を外して元の文字に戻す
             let get = |r: &[String], i: Option<usize>| {
-                i.and_then(|i| r.get(i)).cloned().unwrap_or_default()
+                i.and_then(|i| r.get(i))
+                    .map(|c| csv::read_text(c).to_string())
+                    .unwrap_or_default()
             };
             Ok(recs
                 .map(|r| Row {
@@ -535,6 +538,35 @@ mod tests {
             parse("name,value\nw,1", Format::Csv).is_err(),
             "row と expr の列が要る"
         );
+    }
+
+    /// 確かめること: 頭が式の記号の文字の欄には `'` が付き、計算した値の負の数は数のまま書かれ、
+    /// 読み戻すと `'` が外れて元の行に戻る。
+    #[test]
+    fn csv_guards_leading_formula_marks_and_reads_them_back() {
+        let rows = vec![Row {
+            kind: "param".into(),
+            row: "w".into(),
+            expr: "-d1".into(),
+            value: "-5".into(),
+            comment: "=HYPERLINK(\"x\")".into(),
+            ..Row::default()
+        }];
+        let text = export("表", rows.clone(), Format::Csv);
+        let line = text.lines().nth(1).unwrap();
+        assert_eq!(line, "param,w,,'-d1,-5,,\"'=HYPERLINK(\"\"x\"\")\"");
+        let back = parse(&text, Format::Csv).unwrap();
+        assert_eq!(back[0].expr, "-d1");
+        assert_eq!(back[0].comment, "=HYPERLINK(\"x\")");
+        // 式の `-5` も数として読まれるのでそのまま書く
+        let rows = vec![Row {
+            row: "w".into(),
+            expr: "-5".into(),
+            ..Row::default()
+        }];
+        let text = export("表", rows.clone(), Format::Csv);
+        assert_eq!(text.lines().nth(1).unwrap(), ",w,,-5,,,");
+        assert_eq!(parse(&text, Format::Csv).unwrap(), rows);
     }
 
     #[test]
