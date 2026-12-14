@@ -1,24 +1,30 @@
 //! 測る道具の計算。表示用の網(どのカーネルの形でも、STEP の形でも同じ)から点・辺・面を取り出し、
 //! 1 つなら座標・長さ・径・面積、2 つなら最短の距離・ΔX/ΔY/ΔZ・角度を出す。
 //! 画面(kmb-ui の測る道具)と、画面を持たない作業(kmb-session の `Headless`、MCP の `measure`)が
-//! 同じ計算を使う。egui にもカーネルにも依存しない(網は [`Meshes`] で受け取る)。
+//! 同じ計算を使う。egui にも、どのカーネルの作りにも依存しない(網は [`Meshes`] で受け取る)。
 //!
 //! 平らな面と直線の辺は網が形そのものなので、値は形の値と同じ(f32 の丸めの分だけずれる)。
 //! 曲面と円の辺の距離は網の細かさ(表示の許容差 0.05 mm)の分だけ大きめに出ることがあるので、
 //! 円の辺は網の点から円を求め直して径・中心を出す(網の点は円の上にある)。
 //! 円柱の面(穴の壁)も網の点から軸と径を求め、穴は中心(円の辺)か軸(円柱の面)から測る。
+//! 2 つの間の最短は、カーネルを渡せば([`measure_exact`])網で見つけた近い所から形そのもので詰める。
+//! 点がボディの内か外かを聞く操作([`PointCommands`])も持つ。
 
 use kmb_core::kernel::{cross, dot};
 use kmb_core::{FacePick as Pick, FeatureId, Kernel, MassProps, Mesh, ShapeHandle};
 use serde::Serialize;
 
 mod closest;
+mod exact;
 mod fit;
+mod point;
 mod report;
 mod slot;
 
 pub use closest::*;
+pub use exact::*;
 pub use fit::*;
+pub use point::{POINT_SIDE, PointCommands};
 pub use report::*;
 pub use slot::*;
 
@@ -407,5 +413,7 @@ pub fn resolve(scene: &(impl Meshes + ?Sized), t: &Target) -> Option<Geo> {
     }
 }
 
+#[cfg(test)]
+mod exact_tests;
 #[cfg(test)]
 mod tests;

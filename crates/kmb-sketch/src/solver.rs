@@ -81,6 +81,50 @@ pub struct Solution {
     pub measured: BTreeMap<ConstraintId, f64>,
 }
 
+/// 全体と、自由な要素ごとの自由度。要素が同じ動きを分け合うので、各要素の数は加算できない。
+#[derive(Debug, Clone, PartialEq)]
+pub struct FreedomReport {
+    pub dof: usize,
+    pub entities: BTreeMap<EntityId, usize>,
+}
+
+/// 解けた位置で、各要素が持つ自由な動きの数を調べる。
+pub fn freedom_report(
+    sketch: &Sketch,
+    sol: &Solution,
+    values: &HashMap<ConstraintId, f64>,
+) -> Result<FreedomReport, SketchError> {
+    let mut solved = sketch.clone();
+    solved.adopt_solution(sol);
+    let sys = build(&solved, values)?;
+    let space = Factor::new(
+        &sparse_jacobian(&sys.equations, &sys.x0),
+        sys.x0.len(),
+        None,
+    );
+    let rank = space.rank();
+    let dof = sys.x0.len() - rank;
+    let mut entities = BTreeMap::new();
+    if dof > 0 {
+        for (id, vars) in &sys.entity_vars {
+            if sol.fixed.contains(id) {
+                continue;
+            }
+            // 要素の変数を全部固定した時に増える階数が、その要素へ現れる自由な動きの次元。
+            // 動ける座標の数とは異なる(円周上を動く点は x/y が変わっても自由度は 1)。
+            let mut fixed = space.clone();
+            for &v in vars {
+                fixed.add(&vec![(v, 1.0)]);
+            }
+            let count = fixed.rank() - rank;
+            if count > 0 {
+                entities.insert(*id, count);
+            }
+        }
+    }
+    Ok(FreedomReport { dof, entities })
+}
+
 /// 何も描いていないスケッチの状態の言葉。画面・CLI・AI で同じにする(動く物が無いだけで
 /// 「完全拘束」と出すと、描き終えたと思わせる)。
 pub const NO_SHAPE: &str = "まだ形がありません";
@@ -396,6 +440,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
     };
     let mut equations = Vec::new();
     let mut traits = Vec::new();
+    let mut guards: Vec<Guard> = b.points.values().map(|&p| Guard::Within(p)).collect();
     for e in &sketch.entities {
         let owner = e.id().to_string();
         match e {
@@ -404,6 +449,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 let (pa, pb) = (b.point(&owner, *a)?, b.point(&owner, *end)?);
                 entity_vars.insert(*id, vec![pa.0, pa.0 + 1, pb.0, pb.0 + 1]);
                 traits.push(Trait::Direction(pa, pb));
+                guards.push(Guard::Span(pa, pb));
             }
             Entity::Circle {
                 id, center, radius, ..
@@ -413,6 +459,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 b.radii.insert(*id, Radius::Var(x0.len()));
                 entity_vars.insert(*id, vec![c.0, c.0 + 1, x0.len()]);
                 traits.push(Trait::Positive(x0.len()));
+                guards.push(Guard::Size(x0.len()));
                 x0.push(*radius);
             }
             Entity::Arc {
@@ -431,6 +478,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 entity_vars.insert(*id, vec![c.0, c.0 + 1, s.0, s.0 + 1, t.0, t.0 + 1]);
                 equations.push((None, Residual::ArcEnd(c, s, t)));
                 traits.push(Trait::Sweep(c, s, t));
+                guards.push(Guard::Span(c, s));
             }
             Entity::Ellipse {
                 id,
@@ -448,6 +496,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 // 中の式: 長軸と短軸は直角。短軸の端は長軸の同じ側に保つ(短半径が 0 を越えて裏返らない)
                 equations.push((None, Residual::Dot(c, ma, c, mi)));
                 traits.push(Trait::CrossSign(c, ma, c, mi));
+                guards.extend([Guard::Span(c, ma), Guard::Span(c, mi)]);
                 let mut vars = vec![c.0, c.0 + 1, ma.0, ma.0 + 1, mi.0, mi.0 + 1];
                 if let Some((s, e)) = ends {
                     let (s, e) = (b.point(&owner, *s)?, b.point(&owner, *e)?);
@@ -973,6 +1022,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
             }
         }
     }
+    nested_circles(sketch, &b, &x0, &mut traits);
     Ok(System {
         x0,
         equations,
@@ -980,6 +1030,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         circles,
         entity_vars,
         traits,
+        guards,
         rounds: {
             let mut r: Vec<(EntityId, Radius)> = b.radii.iter().map(|(k, v)| (*k, *v)).collect();
             r.sort_by_key(|(k, _)| *k);
@@ -987,6 +1038,92 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         },
         part_rows,
     })
+}
+
+/// 入れ子の円の内外を数える円の数の上限(組の数は 2 乗で増える)。
+const NESTED_CIRCLES_MAX: usize = 200;
+
+/// 保存された位置で円 a(円弧は元の円)が円 b の中にある組ごとに、内外が入れ替わらない
+/// 性質([`Trait::Inside`])を足す。円が多すぎれば数えず、そのことをログに出す。
+fn nested_circles(sketch: &Sketch, b: &Builder, x0: &[f64], traits: &mut Vec<Trait>) {
+    let rounds: Vec<(Pt, Radius)> = sketch
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Circle { id, center, .. } | Entity::Arc { id, center, .. } => {
+                Some((*b.points.get(center)?, *b.radii.get(id)?))
+            }
+            _ => None,
+        })
+        .collect();
+    if rounds.len() > NESTED_CIRCLES_MAX {
+        log::info!(
+            "スケッチの円が {} 個あり、上限の {NESTED_CIRCLES_MAX} 個を超えるので、入れ子の円の内外を見ません",
+            rounds.len()
+        );
+        return;
+    }
+    for &(ca, ra) in &rounds {
+        for &(cb, rb) in &rounds {
+            if ca.0 == cb.0 && ra.get(x0) == rb.get(x0) {
+                continue;
+            }
+            let t = Trait::Inside(ca, ra, cb, rb);
+            if t.signed(x0).is_some_and(|v| v > 1e-6) {
+                traits.push(t);
+            }
+        }
+    }
+}
+
+/// 寸法の値を変えた時に据える変数の重み。保存された位置で残差が 0 でない寸法(値が変わった
+/// 寸法)ごとに、測る要素のうち先に作った方(番号の小さい方)の点(線分は始点、円・円弧・楕円は
+/// 中心)の変数を動きにくくする。値の変わった寸法が無ければ `None`(今までどおりに解く)。
+fn changed_dimension_weights(sketch: &Sketch, sys: &System) -> Option<Vec<f64>> {
+    let kinds: HashMap<ConstraintId, &ConstraintKind> = sketch
+        .constraints
+        .iter()
+        .filter(|c| c.kind.value().is_some())
+        .map(|c| (c.id, &c.kind))
+        .collect();
+    let mut memo = Memo::default();
+    let mut changed = BTreeSet::new();
+    for (tag, r) in &sys.equations {
+        if let Some(id) = tag
+            && kinds.contains_key(id)
+            && r.eval_with(&sys.x0, &mut memo).abs() > TOLERANCE
+        {
+            changed.insert(*id);
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    let anchor = |id: EntityId| -> Option<EntityId> {
+        match sketch.entity(id)? {
+            Entity::Point { id, .. } => Some(*id),
+            Entity::Line { a, .. } => Some(*a),
+            Entity::Circle { center, .. }
+            | Entity::Arc { center, .. }
+            | Entity::Ellipse { center, .. } => Some(*center),
+            Entity::Spline { points, .. } => points.first().copied(),
+            Entity::Conic { start, .. } => Some(*start),
+        }
+    };
+    let mut weight = vec![1.0; sys.x0.len()];
+    let mut held = false;
+    for id in changed {
+        let first = crate::edit::refs(kinds[&id])
+            .into_iter()
+            .filter(|e| sketch.entity(*e).is_some())
+            .min();
+        if let Some(p) = first.and_then(anchor).and_then(|p| sys.points.get(&p)) {
+            weight[p.0] = HELD_WEIGHT;
+            weight[p.0 + 1] = HELD_WEIGHT;
+            held = true;
+        }
+    }
+    held.then_some(weight)
 }
 
 /// まとまりの拘束 `id`(オフセット)の関係のうち、ほかの式で既に決まる(余分な)関係の番号。
@@ -1184,12 +1321,28 @@ fn closest_pair(a: Option<Shape>, b: Option<Shape>) -> (f64, f64) {
 /// 長穴の線が交差した、円弧が裏返ったなど)、保存されている位置での残差を少しずつ 0 へ
 /// 近づけて解き直す(ニュートン・ホモトピー)。それでも保てなければ、一度に
 /// 解いた形を返す。
+///
+/// 値の変わった寸法があれば、その寸法が測る要素のうち先に作った方の点を動きにくくして
+/// 解く(長方形の幅を変えると、最初の角は動かず反対側の辺が動く)。動かすしかなければ動く。
 pub fn solve(
     sketch: &Sketch,
     values: &HashMap<ConstraintId, f64>,
 ) -> Result<Solution, SketchError> {
     let sys = build(sketch, values)?;
-    let (x, iterations) = solve_values(&sys);
+    let (x, iterations) = match changed_dimension_weights(sketch, &sys) {
+        Some(weight) => {
+            let (mut x, iterations) = solve_values_weighted(&sys, &weight);
+            // 据えた変数の、重みで測り直した丸めの誤差(1e-30 mm ほど)は保存された値へ戻す。
+            // 固定した点が 0 からわずかにずれると、形状カーネルが同じ平面の判定でつまずく
+            for (v, w) in weight.iter().enumerate() {
+                if *w < 1.0 && (x[v] - sys.x0[v]).abs() <= 1e-12 * sys.x0[v].abs().max(1.0) {
+                    x[v] = sys.x0[v];
+                }
+            }
+            (x, iterations)
+        }
+        None => solve_values(&sys),
+    };
     Ok(finish(sketch, &sys, x, iterations))
 }
 
@@ -1290,7 +1443,7 @@ pub fn solve_dragging(
     held: &BTreeSet<EntityId>,
     last: Option<&Solution>,
 ) -> Result<Solution, SketchError> {
-    let sys = build(start, values)?;
+    let mut sys = build(start, values)?;
     let target = build(to, values)?.x0;
     if target.len() != sys.x0.len() {
         return Err(SketchError::BadReference {
@@ -1308,6 +1461,33 @@ pub fn solve_dragging(
             held_vars.push(v);
         }
     }
+    // 引いた要素の隣の線・円弧の遠い端(弧に接する線を引いても、弧の反対の端までは連れて
+    // 動かさない)。固定の拘束にはせず、まず据えて解き、付いて来られない時だけ据えを緩める
+    let mut anchor = vec![false; sys.x0.len()];
+    let far = far_ends(start, held);
+    for id in &far {
+        if let Some(p) = sys.points.get(id) {
+            anchor[p.0] = true;
+            anchor[p.0 + 1] = true;
+        }
+    }
+    // 据えた端を持つ円弧は、押した時の半径を保つより端を据えるのを先にする(中心と半径が動く)
+    let anchored_centers: BTreeSet<usize> = start
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Arc {
+                center, start, end, ..
+            } if far.contains(start) || far.contains(end) => sys.points.get(center).map(|p| p.0),
+            _ => None,
+        })
+        .collect();
+    let all_rounds = sys.rounds.clone();
+    let anchored_rounds: Vec<Radius> = all_rounds
+        .iter()
+        .copied()
+        .filter(|r| !matches!(r, Radius::Arc(c, _) if anchored_centers.contains(&c.0)))
+        .collect();
     let mut from = sys.x0.clone();
     if let Some(sol) = last {
         for (id, p) in &sys.points {
@@ -1357,15 +1537,74 @@ pub fn solve_dragging(
                     }
                 })
                 .collect();
-            let (x, k) = solve_moving(&sys, &from, &target, &w);
-            iterations += k;
-            if follows(&x) {
-                return Ok(finish(start, &sys, x, iterations));
+            let anchored: Vec<f64> = w
+                .iter()
+                .zip(&anchor)
+                .map(|(w, a)| if *a { 0.0 } else { *w })
+                .collect();
+            let tries = if anchored == w {
+                vec![(w, &all_rounds)]
+            } else {
+                vec![(anchored, &anchored_rounds), (w, &all_rounds)]
+            };
+            for (w, rounds) in tries {
+                sys.rounds.clone_from(rounds);
+                let (x, k) = solve_moving(&sys, &from, &target, &w);
+                iterations += k;
+                if follows(&x) {
+                    return Ok(finish(start, &sys, x, iterations));
+                }
             }
         }
     }
+    sys.rounds = all_rounds;
     let (x, k) = solve_moving(&sys, &from, &target, &weight);
     Ok(finish(start, &sys, x, iterations + k))
+}
+
+/// 引いた点(`held` の点と、一致の拘束でそれに重なる点)を端に持つ線・円弧などの、
+/// 引いていない方の端。円弧の中心は端でないので含めない(中心と半径が動いて形を合わせる)。
+fn far_ends(sketch: &Sketch, held: &BTreeSet<EntityId>) -> BTreeSet<EntityId> {
+    let mut joined: BTreeSet<EntityId> = held
+        .iter()
+        .copied()
+        .filter(|id| matches!(sketch.entity(*id), Some(Entity::Point { .. })))
+        .collect();
+    loop {
+        let more: Vec<EntityId> = sketch
+            .constraints
+            .iter()
+            .filter_map(|c| match c.kind {
+                ConstraintKind::Coincident { a, b }
+                    if joined.contains(&a) != joined.contains(&b) =>
+                {
+                    Some(if joined.contains(&a) { b } else { a })
+                }
+                _ => None,
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        joined.extend(more);
+    }
+    let mut far = BTreeSet::new();
+    for e in &sketch.entities {
+        if held.contains(&e.id()) || e.is_construction() {
+            continue;
+        }
+        let Some((a, b)) = e.ends() else { continue };
+        match (joined.contains(&a), joined.contains(&b)) {
+            (true, false) => {
+                far.insert(b);
+            }
+            (false, true) => {
+                far.insert(a);
+            }
+            _ => {}
+        }
+    }
+    far
 }
 
 /// 引いた要素からの隔たり。(拘束・補助線を渡った回数, 要素を渡った回数)の辞書順で比べる。
@@ -1668,3 +1907,7 @@ mod check_tests;
 #[cfg(test)]
 #[path = "solver_regression_tests.rs"]
 mod regression_tests;
+
+#[cfg(test)]
+#[path = "freedom_report_tests.rs"]
+mod freedom_report_tests;

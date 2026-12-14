@@ -1097,3 +1097,68 @@ fn closed_curves_and_conics_break_too() {
     assert_eq!(pieces.len(), 2);
     assert!(solve_plain(&u).max_residual < 1e-7);
 }
+
+#[test]
+fn a_line_extended_onto_another_lines_end_joins_that_end() {
+    // 右へ延ばした先が、縦の線分の下の端そのもの
+    let mut s = Sketch::default();
+    let l = line(&mut s, [0.0, 0.0], [5.0, 0.0]);
+    let w = line(&mut s, [10.0, 0.0], [10.0, 8.0]);
+    let (corner, _) = line_ends(&s, w);
+    let points = s.entities.len();
+    assert!(s.extend(l, [4.0, 0.0]));
+    let (_, b) = line_ends(&s, l);
+    assert_eq!(b, corner, "縦の線分の端の点につなぐ");
+    assert_eq!(
+        s.entities.len(),
+        points - 1,
+        "新しい点を作らず、前の端の点は消す"
+    );
+    assert!(
+        !s.constraints
+            .iter()
+            .any(|c| matches!(c.kind, ConstraintKind::PointOnLine { .. })),
+        "端点を使うので線上の拘束は要らない"
+    );
+    // 途中に当たる時は今のまま(線上の点)
+    let (mut s, l, w) = walls();
+    assert!(s.extend(l, [4.0, 0.0]));
+    let (_, b) = line_ends(&s, l);
+    assert!(s.constraints.iter().any(|c| matches!(
+        c.kind,
+        ConstraintKind::PointOnLine { point, line } if point == b && line == w
+    )));
+}
+
+#[test]
+fn lines_already_meeting_at_a_corner_with_separate_points_can_be_filleted() {
+    // 別々に描いて、端を一致の拘束で合わせた 2 本の線分(角の点が 2 つ)
+    for coincident in [true, false] {
+        let mut s = Sketch::default();
+        let l1 = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+        let l2 = line(&mut s, [10.0, 0.0], [10.0, 10.0]);
+        let (_, p) = line_ends(&s, l1);
+        let (q, _) = line_ends(&s, l2);
+        if coincident {
+            s.add_constraint(ConstraintKind::Coincident { a: p, b: q });
+        }
+        // どちらの点を押しても丸められる
+        for corner in [p, q] {
+            let mut t = s.clone();
+            let arc = t.fillet_corner(corner, 2.0, "2 mm");
+            assert!(
+                arc.is_some(),
+                "一致 {coincident}・角 {corner} を丸められない"
+            );
+            let sol = solve_plain(&t);
+            let (_, end1) = line_ends(&t, l1);
+            let (start2, _) = line_ends(&t, l2);
+            assert!(
+                near(sol.points[&end1], [8.0, 0.0]),
+                "{:?}",
+                sol.points[&end1]
+            );
+            assert!(near(sol.points[&start2], [10.0, 2.0]));
+        }
+    }
+}

@@ -24,6 +24,12 @@ feature-solid-replace-face = 面を置換
 feature-solid-replace-face-tip = 選んだ平らな面(ソース面)を、ターゲット面の平面に置き換える。まわりの面は延びるか縮む
 feature-solid-scale = 尺度
 feature-solid-scale-tip = ボディの大きさを、基準の点を中心に倍率で変える(不均一なら X・Y・Z を別々に)
+feature-cad-gear = 歯車の輪郭
+feature-cad-gear-tip = 平面の上に歯車の輪郭を置く。モジュールと歯数から歯の形を作り、押し出し・2D 輪郭の加工・レーザーにそのまま使える
+feature-cad-gear-body = 歯車のボディ
+feature-cad-gear-body-tip = 歯車の輪郭を歯の幅だけ押し出すかねじって立体にする。やまばは中央で左右の歯すじを合わせる
+feature-cad-gear-piece = 歯車の部品
+feature-cad-gear-piece-tip = 割り歯車のもう片方の半分か、植え歯の 1 枚の歯。寸法は元の歯車のボディで直す
 feature-cad-datum-axis = 作業軸
 feature-cad-datum-axis-tip = 回転やパターンの軸にする直線を作る(2 点を通る、辺に沿う、円筒の軸、2 平面の交わり)
 feature-cad-datum-plane = 作業平面
@@ -56,6 +62,63 @@ feature-hrtf-compute = 頭の HRTF
 feature-hrtf-compute-tip = 頭のボディと左右の耳の入口から、全方向の頭部伝達関数(HRTF)を境界要素法で計算し、方向ごとの左右の大きさと両耳の差を見る
 feature-solid-surface-patch = 面を張る
 feature-solid-surface-patch-tip = 閉じた縁に厚みの無い面を張る
+feature-cam-setup = セットアップ
+feature-cam-setup-tip = 削る部品、ストック、原点、安全高さを決める
 
+feature-solid-import-mesh = 網の読み込み
+feature-solid-import-mesh-tip = STL・3MF の三角形の網を読み込み、表示・計測・加工に使う
 feature-asm-position = 位置
 feature-asm-position-tip = 部品の中心で X・Y・Z の順に回してから、世界座標の距離だけ動かす。一緒に動くジョイントの部品も付いて来る
+feature-asm-closing-joint = 輪を閉じるジョイント
+feature-asm-closing-joint-tip = 輪になってつながる部品(四節リンク・スライダクランクなど)の、輪の最後のつなぎ。輪の中で値を決めていないジョイントの値を、輪が閉じるように決める
+feature-asm-path-joint = 経路のジョイント
+feature-asm-path-joint-tip = 鎖の環やベルトの印のボディを、巻き掛けの経路に沿って動かす。値は経路の上の距離
+feature-cam-spiral3d = 渦巻き(3D)
+feature-cam-spiral3d-tip = 中心のまわりの渦巻きを外から内へなぞって仕上げる。段分けと削る向きを選べる
+feature-cam-radial3d = 放射状(3D)
+feature-cam-radial3d-tip = 中心から放射の線をなぞって仕上げる。段分けと往復・一方向を選べる
+feature-solid-thicken = 厚みを付ける
+feature-solid-thicken-tip = 面のボディに厚みを付けて、閉じたソリッドにする
+feature-solid-import-iges = IGES の読み込み
+feature-solid-import-iges-tip = IGES の面と立体を読み込む。閉じない面は面のボディとして残し、読めない面の理由を知らせる
+
+feature-tool-clearance-warning = 工具が届かない所が { $count } か所あります。入る工具径の目安は { $diameter } mm 以下です。小さい工具で取残し加工をしてください
+feature-boolean-unreached-warning = 切り取り・結合が対象のボディに届いていないので、形は変わりません。位置か大きさを見直してください
+
+feature-mech-cam = カム
+feature-mech-cam-tip = 変位の線図からカムと従節の輪郭を作り、別のボディへ押し出す
+feature-mech-cam-follower = カムの従節
+feature-mech-cam-follower-tip = カムの従節の輪郭を別のボディへ押し出す
+feature-mech-clutch = クラッチ
+feature-mech-clutch-tip = 軸の上に、固定の側と軸の向きに動く側のクラッチを別のボディで作る。動く側は切りの位置に置く
+feature-mech-clutch-moving = クラッチの動く側
+feature-mech-clutch-moving-tip = クラッチの軸の向きに動く側を別のボディで作る
+feature-mech-belt = 巻き掛け
+feature-mech-belt-tip = 鎖車・ベルト車・ロープ車に、鎖・ベルト・ロープを掛けた形を作る。掛ける順に車のボディを選ぶ
+feature-mech-belt-link = 鎖の環
+feature-mech-belt-link-tip = 環ごとのボディにした鎖の、2 つ目からの環のボディ
+feature-mech-universal-joint = 自在継手
+feature-mech-universal-joint-tip = 角度のついた 2 本の軸を十字のピンでつなぐ。入力のヨーク・十字・出力のヨークを別のボディで作る
+feature-mech-universal-joint-part = 自在継手の部品
+feature-mech-universal-joint-part-tip = 自在継手の十字か出力のヨークを別のボディで作る
+feature-cad-wrap = 巻き付け
+feature-cad-wrap-tip = スケッチや文字の輪郭を円柱の外側か筒の内側の壁に巻き付けて、浮き彫り・彫り込みにする
+
+# スケッチで、線が点ほどに潰れる寸法・拘束と誤った選び方を付ける前に断る理由
+feature-sketch-refuse-collapse = { $kind ->
+    [line] 線
+    [circle] 円
+    [arc] 円弧
+    [ellipse] 楕円
+   *[other] 曲線
+} { $entity } が点になるので付けません
+feature-sketch-refuse-far = 点 { $entity } が遠くへ飛ぶので付けません
+feature-sketch-refuse-same = 同じ{ $kind ->
+    [line] 線
+    [circle] 円
+    [arc] 円弧
+    [ellipse] 楕円
+    [point] 点
+   *[other] 曲線
+} { $entity } を 2 つ選んでいるので付けません
+feature-sketch-refuse-own-end = 点 { $point } は線 { $line } 自身の端なので付けません

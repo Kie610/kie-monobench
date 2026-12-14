@@ -5,16 +5,18 @@
 
 pub mod axis;
 mod chain;
+pub mod cylinder;
 mod face_profile;
 mod flush;
 mod inspect;
 pub mod plane;
 mod point_ref;
-pub use point_ref::PointRef;
+pub use point_ref::{PointRef, point_choices};
 pub mod prism;
 pub mod regions;
 pub mod stop_at;
 pub mod thin;
+pub mod thread_size;
 mod timeline;
 mod visibility;
 pub use axis::AxisRef;
@@ -384,6 +386,7 @@ fn cut_by_stop(
     let corners = [[-r, -r], [r, -r], [r, r], [-r, r]];
     let edges = (0..4)
         .map(|i| k::ProfileEdge {
+            curve: None,
             name: format!("s{i}"),
             segment: Segment::Line {
                 a: corners[i],
@@ -814,7 +817,43 @@ pub fn finish(
     {
         kmb_core::add_warnings(&mut out, vec![w]);
     }
+    if let Some(t) = target
+        && let Some(m) = unreached(ctx.kernel(), recipe.operation(), t, body)
+    {
+        kmb_core::add_warning_messages(&mut out, vec![m]);
+    }
     Ok(out)
+}
+
+/// 形が変わらなかった切り取り・結合の注意の訳の鍵。
+pub const UNREACHED_WARNING: &str = "feature-boolean-unreached-warning";
+
+/// 切り取り・結合の前 `before` と後 `after` で対象のボディが変わらなかったか(道具が離れている・
+/// 触れているだけ・結合の道具が対象の中に収まっている)。変わらなければ注意。成功したように見えて
+/// 効いていないのに気付かないのを防ぐ(形はそのまま作り、誤りにはしない)。比べるのは体積と外形の
+/// 箱だけにして軽くする(面の数は、触れた所で面が分かれるだけでも変わるので比べない)。
+pub fn unreached(
+    kernel: &dyn kmb_core::Kernel,
+    op: Operation,
+    before: ShapeHandle,
+    after: ShapeHandle,
+) -> Option<kmb_core::WarningMessage> {
+    if !matches!(op, Operation::Join | Operation::Cut) {
+        return None;
+    }
+    let (va, vb) = (kernel.volume(before).ok()?, kernel.volume(after).ok()?);
+    let (ba, bb) = (kernel.bounds(before).ok()?, kernel.bounds(after).ok()?);
+    // 体積は相対 1e-7(1000 mm³ で 0.0001 mm³)、箱は 1e-6 mm まで同じなら変わらないとみる
+    let same_volume = (va - vb).abs() <= 1e-7 * va.abs().max(1.0);
+    let same_box = [ba.0, ba.1]
+        .iter()
+        .zip([bb.0, bb.1].iter())
+        .all(|(p, q)| (0..3).all(|i| (p[i] - q[i]).abs() <= 1e-6));
+    (same_volume && same_box).then(|| kmb_core::WarningMessage {
+        id: UNREACHED_WARNING.into(),
+        args: Default::default(),
+        fallback: "切り取り・結合が対象のボディに届いていないので、形は変わりません。位置か大きさを見直してください".into(),
+    })
 }
 
 /// 結合した道具が対象のボディに付かず、離れた塊のまま同じボディに入ったか(結合の前 `before` より
@@ -828,6 +867,12 @@ pub fn detached_join(
     (pieces(kernel, after)? > pieces(kernel, before)?).then(|| {
         "結合した形が対象のボディに付かず、離れた塊のまま同じボディに入っています。位置か大きさを見直してください".into()
     })
+}
+
+/// 形の離れた塊の数([`pieces`] と同じ数え方)。網が作れなければ `None`。切り取りで塊が
+/// 消えた・分かれたのを知らせる機能が使う。
+pub fn piece_count(kernel: &dyn kmb_core::Kernel, shape: ShapeHandle) -> Option<usize> {
+    pieces(kernel, shape)
 }
 
 /// 形の網の、頂点でつながる三角形の組の数(離れた塊ごとに 1 つ。空洞の殻も 1 つに数える)。

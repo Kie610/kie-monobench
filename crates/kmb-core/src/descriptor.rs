@@ -31,6 +31,21 @@ pub mod category {
 pub struct Choice {
     pub value: String,
     pub label: String,
+    /// 画面の一覧で名前の前に描く絵の名前(空なら字だけ)。絵そのものは画面の表が持ち、機能は
+    /// 名前だけを書く([`Field::choice_icons`])
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+}
+
+impl Choice {
+    /// 絵の無い選択肢。
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Choice {
+            value: value.into(),
+            label: label.into(),
+            icon: String::new(),
+        }
+    }
 }
 
 /// 候補の一覧の出力の型の名前([`Suggest::Output`] が読む)。
@@ -108,6 +123,21 @@ pub enum FieldKind {
     },
 }
 
+/// 選択肢の説明図の線。座標の単位と形はモジュールが決め、画面は縦横比を保って収める。
+pub type ChoiceLines = Vec<(Vec<[f64; 2]>, crate::LineInk)>;
+
+/// 選択肢をかざした時の説明図。文書は変えず、今の欄の値と計算済みのパラメータから描く。
+#[derive(Debug, Clone, Copy)]
+pub struct ChoiceIllustration(
+    pub fn(&crate::Context<'_>, &serde_json::Value, &str, &str) -> ChoiceLines,
+);
+
+impl PartialEq for ChoiceIllustration {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
 /// 設定欄の 1 つ。`key` はデータの中の場所で、`.` で区切って入れ子をたどる(例: `stock.margin_top`)。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Field {
@@ -122,6 +152,9 @@ pub struct Field {
     /// 使わない間は値を消し、使い始めた時に空なら画面は直前の候補を入れる
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<When>,
+    /// 参照先の機能データで使う・使わないを決める。参照先を写さず、表示時の文書から読む。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_when: Option<ReferenceWhen>,
     /// 一覧から選べる候補(打つこともできる)。数や文字の欄に付ける
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggest: Option<Suggest>,
@@ -157,6 +190,9 @@ pub struct Field {
     ///
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub origin_planes: bool,
+    /// 選択肢ごとの任意の説明図。保存するデータや欄の値には含めない。
+    #[serde(skip)]
+    pub illustration: Option<ChoiceIllustration>,
 }
 
 /// 欄の既定の単位: 数だけを打った時に、その欄が何の量として読むか。画面は欄の名前から単位を
@@ -272,6 +308,44 @@ pub struct When {
     pub and: Option<Box<When>>,
 }
 
+/// 他の機能を指す欄と、その参照先データの欄による表示条件。
+/// 参照先の欄を省いた時だけ `default` を使う。参照切れや不正な値には使わない。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReferenceWhen {
+    pub reference: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_type: Option<String>,
+    pub key: String,
+    pub value: String,
+    pub default: String,
+}
+
+impl ReferenceWhen {
+    fn holds(&self, data: &serde_json::Value, doc: &crate::DocumentData) -> bool {
+        let source = Field::info(&self.reference, "");
+        let Some(id) = source.get(data).and_then(serde_json::Value::as_u64) else {
+            return false;
+        };
+        let Some(entry) = doc.feature(crate::FeatureId(id)) else {
+            return false;
+        };
+        if self
+            .expected_type
+            .as_ref()
+            .is_some_and(|expected| *expected != entry.type_id)
+        {
+            return false;
+        }
+        let target = Field::info(&self.key, "");
+        let current = match target.get(&entry.data) {
+            None => self.default.as_str(),
+            Some(serde_json::Value::String(value)) => value.as_str(),
+            Some(_) => return false,
+        };
+        self.value.split('|').any(|value| value == current)
+    }
+}
+
 impl When {
     fn holds(&self, data: &serde_json::Value) -> bool {
         let f = Field::info(&self.key, "");
@@ -292,6 +366,7 @@ impl Field {
             kind,
             help: String::new(),
             when: None,
+            reference_when: None,
             suggest: None,
             pick: None,
             marks: None,
@@ -301,7 +376,14 @@ impl Field {
             unit: None,
             follows: None,
             origin_planes: false,
+            illustration: None,
         }
+    }
+
+    /// 選択肢の説明図をモジュールから受け取る。
+    pub fn illustrate(mut self, draw: ChoiceIllustration) -> Self {
+        self.illustration = Some(draw);
+        self
     }
 
     /// 選択肢の値の `origin_xy`・`origin_yz`・`origin_zx` を原点の平面として見せる([`Field::origin_planes`])。
@@ -386,6 +468,19 @@ impl Field {
     pub fn rest(mut self, rest: &str) -> Self {
         if let Some(s) = self.slider.as_mut() {
             s.rest = rest.into();
+        }
+        self
+    }
+
+    /// 選ぶ欄の選択肢に絵を付ける(`(値, 絵の名前)` の組。[`Choice::icon`])。画面は一覧の名前の前と、
+    /// 選んでいる値の横に描く。組に無い値と、選択肢に無い値は変えない。
+    pub fn choice_icons(mut self, icons: &[(&str, &str)]) -> Self {
+        if let FieldKind::Choice { choices } = &mut self.kind {
+            for c in choices.iter_mut() {
+                if let Some((_, icon)) = icons.iter().find(|(v, _)| *v == c.value) {
+                    c.icon = (*icon).into();
+                }
+            }
         }
         self
     }
@@ -481,13 +576,7 @@ impl Field {
             key,
             label,
             FieldKind::Choice {
-                choices: choices
-                    .iter()
-                    .map(|(v, l)| Choice {
-                        value: (*v).into(),
-                        label: (*l).into(),
-                    })
-                    .collect(),
+                choices: choices.iter().map(|(v, l)| Choice::new(*v, *l)).collect(),
             },
         );
         f.origin_planes = choices.iter().any(|(v, _)| ORIGIN_PLANE_VALUES.contains(v));
@@ -682,13 +771,7 @@ impl Field {
     /// 一覧から選べる決まった候補を付ける(`values` は欄に入れる値で、一覧にもそのまま出す)。
     pub fn suggest(mut self, values: &[&str]) -> Self {
         self.suggest = Some(Suggest::Values {
-            values: values
-                .iter()
-                .map(|v| Choice {
-                    value: (*v).into(),
-                    label: (*v).into(),
-                })
-                .collect(),
+            values: values.iter().map(|v| Choice::new(*v, *v)).collect(),
         });
         self
     }
@@ -749,6 +832,50 @@ impl Field {
             }
         }
         self
+    }
+
+    /// 他の機能を指す `reference` の参照先で `key` が `value` の時だけ使う。
+    /// 既存の `only` 等とは AND。参照先の欄がない時だけ宣言側の `default` を使う。
+    pub fn only_reference(
+        mut self,
+        reference: &str,
+        key: &str,
+        value: &str,
+        default: &str,
+    ) -> Self {
+        self.reference_when = Some(ReferenceWhen {
+            reference: reference.into(),
+            expected_type: None,
+            key: key.into(),
+            value: value.into(),
+            default: default.into(),
+        });
+        self
+    }
+
+    /// 参照先の機能の型も指定する参照条件。型が違う時は省略時の既定を使わない。
+    pub fn only_reference_of_type(
+        self,
+        reference: &str,
+        expected_type: &str,
+        key: &str,
+        value: &str,
+        default: &str,
+    ) -> Self {
+        let mut field = self.only_reference(reference, key, value, default);
+        if let Some(condition) = &mut field.reference_when {
+            condition.expected_type = Some(expected_type.into());
+        }
+        field
+    }
+
+    /// 文書を参照できる編集画面でこの欄を使うか。参照条件のない既存欄は `applies` と同じ。
+    pub fn applies_in(&self, data: &serde_json::Value, doc: &crate::DocumentData) -> bool {
+        self.applies(data)
+            && self
+                .reference_when
+                .as_ref()
+                .is_none_or(|condition| condition.holds(data, doc))
     }
 
     /// この欄を今のデータで使うか。

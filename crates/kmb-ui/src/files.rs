@@ -3,10 +3,13 @@
 
 pub(crate) mod compare_ui;
 pub(crate) mod doc_view_ui;
+pub(crate) mod elsewhere_ui;
 pub(crate) mod files_ui;
 pub(crate) mod home;
 pub(crate) mod home_ui;
 pub(crate) mod versions_ui;
 
+#[cfg(test)]
+mod elsewhere_tests;
 #[cfg(test)]
 mod files_tests;

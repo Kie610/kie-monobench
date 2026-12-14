@@ -10,7 +10,7 @@
 //! PC によらず同じ辺を拾うため、GPU の有無にかかわらず CPU で選ぶ。
 
 use crate::Shading;
-use crate::view3d::{Behind, Camera, Colors, Ghost, GhostLayer, Guides, Pick, Scene};
+use crate::view3d::{Behind, Camera, Colors, Ghost, GhostLayer, Guides, Hover, Pick, Scene};
 use egui::Rect;
 use egui_wgpu::wgpu;
 use std::collections::HashMap;
@@ -29,6 +29,9 @@ const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const AO_RADIUS: f32 = 0.065;
 const AO_STRENGTH: f32 = 1.0;
 const AO_SAMPLES: f32 = 32.0;
+/// 回す・動かす間の入り隅の陰の標本の数(描画の設定の「動かす間は軽く」が入っている時。止まると
+/// [`AO_SAMPLES`] へ戻す。数だけを替え、描く先は作り直さない(作り直すとちらつく))
+const AO_SAMPLES_MOVING: f32 = 8.0;
 const AO_BIAS: f32 = 0.05;
 /// GPU の描画の道具一式。egui の文脈に 1 つだけ置く([`install`])。
 pub struct Gpu {
@@ -507,14 +510,16 @@ impl Gpu {
         size: [usize; 2],
         ppp: f32,
         picked: &[Pick],
-        hover: Option<&Pick>,
+        hover: Option<&Hover>,
         colors: &Colors,
         shading: Shading,
         guides: Guides,
         ghosts: &[Ghost],
         behind: &Behind,
+        moving: bool,
     ) -> egui::TextureId {
-        let size = [size[0].max(1) as u32, size[1].max(1) as u32];
+        // 装置の 2D の絵の上限を超える大きさは、誤りにせず縮めて描く(古い GPU は上限が小さい)
+        let (size, ppp) = fit_target(size, ppp, self.device.limits().max_texture_dimension_2d);
         let settings = crate::render::current();
         let (samples, pipes) = self.pipes(settings.samples);
         let mut state = self.state.lock().expect("GPU の描画の状態");
@@ -552,6 +557,9 @@ impl Gpu {
         let ao = settings.ao && shading.faces() && self.ao_pos.is_some();
         if ao {
             u.ao[1] = AO_STRENGTH;
+            if moving && settings.dynamic {
+                u.ao[2] = AO_SAMPLES_MOVING;
+            }
         }
         self.env
             .decal_keys
@@ -585,8 +593,13 @@ impl Gpu {
         // 稜線はボディごとの色(ボディの色から作る。CPU の描画と同じ)
         let ec: Vec<[u8; 4]> = (0..scene.bodies.len())
             .map(|bi| {
-                crate::view3d::line_color(scene.body_color(bi, colors), colors.dark)
-                    .to_srgba_unmultiplied()
+                crate::view3d::hover_edge_color(
+                    hover,
+                    scene.bodies[bi].feature,
+                    scene.body_color(bi, colors),
+                    colors,
+                )
+                .to_srgba_unmultiplied()
             })
             .collect();
         if sb.edge_color != ec
@@ -1192,6 +1205,21 @@ fn make_pipes(
             bias: wgpu::DepthBiasState::default(),
         })
     };
+    // ボディの面は、画面の上の傾きに比例して奥へ押す(稜線は面の外へも太さの半分と縁の 1 画素だけ
+    // 広がるので、入り隅で両側の面が手前へ立ち上がっていても、その幅までは線が面に隠れない)
+    let faces_depth = || {
+        Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 0,
+                slope_scale: crate::view3d::FACE_SLOPE_PX,
+                clamp: 0.0,
+            },
+        })
+    };
     let pipeline = |label: &str,
                     vs: &str,
                     fs: &str,
@@ -1253,7 +1281,7 @@ fn make_pipes(
             &face_buffers,
             tri,
             Some(wgpu::Face::Back),
-            depth(true, wgpu::CompareFunction::LessEqual),
+            faces_depth(),
         ),
         caps: pipeline(
             "kmb-view3d-caps",
@@ -1262,7 +1290,7 @@ fn make_pipes(
             &face_buffers,
             tri,
             Some(wgpu::Face::Front),
-            depth(true, wgpu::CompareFunction::LessEqual),
+            faces_depth(),
         ),
         // 透かす道具の立体: 奥行きを見ず書かず、裏も描く
         ghost_free: pipeline(
@@ -1581,7 +1609,7 @@ fn normalize3(a: [f32; 3]) -> [f32; 3] {
 fn color_key(
     scene: &Scene,
     picked: &[Pick],
-    hover: Option<&Pick>,
+    hover: Option<&Hover>,
     colors: &Colors,
     shading: Shading,
 ) -> u64 {
@@ -1603,7 +1631,7 @@ fn color_key(
     for p in picked {
         (p.feature, &p.face).hash(&mut h);
     }
-    hover.map(|p| (p.feature, &p.face)).hash(&mut h);
+    hover.hash(&mut h);
     [
         colors.body,
         colors.picked,
@@ -1629,7 +1657,7 @@ fn color_key(
 fn face_colors(
     scene: &Scene,
     picked: &[Pick],
-    hover: Option<&Pick>,
+    hover: Option<&Hover>,
     colors: &Colors,
     shading: Shading,
 ) -> Vec<[u8; 4]> {
@@ -1661,7 +1689,7 @@ fn face_colors(
                 let is = |p: &Pick| p.feature == b.feature && p.face == *name;
                 let c = if picked.iter().any(is) {
                     colors.picked
-                } else if hover.is_some_and(is) {
+                } else if hover.is_some_and(|h| h.matches_face(b.feature, name)) {
                     colors.hover
                 } else if shading.faces() {
                     match b.colors.get(k).copied().flatten() {
@@ -1898,6 +1926,24 @@ pub fn set_mode(ctx: &egui::Context, mode: crate::render::View3dMode) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(MODE), mode));
 }
 
+/// 描く先の大きさ `size`(画素)と表示倍率 `ppp` を、装置の 2D の絵の上限 `max` に収める。
+/// 超える時は縦横の比を保って縮め、表示倍率も同じ割合で下げる(見える範囲は同じで、粗く描く)。
+fn fit_target(size: [usize; 2], ppp: f32, max: u32) -> ([u32; 2], f32) {
+    let size = [size[0].max(1) as u32, size[1].max(1) as u32];
+    let long = size[0].max(size[1]);
+    if long <= max {
+        return (size, ppp);
+    }
+    let k = max as f64 / long as f64;
+    let shrink = |v: u32| ((v as f64 * k).floor() as u32).clamp(1, max);
+    log::debug!(
+        "3D のビュー {}×{} を装置の上限 {max} に縮めて描く",
+        size[0],
+        size[1]
+    );
+    ([shrink(size[0]), shrink(size[1])], ppp * k as f32)
+}
+
 const KEY: &str = "kmb-ui::gpu3d";
 const PENDING: &str = "kmb-ui::gpu3d::pending";
 const MODE: &str = "kmb-ui::gpu3d::mode";
@@ -1905,6 +1951,80 @@ const MODE: &str = "kmb-ui::gpu3d::mode";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 装置の 2D の絵の上限を超えるビューは、比を保って縮め、表示倍率も同じ割合で下げる
+    #[test]
+    fn a_view_larger_than_the_device_limit_is_drawn_smaller() {
+        assert_eq!(fit_target([1600, 900], 2.0, 8192), ([1600, 900], 2.0));
+        assert_eq!(fit_target([0, 0], 1.0, 8192), ([1, 1], 1.0));
+        let (size, ppp) = fit_target([5000, 2500], 2.0, 4096);
+        assert_eq!(size, [4096, 2048]);
+        assert!((ppp - 2.0 * 4096.0 / 5000.0).abs() < 1e-6);
+        // 縦長でも長い辺で収める
+        assert_eq!(fit_target([100, 9000], 1.0, 4096).0, [45, 4096]);
+    }
+
+    #[test]
+    fn body_hover_colors_all_its_faces_and_edges_without_changing_other_bodies() {
+        use egui::Color32;
+        use kmb_core::{FeatureId, Mesh};
+        let mesh = Mesh {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            normals: vec![[0., 0., 1.]; 4],
+            triangles: vec![[0, 1, 2], [0, 3, 1]],
+            triangle_faces: vec![0, 1],
+            face_names: vec!["top".into(), "front".into()],
+            edges: vec![],
+        };
+        let mut scene = Scene::default();
+        let (a, b) = (FeatureId(1), FeatureId(2));
+        scene.set(&[], vec![(a, mesh.clone()), (b, mesh)]);
+        let colors = Colors::from_look(crate::view3d::Palette {
+            dark: true,
+            canvas: Color32::BLACK,
+            ink: Color32::WHITE,
+            ink2: Color32::WHITE,
+            ink3: Color32::GRAY,
+            err: Color32::RED,
+            warn: Color32::YELLOW,
+            design: Color32::GREEN,
+            cam: Color32::GREEN,
+            shade3: Color32::GRAY,
+            accent: Color32::BLUE,
+            inks: crate::Inks::DARK,
+        });
+        let plain = face_colors(&scene, &[], None, &colors, Shading::ShadedEdges);
+        let body = Hover::Body(a);
+        let all = face_colors(&scene, &[], Some(&body), &colors, Shading::ShadedEdges);
+        let hover = colors.hover.to_srgba_unmultiplied();
+        assert!(all[..6].iter().all(|c| *c == hover));
+        assert_eq!(all[6..], plain[6..], "別のボディは変えない");
+        let face = Pick {
+            feature: a,
+            face: "top".into(),
+        };
+        let single = Hover::Face(face.clone());
+        let one = face_colors(&scene, &[], Some(&single), &colors, Shading::ShadedEdges);
+        assert!(one[..3].iter().all(|c| *c == hover));
+        assert_eq!(one[3..], plain[3..], "面のホバーは1面だけ");
+        let selected = face_colors(&scene, &[face], Some(&body), &colors, Shading::ShadedEdges);
+        assert!(
+            selected[..3]
+                .iter()
+                .all(|c| *c == colors.picked.to_srgba_unmultiplied())
+        );
+        assert!(selected[3..6].iter().all(|c| *c == hover));
+        let edge = |hover, id, bi| {
+            crate::view3d::hover_edge_color(hover, id, scene.body_color(bi, &colors), &colors)
+        };
+        assert_ne!(edge(Some(&body), a, 0), edge(None, a, 0));
+        assert_eq!(edge(Some(&body), b, 1), edge(None, b, 1));
+        assert_eq!(edge(Some(&single), a, 0), edge(None, a, 0));
+        assert_ne!(
+            color_key(&scene, &[], Some(&body), &colors, Shading::ShadedEdges),
+            color_key(&scene, &[], Some(&single), &colors, Shading::ShadedEdges)
+        );
+    }
 
     /// GPU の写し方が CPU の [`Camera::project`] と同じ画面の位置になる(平行・透視)。
     #[test]
@@ -1959,5 +2079,11 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "ao_bench_tests.rs"]
+mod ao_bench_tests;
+#[cfg(test)]
 #[path = "section_gpu_tests.rs"]
 mod section_gpu_tests;
+#[cfg(test)]
+#[path = "thin_line_tests.rs"]
+mod thin_line_tests;

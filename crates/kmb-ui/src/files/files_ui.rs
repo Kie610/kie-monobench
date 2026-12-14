@@ -93,6 +93,7 @@ pub(crate) enum Back {
         modified: bool,
         saved: Box<kmb_core::DocumentData>,
         report: Box<kmb_core::RecomputeReport>,
+        view: kmb_session::doc_view::DocView,
     },
     /// 読み込んだ機能を取り消す(STEP を読み込む時)
     Undo,
@@ -142,11 +143,13 @@ impl Workspace {
         self.cur.autosave = Some(kmb_session::Autosave::new(&dir));
         for e in &mut self.cur.editors {
             e.set_data_dir(Some(&dir));
+            e.set_settings_dir((!self.win.safe_mode).then_some(dir.as_path()));
         }
         // 加工のテンプレートなど、モジュールが PC 全体のファイルを置く所
         self.win.extensions.set_data_dir(Some(&dir));
         if !self.win.safe_mode {
-            let problems = kmb_session::load_settings(&self.win.extensions, &dir);
+            let (problems, kept) = kmb_session::load_settings(&self.win.extensions, &dir);
+            self.win.kept_settings = kept;
             if !problems.is_empty() {
                 self.win.fail(problems.join("\n"));
             }
@@ -156,6 +159,7 @@ impl Workspace {
         }
         self.win.layout_saved = self.win.layout.clone();
         self.win.data_dir = Some(dir);
+        self.restore_doc_view();
         self
     }
 
@@ -307,6 +311,53 @@ impl Workspace {
         self.open_in_tab(p);
     }
 
+    /// 保存先の無い文書の表示名(書庫から開いた文書など)。
+    pub fn with_document_label(mut self, label: Option<String>) -> Self {
+        self.cur.doc_label = label;
+        self
+    }
+
+    /// 文書と、選んだ加工のファイルをまとめて書く。
+    pub(crate) fn pack_design(&mut self) {
+        self.wait();
+        let name = std::path::PathBuf::from(self.document_name()).with_extension("zip");
+        let Some(mut path) = self.win.dialogs.save_file(
+            &self.win.t("menu-file-pack"),
+            "zip",
+            &["zip"],
+            &name.to_string_lossy(),
+        ) else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("zip");
+        }
+        let result = self
+            .cur
+            .work
+            .pack(self.home.pack_options, None)
+            .and_then(|packed| {
+                kmb_session::write_output(&path, &packed.contents)?;
+                let omitted = packed
+                    .skipped
+                    .iter()
+                    .map(|i| format!("{}: {}", i.name, i.reason))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(format!(
+                    "{} ({}): {}\n{}",
+                    self.win.t("menu-file-pack"),
+                    packed.included.len(),
+                    path.display(),
+                    omitted
+                ))
+            });
+        match result {
+            Ok(text) => self.win.message = Some(text),
+            Err(e) => self.win.fail(e.to_string()),
+        }
+    }
+
     /// 文書の名前(画面と確認に出す)。
     pub fn document_name(&self) -> String {
         match (
@@ -431,6 +482,7 @@ impl Workspace {
         let before = self.cur.work.path().map(std::path::Path::to_path_buf);
         let (modified, saved) = (self.cur.modified, Box::new(self.cur.saved.clone()));
         let report = Box::new(self.cur.work.report().clone());
+        let view = self.doc_view();
         let old = self.replace_document(document, save_path);
         self.cur.doc_label = label;
         if let Some(saved) = baseline {
@@ -443,6 +495,7 @@ impl Workspace {
             modified,
             saved,
             report,
+            view,
         };
         self.watch_opening(path, back);
         self.remember(path);
@@ -479,6 +532,7 @@ impl Workspace {
                 modified,
                 saved,
                 report,
+                view,
             } => {
                 // 走っている計算は開いた文書のもの。結果もキャッシュも前の文書には使わない
                 self.cur.work.put_back(*doc, path, *report);
@@ -496,7 +550,7 @@ impl Workspace {
                 self.cur.scene_fresh = false;
                 self.cur.held.clear();
                 self.recompute();
-                self.restore_doc_view();
+                self.apply_doc_view(view);
                 self.win.message = Some(format!("{} を開くのをやめ、前の文書に戻しました", o.name));
                 // 新しいタブに開いていたなら、空のタブは閉じて前のタブへ戻る(候補 20)
                 if self.tab_count() > 1 && self.is_blank() {
@@ -578,6 +632,8 @@ impl Workspace {
     }
 
     /// 自動保存の写しから戻す。元のパスがあればそこに保存する文書として開き、未保存の印を付ける。
+    /// 元のファイルの控えは写しを取った時の物にする(写しの後でほかが保存していれば、保存の前に
+    /// 知らせて上書きを選ばせる。`kmb_session::Headless::recovered_from`)。
     pub fn recover(&mut self, i: usize) {
         let Some(r) = self.home.recoveries.get(i).cloned() else {
             return;
@@ -586,6 +642,7 @@ impl Workspace {
             Ok(doc) => {
                 self.make_room();
                 self.replace_document(doc, r.original.clone());
+                self.cur.work.recovered_from(&r);
                 self.cur.modified = true;
                 kmb_session::discard(&r);
                 self.home.recoveries.remove(i);
@@ -597,9 +654,44 @@ impl Workspace {
     }
 
     pub fn discard_recovery(&mut self, i: usize) {
-        if i < self.home.recoveries.len() {
-            kmb_session::discard(&self.home.recoveries.remove(i));
+        if let Err(problem) = self.discard_recovery_at(i) {
+            self.win.fail(problem);
         }
+    }
+
+    /// 一つずつ捨てる共通の口。削除の結果を確認してから一覧から外す。
+    pub(crate) fn discard_recovery_at(&mut self, i: usize) -> Result<(), kmb_core::Problem> {
+        let Some(recovery) = self.home.recoveries.get(i).cloned() else {
+            return Ok(());
+        };
+        kmb_session::discard(&recovery);
+        // 削除の口は戻り値を持たないため、ファイルが残っている時も成功としない。
+        let detail = match recovery.file.try_exists() {
+            Ok(false) => {
+                self.home.recoveries.remove(i);
+                log::info!("自動保存の写しを捨てた: {}", recovery.file.display());
+                return Ok(());
+            }
+            Ok(true) => self.win.t("common-recovery-remains"),
+            Err(error) => error.to_string(),
+        };
+        let name = recovery
+            .original
+            .as_ref()
+            .unwrap_or(&recovery.file)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let problem = kmb_core::Problem::new(
+            kmb_core::ProblemKind::File,
+            self.win.t_with(
+                "common-recovery-discard-error",
+                &[("name", name.into()), ("reason", detail.into())],
+            ),
+        );
+        log::error!("{}: {}", recovery.file.display(), problem);
+        Err(problem)
     }
 
     fn remember(&mut self, path: &Path) {
@@ -617,23 +709,57 @@ impl Workspace {
         self.save_noted("");
     }
 
-    /// 説明 `note` を付けて保存する(版の履歴の説明。空なら「保存」)。
+    /// 説明 `note` を付けて保存する(版の履歴の説明。空なら「保存」)。開いた後にファイルがほかで
+    /// 書き換えられていたら保存せず、読み直すか上書きするかの札を出す(files::elsewhere_ui)。
     pub(crate) fn save_noted(&mut self, note: &str) {
+        self.save_checked(note, false);
+    }
+
+    /// 保存する。`over` が偽なら、ほかで書き換えられたファイルには書かない。
+    pub(crate) fn save_checked(&mut self, note: &str, over: bool) {
+        self.save_checked_as(note, over, None);
+    }
+
+    /// 保存する。`asked` は名前を付けて保存で打った名前(文書の拡張子を足す前)。足して保存した時は
+    /// そう知らせる。
+    fn save_checked_as(&mut self, note: &str, over: bool, asked: Option<PathBuf>) {
         let Some(path) = self.cur.work.path().map(std::path::Path::to_path_buf) else {
             self.save_as();
             return;
         };
         let snap = self.snapshot();
-        match kmb_session::save_with(&path, self.cur.work.doc(), &snap, note) {
-            Ok(()) => {
+        match self.cur.work.save_to(None, Some(&snap), note, over) {
+            Ok(saved) => {
+                self.cur.elsewhere = false;
                 self.cur.modified = false;
                 self.cur.saved = self.cur.work.doc().data().clone();
                 if let Some(a) = &mut self.cur.autosave {
                     a.clear();
                 }
-                self.remember(&path);
+                self.remember(&saved);
                 self.cur.versions.list = None;
-                self.win.message = Some(format!("{} に保存しました", path.display()));
+                // 別の形式の拡張子の名前だった時は、文書の拡張子を足して保存した(次に開けるように)
+                let asked = asked.unwrap_or(path);
+                let other = (saved != asked)
+                    .then(|| asked.extension().and_then(|e| e.to_str()))
+                    .flatten();
+                self.win.message = Some(match other {
+                    Some(e) => format!(
+                        "{} に設計の文書として保存しました(.{e} の形式が欲しい時は書き出しを\
+                         使ってください)",
+                        saved.display()
+                    ),
+                    None => format!("{} に保存しました", saved.display()),
+                });
+            }
+            // 開いた後にほかで書き換えられていた: 書かずに、読み直すか上書きするかの札を出す
+            Err(_) if !over && self.cur.work.changed_elsewhere() => {
+                self.cur.elsewhere = true;
+                self.win.fail(format!(
+                    "{} はほかで書き換えられています。保存すると、その変更が消えます。\
+                     読み直すか、このまま保存するかを選んでください",
+                    path.display()
+                ));
             }
             Err(e) => self.win.fail(format!("保存できません: {e}")),
         }
@@ -649,23 +775,49 @@ impl Workspace {
             .find_map(|e| name.strip_suffix(e).and_then(|s| s.strip_suffix('.')))
             .unwrap_or(&name);
         let name = format!("{stem}.{ext}");
-        let Some(mut p) = self.win.dialogs.save_document(&name) else {
+        let Some(p) = self.win.dialogs.save_document(&name) else {
             return;
         };
-        if p.extension().is_none() {
-            p.set_extension(ext);
+        // 拡張子の無い名前と別の形式の拡張子の名前は、文書の拡張子を足して保存する(次に開けるように)
+        self.cur.work.set_path(Some(kmb_session::document_path(&p)));
+        self.save_checked_as("", false, Some(p));
+    }
+
+    /// 今すぐ、変更のある文書(手前と裏のタブ)の写しを書き、書いた数を返す。描画の装置を失って
+    /// 開き直す前など、次の自動保存を待てない時に使う。設定で自動保存を切っていても書く
+    /// (写しは次の起動の開始画面から戻せる)。データフォルダが無ければ書けない文書は数えない。
+    /// 書けない文書があっても残りは書き、最初の誤りを返す。
+    pub fn write_recovery_now(&mut self) -> Result<usize, String> {
+        let now = SystemTime::now();
+        let mut written = 0;
+        let mut failed = None;
+        let parked = self
+            .win
+            .doc_tabs
+            .iter_mut()
+            .filter_map(|t| t.parked.as_deref_mut());
+        for doc in std::iter::once(&mut self.cur).chain(parked) {
+            match doc.write_recovery_now(now) {
+                Ok(true) => written += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
         }
-        self.cur.work.set_path(Some(p));
-        self.save();
+        failed.map_or(Ok(written), Err)
     }
 
     /// 自動保存の時なら写しを書く。毎フレーム呼ぶ。
     /// 間隔は設定の「自動保存」(0 分ならしない)。裏のタブも書く(手前のタブ
     /// だけを書くと、変更してから別のタブへ移った後に落ちた時、その変更が消える)。
-    pub(crate) fn autosave_tick(&mut self, now: SystemTime) {
+    /// 次の自動保存までの長さ(どの文書も書く物が無ければ `None`)を返す。画面は何もしない間は
+    /// 描き直さないので、呼ぶ側はこの時に描き直しを予約する(予約しないと、窓を触らない間は
+    /// 自動保存も止まる)。
+    pub(crate) fn autosave_tick(&mut self, now: SystemTime) -> Option<std::time::Duration> {
         let minutes = self.win.layout.autosave_minutes;
         if minutes == 0 {
-            return;
+            return None;
         }
         let interval = std::time::Duration::from_secs(u64::from(minutes) * 60);
         let mut failed = self.cur.autosave_own(now, interval).err();
@@ -679,6 +831,11 @@ impl Workspace {
         if let Some(e) = failed {
             self.win.fail(format!("自動保存できません: {e}"));
         }
+        let parked = self.win.doc_tabs.iter().filter_map(|t| t.parked.as_deref());
+        std::iter::once(&self.cur)
+            .chain(parked)
+            .filter_map(|d| d.autosave_wait(now))
+            .min()
     }
 
     /// 開始画面の下の帯。
@@ -803,6 +960,30 @@ impl Workspace {
                 ui.close();
             }
             ui.separator();
+            egui::containers::menu::SubMenuButton::new(self.win.t("menu-file-pack"))
+                .config(
+                    egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| {
+                    ui.label(self.win.t("menu-file-pack-tip"));
+                    ui.checkbox(
+                        &mut self.home.pack_options.gcode,
+                        self.win.t("menu-file-pack-gcode"),
+                    );
+                    ui.checkbox(
+                        &mut self.home.pack_options.sheet,
+                        self.win.t("menu-file-pack-sheet"),
+                    );
+                    ui.checkbox(
+                        &mut self.home.pack_options.models,
+                        self.win.t("menu-file-pack-models"),
+                    );
+                    if ui.button(self.win.t("menu-file-pack-write")).clicked() {
+                        self.pack_design();
+                        ui.close();
+                    }
+                });
             // ファイルを読み書きする操作(STEP の読み込み、STL・STEP の書き出しなど)
             let imports: Vec<_> = self
                 .actions()

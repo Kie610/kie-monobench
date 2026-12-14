@@ -337,6 +337,57 @@ fn selected(editor: &Editor, sketch: &Sketch) -> Vec<EntityId> {
         .collect()
 }
 
+/// 角の処理を全部断った理由。文章への変換は、画面の表示言語が分かる所で行う。
+pub(crate) enum CornerFailure {
+    TooLong { maximum: f64 },
+    Edges { lengths: [f64; 2] },
+    Invalid,
+}
+
+/// 選んだ角を先に集め、全部作れた時だけひとつの変更として返す。
+pub(crate) fn apply_corners(
+    editor: &mut Editor,
+    sketch: &Sketch,
+    sol: &Solution,
+    corners: &[(EntityId, Option<EntityId>)],
+) -> Option<Sketch> {
+    let text = if editor.typed.trim().is_empty() {
+        editor.dim_text.clone()
+    } else {
+        std::mem::take(&mut editor.typed)
+    };
+    let value = if text.trim().is_empty() {
+        crate::view::default_corner()
+    } else {
+        typed_value(&text)
+    };
+    let radius = typed_length(&value).unwrap_or(2.0);
+    let chamfer = chamfer_kind(&text);
+    let mut s = sketch.clone();
+    s.adopt_solution(sol);
+    for &(corner, first) in corners {
+        let limit = s.corner_limits(corner);
+        let done = if editor.tool == Tool::Fillet {
+            s.fillet_corner(corner, radius, &value).is_some()
+        } else {
+            s.chamfer_corner_with(corner, first, &chamfer).is_some()
+        };
+        if !done {
+            editor.notice = None;
+            editor.corner_error = Some(match limit {
+                Some((radius, _)) if editor.tool == Tool::Fillet => {
+                    CornerFailure::TooLong { maximum: radius }
+                }
+                Some((_, lengths)) => CornerFailure::Edges { lengths },
+                None => CornerFailure::Invalid,
+            });
+            return None;
+        }
+    }
+    editor.clear_selection();
+    Some(s)
+}
+
 /// 道具の操作。変えたスケッチを返す。
 pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
     let typed = (inp.enter && !editor.typed.trim().is_empty()).then(|| editor.typed.clone());
@@ -378,9 +429,16 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                         Tool::ThreePointRectangle => {
                             s.add_three_point_rectangle(spot(a), spot(b), w).is_some()
                         }
-                        Tool::ThreePointCircle => s
-                            .add_circle_three_points(spot(a), spot(b), spot(c))
-                            .is_some(),
+                        Tool::ThreePointCircle => {
+                            let mut spots = [spot(a), spot(b), spot(c)];
+                            crate::infer::materialize_curve_spots(
+                                &mut s,
+                                &mut spots,
+                                &editor.infer.placed,
+                            );
+                            s.add_circle_three_points(spots[0], spots[1], spots[2])
+                                .is_some()
+                        }
                         _ => s.add_arc_three_points(spot(a), spot(b), spot(c)).is_some(),
                     };
                     out = made.then_some(s);
@@ -542,17 +600,32 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                 _ => editor.cancel(),
             }
         }
-        Tool::MidpointLine => {
-            let w = click?;
-            match editor.pending {
-                None => editor.pending = Some(inp.pick(w)),
-                Some(m) => {
-                    let mut s = inp.start();
-                    out = s.add_midpoint_line(spot(m), spot(inp.pick(w))).map(|_| s);
-                    editor.cancel();
+        Tool::MidpointLine => match editor.pending {
+            None => editor.pending = Some(inp.pick(click?)),
+            Some(m) => {
+                // 長さ・角度を打っていれば、その値で端を決める(Enter でも決まる)
+                let pinned = editor.hud.pinned();
+                if click.is_none() && !(inp.enter && pinned) {
+                    return None;
                 }
+                let w = w.unwrap_or([m.pos[0] + 1.0, m.pos[1]]);
+                let end = if pinned {
+                    (None, crate::view::aimed(editor, w))
+                } else {
+                    spot(inp.pick(w))
+                };
+                let value = editor.hud.dim("長さ");
+                let mut s = inp.start();
+                out = s.add_midpoint_line(spot(m), end).map(|line| {
+                    if let Some(value) = value {
+                        s.add_constraint(kmb_sketch::ConstraintKind::Length { line, value });
+                    }
+                    s
+                });
+                editor.cancel();
+                editor.hud.clear();
             }
-        }
+        },
         Tool::EdgePolygon => {
             let w = click?;
             match (editor.pending, editor.pending2) {
@@ -719,20 +792,7 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                     }
                 }
             };
-            let text = if editor.typed.trim().is_empty() {
-                editor.dim_text.clone()
-            } else {
-                std::mem::take(&mut editor.typed)
-            };
-            let kind = chamfer_kind(&text);
-            let mut s = inp.start();
-            out = s.chamfer_corner_with(corner, first, &kind).map(|_| s);
-            if out.is_none() {
-                editor.notice = Some(
-                    "角を落とせません: 2 本の線分が交わる角を押してください(距離が辺より長い時も作れません)"
-                        .into(),
-                );
-            }
+            out = apply_corners(editor, inp.sketch, inp.sol, &[(corner, first)]);
         }
         Tool::LinearPattern => {
             let w = click?;
@@ -1092,7 +1152,10 @@ pub(crate) fn preview(
                 ));
             }
         },
-        Tool::MidpointLine => line([2.0 * a[0] - w[0], 2.0 * a[1] - w[1]], w),
+        Tool::MidpointLine => {
+            let w = crate::view::aimed(editor, w);
+            line([2.0 * a[0] - w[0], 2.0 * a[1] - w[1]], w)
+        }
         Tool::EdgePolygon => match b {
             None => line(a, w),
             Some(b) => {

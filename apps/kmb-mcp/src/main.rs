@@ -1,5 +1,6 @@
 //! `kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]...`。MCP クライアントの設定に、
-//! このコマンドを登録して使う。AI が読み書きできるのは、作業フォルダと `--allow` のフォルダだけ。
+//! このコマンドを登録して使う。AI が読み書きできるのは、作業フォルダと `--allow` のフォルダと、
+//! 人が画面で開いている文書のフォルダだけ。
 
 use rmcp::ServiceExt;
 use std::path::PathBuf;
@@ -7,33 +8,35 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    // 起動の引数は OS の形のまま読む(名前が Unicode にならないフォルダでも落ちない)。フォルダは
+    // PathBuf のまま渡し、鍵だけを文字列として見る
+    let mut args = kmb_session::startup::launch_args().into_iter();
     let mut root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut allow: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
-        match a.as_str() {
-            "--allow" => match args.next() {
+        match a.to_str() {
+            Some("--allow") => match args.next() {
                 Some(d) => allow.push(PathBuf::from(d)),
                 None => {
                     eprintln!("--allow の後に許すフォルダを書いてください");
                     return ExitCode::FAILURE;
                 }
             },
-            "--root" => match args.next() {
+            Some("--root") => match args.next() {
                 Some(r) => root = PathBuf::from(r),
                 None => {
                     eprintln!("--root の後に作業フォルダを書いてください");
                     return ExitCode::FAILURE;
                 }
             },
-            "--help" | "-h" => {
+            Some("--help" | "-h") => {
                 println!(
                     "kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]...  標準入出力で MCP サーバとして動く"
                 );
                 return ExitCode::SUCCESS;
             }
-            other => {
-                eprintln!("知らない引数です: {other}");
+            _ => {
+                eprintln!("知らない引数です: {}", a.to_string_lossy());
                 return ExitCode::FAILURE;
             }
         }

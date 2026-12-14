@@ -31,6 +31,39 @@ impl Plane {
         y_axis: [1.0, 0.0, 0.0],
     };
 
+    /// 基準平面の横・縦・法線の向き。説明も平面の実際の軸から作る。
+    pub fn base_axis_names() -> String {
+        let axis_name = |axis: [f64; 3], signed: bool| {
+            ["X", "Y", "Z"]
+                .into_iter()
+                .zip(axis)
+                .find(|(_, value)| value.abs() == 1.0)
+                .map(|(name, value)| {
+                    let sign = if value < 0.0 {
+                        "-"
+                    } else if signed {
+                        "+"
+                    } else {
+                        ""
+                    };
+                    format!("{sign}{name}")
+                })
+                .unwrap_or_else(|| format!("{axis:?}"))
+        };
+        [("xy", Self::XY), ("yz", Self::YZ), ("zx", Self::ZX)]
+            .iter()
+            .map(|(key, plane)| {
+                format!(
+                    "{key}: 横={}・縦={}・法線={}",
+                    axis_name(plane.x_axis, false),
+                    axis_name(plane.y_axis, false),
+                    axis_name(plane.normal(), true)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("、")
+    }
+
     pub fn normal(&self) -> P3 {
         cross(self.x_axis, self.y_axis)
     }
@@ -223,9 +256,24 @@ pub struct ProfileEdge {
     pub segment: Segment,
     #[serde(default)]
     pub reversed: bool,
+    /// 区間が楕円・スプライン・円錐曲線を近づけた物なら、その元の曲線の部分。曲線のまま形を作れる
+    /// カーネルが、同じ曲線から続く辺を 1 本にまとめるのに使う([`ProfileLoop::pieces`])。
+    /// 加工の経路・画面・曲線を扱わないカーネルは `segment` の線分と円弧を使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<EdgeCurve>,
 }
 
 impl ProfileEdge {
+    /// 元の曲線を持たない辺。
+    pub fn new(name: impl Into<String>, segment: Segment, reversed: bool) -> ProfileEdge {
+        ProfileEdge {
+            name: name.into(),
+            segment,
+            reversed,
+            curve: None,
+        }
+    }
+
     pub fn from_point(&self) -> P2 {
         if self.reversed {
             self.segment.end_point()
@@ -375,7 +423,9 @@ impl ProfileFaces {
     /// 名前 `keys` の領域を合わせた輪郭(隣り合う領域の境の線は消す)。
     pub fn profile(&self, keys: &[String]) -> Result<Profile, String> {
         let mut picked = Vec::new();
-        for k in keys {
+        // 同じ領域を 2 回選んでも 1 回と同じ(重ねて合わせると打ち消し合い、空になっていた)
+        let mut seen = std::collections::BTreeSet::new();
+        for k in keys.iter().filter(|k| seen.insert(k.as_str())) {
             let f = self.faces.iter().find(|f| f.key == *k).ok_or_else(|| {
                 format!("選んだ領域 {k} がスケッチにありません(線を変えた時は選び直してください)")
             })?;
@@ -541,6 +591,16 @@ fn fuse_pieces(mut l: ProfileLoop) -> ProfileLoop {
                 i,
                 j,
                 ProfileEdge {
+                    // 同じ元の曲線の続く 2 本なら、曲線の範囲もつなぐ(区間の向きで first の後に second)
+                    curve: match (&first.curve, &second.curve) {
+                        (Some(c1), Some(c2)) if c1.name == c2.name && c1.curve == c2.curve => {
+                            Some(EdgeCurve {
+                                t1: c2.t1,
+                                ..c1.clone()
+                            })
+                        }
+                        _ => None,
+                    },
                     name,
                     segment: seg,
                     reversed: a.reversed,

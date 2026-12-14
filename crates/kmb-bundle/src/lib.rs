@@ -45,12 +45,14 @@ pub fn all() -> Vec<Module> {
     let (cam, strategies) = kmb_cam_setup::split(strategy_modules());
     let machines = machines();
     let mut v = vec![
+        kmb_session::module(),
         // STEP の読み込みは設計の「挿入」の先頭(SVG の挿入より前。Kie 2026-10-21 の画板)。
         // 挿入の操作はスケッチのモジュールの中へ並べ直すので、スケッチより前に置く
         kmb_cad_import_step::module(),
         kmb_sketch::module(),
         kmb_sketch_3d::module(),
         kmb_text::module(),
+        kmb_cad_gear::module(),
         kmb_io_dxf::module(),
         kmb_io_svg::module(),
         kmb_cad_extrude::module(),
@@ -58,6 +60,7 @@ pub fn all() -> Vec<Module> {
         kmb_cad_revolve::module(),
         kmb_cad_sweep::module(),
         kmb_cad_surface::module(),
+        kmb_cad_wrap::module(),
         kmb_cad_boolean::module(),
         kmb_cad_datum::module(),
         kmb_cad::module(),
@@ -74,6 +77,7 @@ pub fn all() -> Vec<Module> {
         kmb_io_render::module(),
         kmb_fea::module(),
         kmb_flow::module(),
+        kmb_acoustics::module(),
         kmb_wave::module(),
         kmb_hrtf::module(),
         kmb_study::module(),
@@ -137,6 +141,25 @@ pub fn kernel_of(kind: KernelKind) -> Arc<dyn Kernel> {
     }
 }
 
+/// 試験用: ほかの文書の重い計算が形状カーネルを使っている間([`occupy_kernel`])。捨てるまで錠を持つ。
+#[cfg(feature = "smlib")]
+pub struct KernelHeld(kmb_kernel_smlib::Occupied);
+
+/// 試験用: ほかの文書の重い計算が形状カーネル(SMLib。錠はすべての文書で 1 つ)を使っている間を作る。
+/// 捨てるか `limit` が過ぎるまで錠を持つ。
+#[cfg(feature = "smlib")]
+pub fn occupy_kernel(limit: std::time::Duration) -> KernelHeld {
+    KernelHeld(kmb_kernel_smlib::occupy(limit))
+}
+
+#[cfg(feature = "smlib")]
+impl KernelHeld {
+    /// まだ錠を持っているか(待った呼び出しは錠が空いてから戻るので、戻った時に偽になる)。
+    pub fn still_held(&self) -> bool {
+        self.0.still_held()
+    }
+}
+
 /// 使う形状カーネル([`KernelKind::from_env`] で選ぶ)。
 pub fn kernel() -> Arc<dyn Kernel> {
     let kind = KernelKind::from_env();
@@ -158,16 +181,28 @@ pub enum Sample {
     Cam,
     /// 面取り・フィレットつきの基準部品と 3D の仕上げ
     Cam3d,
+    /// 時計塔の機械(歯車の機能を一通り使い、ジョイントの連動で動く)
+    ClockTower,
+    /// 歯車以外の機構(カム・自在継手・クラッチ・鎖・ベルトを、ジョイントの連動で動かす)
+    Mechanisms,
 }
 
 impl Sample {
-    pub const ALL: [Sample; 3] = [Sample::Part, Sample::Cam, Sample::Cam3d];
+    pub const ALL: [Sample; 5] = [
+        Sample::Part,
+        Sample::Cam,
+        Sample::Cam3d,
+        Sample::ClockTower,
+        Sample::Mechanisms,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Sample::Part => "基準部品",
             Sample::Cam => "基準部品と 2.5D の加工",
             Sample::Cam3d => "基準部品と 3D の仕上げ",
+            Sample::ClockTower => "時計塔の機械",
+            Sample::Mechanisms => "カム・自在継手・クラッチ・巻き掛け",
         }
     }
 
@@ -177,6 +212,9 @@ impl Sample {
             Sample::Part => kmb_samples::reference_document,
             Sample::Cam => kmb_samples::reference_cam_document,
             Sample::Cam3d => kmb_samples::reference_cam_3d_document,
+            // 動きのつなぎを操作で付けるので、モジュールの一式で組む
+            Sample::ClockTower => || kmb_samples::clock_tower_document(&modules()),
+            Sample::Mechanisms => || kmb_samples::mechanisms_document(&modules()),
         }
     }
 }
@@ -256,3 +294,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod warning_tests;

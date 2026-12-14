@@ -14,8 +14,11 @@ mod arrange;
 mod auto_constrain;
 mod chain;
 mod clip;
+mod collapse;
 mod commands;
 mod curve;
+#[cfg(test)]
+mod datum_projection_tests;
 mod dimension;
 mod display;
 mod draw;
@@ -49,6 +52,7 @@ pub use auto_constrain::{
     apply as apply_suggestions, auto_constrain, measured_values, with_origin,
 };
 pub use clip::Clip;
+pub use collapse::{COLLAPSE_MM, FAR_MM, collapse_after, collapse_reason, collapsed, refusal};
 pub use commands::{
     ADD_SKETCH, REDEFINE_PLANE, SKETCH_ON_FACE, SketchCommands, insert_feature, insert_file,
     insert_imported, picked_sketch_plane, selected_sketch,
@@ -81,16 +85,19 @@ pub use pattern::{
     PatternCopy, PatternDef, PatternDirection, PatternId, RectangularPattern,
 };
 pub use pattern_expr::{DirectionExpressions, PatternExpressions};
-pub use profile::{curves_of, entity_segments, faces_of, open_ends_of, profile_of};
+pub use profile::{
+    curves_of, entity_segments, faces_of, open_ends_of, profile_of, regions_of_segments,
+};
 pub use reference::{
     ITEMS_TYPE, ItemShape, RefItem, RefShape, SketchItem, SketchItems, body_edge_refs, body_refs,
-    origin_ref, refresh_projections, refresh_projections_with_values, sketch_items, sketch_refs,
+    datum_axis_ref, origin_ref, refresh_projections, refresh_projections_with_values, sketch_items,
+    sketch_refs,
 };
 pub use section::{SECTION_TOL, section, section_pieces, section_refs, section_segments};
 pub use silhouette::{BODY_MESH_TOL, face_under, samples as reference_samples, silhouette_refs};
 pub use solver::{
-    NO_SHAPE, SketchError, Solution, SolveStatus, inconsistency_reason, redundant_with, solve,
-    solve_dragging,
+    FreedomReport, NO_SHAPE, SketchError, Solution, SolveStatus, freedom_report,
+    inconsistency_reason, redundant_with, solve, solve_dragging,
 };
 pub use tools::Spot;
 
@@ -125,6 +132,7 @@ pub fn register(reg: &mut Registry) {
             .retarget(kmb_core::Retarget::Plane {
                 key: "plane".into(),
             })
+            .field(freedom_field())
             .no_raw_editor(),
         |d| {
             let s: Sketch = serde_json::from_value(d.clone())
@@ -132,6 +140,12 @@ pub fn register(reg: &mut Registry) {
             Ok(Box::new(s))
         },
     );
+}
+
+/// 専用の編集器で、解から求めた自由度を表示する読み取り専用の欄。文書へ値は保存しない。
+pub fn freedom_field() -> kmb_core::Field {
+    kmb_core::Field::info("freedom","自由度")
+        .help("全体の自由度と、自由な要素の番号・自由度を表示します。行にかざすと光り、クリックすると強調が残ります。同じ動きを共有する要素があるので、各行の数は合計できません。")
 }
 
 /// 出力の値から輪郭を取り出す。
@@ -194,6 +208,17 @@ impl Payload for SolveDiagnosis {
     const TYPE: &'static str = "sketch.diagnosis@1";
 }
 
+/// 破断で分けた片と元の線の対応を、出力の線の名前(`e21` → `e13`)にしたもの。
+fn split_curves(sketch: &Sketch) -> kmb_interchange::split::SplitCurves {
+    kmb_interchange::split::SplitCurves(
+        sketch
+            .split_from
+            .iter()
+            .map(|(piece, origin)| (format!("e{}", piece.0), format!("e{}", origin.0)))
+            .collect(),
+    )
+}
+
 /// 出力の値から、補助線も含めた線を取り出す。
 pub fn paths_of(v: &Value) -> Option<Vec<(EntityId, kmb_core::Segment)>> {
     Paths::from_value(v).map(|p| p.0)
@@ -237,6 +262,19 @@ impl Feature for Sketch {
             };
             if !out.contains(&i) {
                 out.push(i);
+            }
+        }
+        for feature in self
+            .projections
+            .iter()
+            .filter_map(|p| p.source.datum_axis())
+        {
+            let input = InputRef::Output {
+                feature,
+                slot: kmb_interchange::DATUM_OUTPUT.into(),
+            };
+            if !out.contains(&input) {
+                out.push(input);
             }
         }
         let offset = self.offset.as_deref();
@@ -325,8 +363,29 @@ impl Feature for Sketch {
                     refs.extend(sketch_refs(&items, f, &plane));
                 }
             }
+            for pr in &sketch.projections {
+                if let Some(f) = pr.source.datum_axis() {
+                    let axis = kmb_interchange::DatumAxis::from_value(
+                        ctx.output(f, kmb_interchange::DATUM_OUTPUT)?,
+                    )
+                    .ok_or_else(|| {
+                        EvalError::InvalidData(format!(
+                            "投影元 {} は作業軸ではありません。作業軸を選び直してください",
+                            f.0
+                        ))
+                    })?;
+                    refs.push(datum_axis_ref(axis, f, &plane).map_err(EvalError::InvalidData)?);
+                }
+            }
             let lost = refresh_projections_with_values(&mut sketch, &refs, &values)
                 .map_err(EvalError::InvalidData)?;
+            if sketch
+                .projections
+                .iter()
+                .any(|p| p.source.datum_axis().is_some() && lost.contains(&p.entity))
+            {
+                return Err(EvalError::InvalidData("作業軸の投影が線から点、または点から線に変わりました。投影を選び直してください".into()));
+            }
             if !lost.is_empty() {
                 let ids: Vec<String> = lost.iter().map(ToString::to_string).collect();
                 warnings.push(format!(
@@ -340,6 +399,11 @@ impl Feature for Sketch {
             .map_err(EvalError::InvalidData)?;
         let sketch = &sketch;
         let solution = solve(sketch, &values).map_err(|e| EvalError::InvalidData(e.to_string()))?;
+        // 壊れたスプライン(点が足りない・節点が壊れている・点が重なる)は黙って消さず、このスケッチと
+        // その下流だけを誤りにする(ほかの機能は計算する)
+        if let Some(reason) = sketch.spline_fault(&solution) {
+            return Err(EvalError::InvalidData(reason));
+        }
         let (profile, _) = profile_of(&default_profile_sketch(sketch), &solution, plane);
         let faces = faces_of(sketch, &solution, plane);
         let curves = curves_of(sketch, &solution, plane);
@@ -353,6 +417,10 @@ impl Feature for Sketch {
             ("curves".to_string(), curves.to_value()),
             ("paths".to_string(), paths.to_value()),
             ("items".to_string(), items.to_value()),
+            (
+                kmb_interchange::split::SPLIT_OUTPUT.to_string(),
+                split_curves(sketch).to_value(),
+            ),
         ]
         .into();
         if let Some(reason) = inconsistency_reason(sketch, &solution) {
@@ -481,15 +549,25 @@ pub fn module() -> kmb_core::Module {
 #[cfg(test)]
 mod auto_constrain_tests;
 #[cfg(test)]
+mod broken_spline_tests;
+#[cfg(test)]
 mod dimension_tests;
 #[cfg(test)]
 mod draw_core_tests;
+#[cfg(test)]
+mod face_projection_tests;
 #[cfg(test)]
 mod group_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]
+mod keep_drawn_tests;
+#[cfg(test)]
 mod names_tests;
+#[cfg(test)]
+mod projected_outline_tests;
+#[cfg(test)]
+mod region_split_tests;
 #[cfg(test)]
 mod section_tests;
 #[cfg(test)]
@@ -498,3 +576,13 @@ mod silhouette_tests;
 mod symmetric_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod plane_arg_help_tests;
+
+#[cfg(test)]
+mod constraint_summary_tests;
+#[cfg(test)]
+mod endpoint_trim_tests;
+#[cfg(test)]
+mod removal_connection_tests;

@@ -665,3 +665,51 @@ fn sketch3d_dimensions_are_named_too() {
     let u = s.renamed("d2", "len").unwrap().unwrap();
     assert_eq!(u.dim_name(c), Some("len"));
 }
+
+#[test]
+fn a_closed_loop_on_one_tilted_plane_is_an_extrudable_region() {
+    // 斜めの平面(x = z)に乗った 10 × 10√2 の四角と、その中の小さな四角(穴)
+    let mut s = Sketch3d::default();
+    let square = |s: &mut Sketch3d, lo: f64, hi: f64| {
+        let p: Vec<_> = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]]
+            .iter()
+            .map(|[x, y]| s.add_point([*x, *y, *x]))
+            .collect();
+        for k in 0..4 {
+            s.add_line(p[k], p[(k + 1) % 4]);
+        }
+    };
+    square(&mut s, 0.0, 10.0);
+    square(&mut s, 4.0, 6.0);
+    let sol = solve3d(&s, &HashMap::new()).unwrap();
+    let (profile, faces) = flat_profile(&s, &sol, &kmb_core::Plane::XY).expect("平らな輪");
+    assert_eq!(profile.regions.len(), 1);
+    let r = &profile.regions[0];
+    assert_eq!(r.holes.len(), 1, "中の四角は穴になる");
+    let area = r.outer.signed_area().abs() - r.holes[0].signed_area().abs();
+    assert!((area - 96.0 * 2f64.sqrt()).abs() < 1e-6, "{area}");
+    // 外の輪の領域と中の四角の 2 つを 1 つずつ選べる
+    assert_eq!(faces.faces.len(), 2);
+}
+
+#[test]
+fn loops_on_different_planes_give_no_extrudable_region() {
+    let mut s = Sketch3d::default();
+    let mut p = vec![];
+    for i in 0..8 {
+        p.push(s.add_point([
+            (i & 1) as f64 * 10.0,
+            ((i >> 1) & 1) as f64 * 10.0,
+            ((i >> 2) & 1) as f64 * 10.0,
+        ]));
+    }
+    for i in 0..8usize {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                s.add_line(p[i], p[i | bit]);
+            }
+        }
+    }
+    let sol = solve3d(&s, &HashMap::new()).unwrap();
+    assert!(flat_profile(&s, &sol, &kmb_core::Plane::XY).is_none());
+}

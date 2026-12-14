@@ -23,6 +23,9 @@ serde_json.workspace = true
 log.workspace = true
 kmb-workspace-hack = { version = "0.1", path = "../../crates/kmb-workspace-hack" }
 
+[dev-dependencies]
+kmb-samples.workspace = true
+
 [features]
 # SMLib のカーネルを入れる(外すと truck だけ。`--no-default-features`)
 default = ["smlib"]

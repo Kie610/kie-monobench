@@ -34,35 +34,35 @@ impl Headless {
         }
         let picks = picks.as_slice();
         let meshes = self.meshes()?;
+        let bodies =
+            kmb_core::visible_bodies(self.doc().data(), &self.modules().registry, self.report());
         let mut shapes = Vec::new();
         for t in picks {
             let g = kmb_measure::resolve(&meshes, t).ok_or_else(|| missing(&meshes, t))?;
             shapes.push(json!(g.kind));
         }
         let body = match picks {
-            [Target::Face(p)] => {
-                let bodies = kmb_core::visible_bodies(
-                    self.doc().data(),
-                    &self.modules().registry,
-                    self.report(),
-                );
-                bodies
-                    .iter()
-                    .find(|(f, _)| *f == p.feature)
-                    .and_then(|(_, h)| {
-                        let data = self.doc().data();
-                        let root = kmb_core::body_root(data, &self.modules().registry, p.feature);
-                        kmb_measure::BodyFacts::of(
-                            self.modules().kernel.as_ref(),
-                            *h,
-                            body_material(data, root),
-                        )
-                        .ok()
-                    })
-            }
+            [Target::Face(p)] => bodies
+                .iter()
+                .find(|(f, _)| *f == p.feature)
+                .and_then(|(_, h)| {
+                    let data = self.doc().data();
+                    let root = kmb_core::body_root(data, &self.modules().registry, p.feature);
+                    kmb_measure::BodyFacts::of(
+                        self.modules().kernel.as_ref(),
+                        *h,
+                        body_material(data, root),
+                    )
+                    .ok()
+                }),
             _ => None,
         };
-        let r = kmb_measure::measure(&meshes, picks, basis, true, body);
+        // 2 つの間の最短は、網で見つけた近い所から形そのもので詰める(カーネルが答えなければ網のまま)
+        let exact = kmb_measure::Exact {
+            kernel: self.modules().kernel.as_ref(),
+            bodies: &bodies,
+        };
+        let r = kmb_measure::measure_exact(&meshes, picks, basis, true, body, Some(&exact));
         let rows: Vec<Json> = r
             .rows
             .iter()

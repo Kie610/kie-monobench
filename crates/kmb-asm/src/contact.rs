@@ -168,16 +168,30 @@ fn sweep(
         .into_iter()
         .find(|(j, _, _)| *j == joint)
         .ok_or_else(|| format!("{joint} は動く回転かスライダのジョイントではありません"))?;
-    // 剛性グループがこのジョイントの動きに乗せた部品も一緒に動く
-    let moving: Vec<FeatureId> = anim::moved_bodies(cx.data, cx.report, joint, &d)
+    // 動く部品は速い表示と同じ動き(`joint_poses`)で動かす: 剛性グループがこのジョイントの動きに乗せた
+    // 部品も、輪になる機構では輪の部品全部も一緒に動く
+    let poses = |v: f64| {
+        anim::joint_poses(
+            cx.data,
+            cx.registry,
+            cx.report,
+            &std::collections::BTreeMap::from([(joint, v)]),
+        )
+    };
+    let mut moving: Vec<FeatureId> = anim::moved_bodies(cx.data, cx.report, joint, &d)
         .iter()
         .map(|b| body_root(cx.data, cx.registry, *b))
         .collect();
+    for (r, m) in poses(to) {
+        if m != k::IDENTITY && !moving.contains(&r) {
+            moving.push(r);
+        }
+    }
     let obstacles = contacts.obstacles(&moving);
     if obstacles.is_empty() {
         return Err("動く部品と同じ接触セットに入った相手のボディがありません".into());
     }
-    let mut mov: Vec<Tri> = Vec::new();
+    let mut mov: Vec<(FeatureId, Vec<Tri>)> = Vec::new();
     let mut others: Vec<(FeatureId, Vec<Tri>)> = Vec::new();
     for (id, h) in cx.visible_bodies() {
         let r = body_root(cx.data, cx.registry, id);
@@ -189,22 +203,27 @@ fn sweep(
             }
         };
         if moving.contains(&r) {
-            mov.extend(mesh(h));
+            mov.push((r, mesh(h)));
         } else if obstacles.contains(&r) {
             others.push((id, mesh(h)));
         }
     }
     let all: Vec<Tri> = others.iter().flat_map(|(_, t)| t.iter().cloned()).collect();
-    if mov.is_empty() || all.is_empty() {
+    if mov.iter().all(|(_, t)| t.is_empty()) || all.is_empty() {
         return Err("見えている動く部品か相手のボディがありません".into());
     }
-    let at = |v: f64| d.delta(d.from_shown(v));
-    let hits = |v: f64| overlaps(&mov, &all, &at(v));
+    // 値 `v` で、相手の網 `to` に食い込むか
+    let into = |v: f64, to: &[Tri]| {
+        let at = poses(v);
+        mov.iter()
+            .any(|(r, t)| overlaps(t, to, at.get(r).unwrap_or(&k::IDENTITY)))
+    };
+    let hits = |v: f64| into(v, &all);
     // 値 `v` で食い込む相手
     let hit = |v: f64| {
         others
             .iter()
-            .filter(|(_, t)| overlaps(&mov, t, &at(v)))
+            .filter(|(_, t)| into(v, t))
             .map(|(id, _)| *id)
             .collect::<Vec<_>>()
     };

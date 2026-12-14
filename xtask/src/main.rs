@@ -145,7 +145,10 @@ fn classify(files: &[String], packages: &[Package]) -> Changes {
             continue;
         }
         // SMLib の C++ のソースは smlib-sys が作る
-        if f.starts_with("third_party/usd-brep/") || f.starts_with("third_party/smlibpy-patches/") {
+        if f.starts_with("third_party/usd-brep/")
+            || f.starts_with("third_party/smlibpy-patches/")
+            || f.starts_with("third_party/smlib-patches/")
+        {
             c.packages.insert("smlib-sys".into());
             continue;
         }
@@ -184,6 +187,11 @@ const TRUCK_TESTS: &[(&str, Option<&str>)] = &[
     ("kmb-cad-surface", None),
     // 穴の見分けと選び方は、カーネルが返す面(名前・円筒)から作る
     ("kmb-samples", Some("hole_tests::")),
+    ("kmb-samples", Some("nest_tests::")),
+    // 干渉の円筒の一致は、円の辺・面積・面の網を使う
+    ("kmb-asm", Some("inspect::cylinder_tests::")),
+    // 細い円柱の書き出しの網は、カーネルの網の分け方で潰れ方が違う
+    ("kmb-io-stl", Some("thin_tests::")),
 ];
 
 /// truck の回で流す試験のうち、選んだ crate にあるもの。
@@ -197,6 +205,14 @@ fn truck_targets(
         .filter(|(n, _)| sel.as_ref().is_none_or(|s| s.contains(*n)))
         .copied()
         .collect()
+}
+
+/// プッシュ前の検査(`--dependents-lower`)が形の計算の試験に届く時は、truck の回も足す。
+/// CI は PR ごとに `--truck` を付けるので、ここで流さないと truck だけで落ちる新しい試験と、
+/// `xtask/skips.toml` に無い実行中の飛ばしが、プッシュした後の CI で初めて見つかる。
+/// 広い操作の試験は `--dependents-lower` では流さない(`wide::plan`)ので、時間はほぼ延びない。
+fn pre_push_truck(o: &Options, sel: &Option<BTreeSet<String>>, packages: &[Package]) -> bool {
+    o.lower && !o.truck && !truck_targets(sel, packages).is_empty()
 }
 
 /// truck の回の nextest の絞り込みの式。
@@ -1305,6 +1321,13 @@ fn run() -> Result<ExitCode, String> {
                 );
                 o.truck = true;
             }
+            if pre_push_truck(&o, &sel, &ws.packages) {
+                println!(
+                    "== プッシュ前の検査が形の計算の試験に届くので、truck の回も流します\
+                     (CI は PR ごとに truck の回を流すため。落ちたら上と同じに確かめる。docs/verify.md の 1 節)"
+                );
+                o.truck = true;
+            }
             let mut results = vec![checks(&ws, &fork, &changed), fmt_check()];
             let _ = fs::remove_file(skip_log(&ws));
             let started = SystemTime::now();
@@ -1440,6 +1463,7 @@ mod tests {
             "crates/kmb-cam-commands/src/entry.rs",
             "crates\\kmb-ui\\src\\ribbon.rs",
             "third_party/smlibpy-patches/SmBool.cpp",
+            "third_party/smlib-patches/SmOffsetExecutive.cpp",
             "docs/plan.md",
         ]
         .map(String::from)
@@ -1687,12 +1711,13 @@ mod tests {
                 ("kmb-drawing", None),
                 ("kmb-view-lines", None),
                 ("kmb-samples", Some("drawing_tests::")),
-                ("kmb-samples", Some("hole_tests::"))
+                ("kmb-samples", Some("hole_tests::")),
+                ("kmb-samples", Some("nest_tests::"))
             ]
         );
         assert_eq!(
             truck_filter(&all),
-            "package(kmb-solid) | package(kmb-drawing) | package(kmb-view-lines) | (package(kmb-samples) & test(/^drawing_tests::/)) | (package(kmb-samples) & test(/^hole_tests::/))"
+            "package(kmb-solid) | package(kmb-drawing) | package(kmb-view-lines) | (package(kmb-samples) & test(/^drawing_tests::/)) | (package(kmb-samples) & test(/^hole_tests::/)) | (package(kmb-samples) & test(/^nest_tests::/))"
         );
         // 選んだ crate に形の計算の試験がなければ流さない(画面や加工だけの変更)
         assert_eq!(
@@ -1702,6 +1727,30 @@ mod tests {
         assert!(truck_targets(&Some(set(&["kmb-ui", "kmb-app"])), &w).is_empty());
         // ワークスペースにない crate は数えない
         assert!(truck_targets(&None, &ws()).is_empty());
+    }
+
+    #[test]
+    fn pre_push_adds_the_truck_run_only_when_it_reaches_shape_tests() {
+        let mut w = ws();
+        w.push(pkg("kmb-solid", "crates/kmb-solid", &[]));
+        let lower = Options {
+            lower: true,
+            ..Default::default()
+        };
+        assert!(pre_push_truck(&lower, &Some(set(&["kmb-solid"])), &w));
+        // 形の計算の試験に届かない変更・下位だけでない検査・もう付いている時は足さない
+        assert!(!pre_push_truck(&lower, &Some(set(&["kmb-ui"])), &w));
+        assert!(!pre_push_truck(
+            &Options::default(),
+            &Some(set(&["kmb-solid"])),
+            &w
+        ));
+        let both = Options {
+            lower: true,
+            truck: true,
+            ..Default::default()
+        };
+        assert!(!pre_push_truck(&both, &Some(set(&["kmb-solid"])), &w));
     }
 
     #[test]

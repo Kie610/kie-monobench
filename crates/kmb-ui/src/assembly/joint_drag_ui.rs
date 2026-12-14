@@ -996,4 +996,6 @@ impl Workspace {
 }
 
 #[cfg(test)]
+mod ring_tests;
+#[cfg(test)]
 mod tests;

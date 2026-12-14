@@ -14,6 +14,7 @@ pub(crate) struct Editor {
     /// 寸法の見せ方(スケッチの設定。画面の更新ごとに組み立ての共有の値から読む)
     pub(crate) fmt: kmb_sketch::DimFormat,
     pub tool: Tool,
+    pub(crate) freedom: crate::freedom_ui::State,
     pub selection: BTreeSet<EntityId>,
     /// クリックで選んだ順。まとめて選んだ要素は番号順で後に続く。
     pub(crate) selection_order: Vec<EntityId>,
@@ -75,12 +76,18 @@ pub(crate) struct Editor {
     pub(crate) placing: Option<Placing>,
     /// 道具の知らせ(拘束の道具で、既に決まっているので付けなかった時など)。案内の下に出す
     pub(crate) notice: Option<String>,
+    /// 角の処理を断った、このコマの理由。描く前に現在の言語の知らせにする。
+    pub(crate) corner_error: Option<crate::more_tools::CornerFailure>,
+    /// 計算側の型付きの文言を訳す口(描くたびに今の表示の言語へ写す。無ければ日本語)
+    pub(crate) texts: Option<kmb_ui::Texts>,
     /// パレットの「正面から見る」を押した(ビューが 3D の視点を正面へ回す。N1c)
     pub(crate) look_front: bool,
     /// ビューが 3D の視点で見ている(パレットの「正面から見る」を押せる)
     pub(crate) in_space: bool,
     /// 描く道具の吸い付きと推測で覚えておくもの(infer.rs)
     pub(crate) infer: crate::infer::State,
+    /// 直近 2 点の縦・横の補助線の交わりを優先するか。
+    pub(crate) guide_intersections: bool,
     /// 描いている途中の寸法の欄(長さ・直径など。Tab で移って固定する)
     pub(crate) hud: crate::hud::Hud,
     /// 円弧の終点を決める間、始点からカーソルが回った角度(前の角度、回った量。正なら反時計回り)
@@ -106,6 +113,8 @@ pub(crate) struct Editor {
     /// 右クリックで頼んだモジュールの操作の役割(DXF として保存。画面が役割で操作を探し、
     /// ダイアログを出して実行する)
     pub(crate) run_action: Option<kmb_core::ActionRole>,
+    /// 投影のクリックを、CLI・MCP と同じ操作へ渡す。
+    pub(crate) project_axis: Option<(kmb_core::FeatureId, bool)>,
     /// オフセットの道具の状態
     pub(crate) offset: crate::offset_tool::State,
     /// 右クリックの「OK」: 次のコマで打った値の形を作ってから道具を終える
@@ -233,10 +242,14 @@ impl Default for Editor {
             pattern_input: None,
             placing: None,
             notice: None,
+            corner_error: None,
+            texts: None,
             look_front: false,
             in_space: false,
             infer: crate::infer::State::default(),
+            guide_intersections: false,
             hud: crate::hud::Hud::default(),
+            freedom: crate::freedom_ui::State::default(),
             arc_turn: None,
             picked_constraint: None,
             show_marks: true,
@@ -248,6 +261,7 @@ impl Default for Editor {
             app_ask: None,
             empty_esc: None,
             run_action: None,
+            project_axis: None,
             offset: crate::offset_tool::State::default(),
             ok: false,
             measured: None,
@@ -284,6 +298,67 @@ impl Default for Editor {
 }
 
 impl Editor {
+    /// 型付きの文言を今の表示の言語の文にする。
+    pub(crate) fn say(&self, message: &kmb_core::WarningMessage) -> String {
+        self.texts
+            .as_ref()
+            .map_or_else(|| message.fallback.clone(), |t| t.message(message))
+    }
+
+    /// 拘束 `k` を付けると線が点に潰れる・必ず潰れる選び方なら、理由を知らせに出して true。
+    pub(crate) fn refuse_collapse(
+        &mut self,
+        sketch: &kmb_sketch::Sketch,
+        values: &crate::view::DimValues,
+        k: &kmb_sketch::ConstraintKind,
+    ) -> bool {
+        match kmb_sketch::refusal(sketch, values, k, None) {
+            Some(why) => {
+                self.notice = Some(self.say(&why));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 道具が選んだ物(線・円・点)が文書から消えたら(取り消し・やり直しで)、その段から後を捨てて
+    /// 道具を前の段へ戻す。消えた物を指したまま次の入力を受けると、作れないと言い続けたり、
+    /// 無い点を指す拘束を作ったりするため。今ある物は別の物へ付け替えずにそのまま保つ。
+    /// 道具ごとに書かず、画面の更新ごとにここで 1 回だけ確かめる。
+    pub(crate) fn reconcile(&mut self, sketch: &Sketch) {
+        let gone = |id: EntityId| sketch.entity(id).is_none();
+        let gone_pick = |p: &Pick| p.point.is_some_and(gone);
+        // 線をつなげて描く途中で最初の点か今の端が消えたら、つなげ方が分からないので描きかけを
+        // 全部捨てる(線の道具は続ける)
+        if self.chain_start.is_some_and(gone)
+            || (self.chain_start.is_some() && self.pending.as_ref().is_some_and(gone_pick))
+        {
+            self.cancel();
+            return;
+        }
+        if let Some(k) = self.picked.iter().position(|id| gone(*id)) {
+            self.picked.truncate(k);
+        }
+        if let Some(k) = self.spline_pts.iter().position(gone_pick) {
+            self.spline_pts.truncate(k);
+        }
+        // 位置は 1 つ目・2 つ目・3 つ目の順に決めるので、消えた段から後を捨てる
+        let steps = [self.pending, self.pending2, self.pending3];
+        if let Some(k) = steps.iter().position(|p| p.as_ref().is_some_and(gone_pick)) {
+            for (i, p) in [&mut self.pending, &mut self.pending2, &mut self.pending3]
+                .into_iter()
+                .enumerate()
+            {
+                if i >= k {
+                    *p = None;
+                }
+            }
+        }
+        if self.offset.chain.iter().any(|id| gone(*id)) {
+            self.offset.clear();
+        }
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
         // 使っていた道具を最近の道具に覚える(右クリックのメニューに出す)
         let old = self.tool;
@@ -314,6 +389,7 @@ impl Editor {
             self.dim_text.clear();
         }
         self.notice = None;
+        self.corner_error = None;
         self.infer.clear();
         self.placing = None;
         self.dim_typed_click = false;

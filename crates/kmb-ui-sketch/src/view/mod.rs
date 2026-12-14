@@ -382,6 +382,31 @@ pub(crate) fn sketch_view(
         },
     );
 
+    if let Some(reason) = editor.corner_error.take() {
+        editor.notice = Some(match reason {
+            crate::more_tools::CornerFailure::TooLong { maximum } => {
+                let maximum = shown_length(maximum);
+                kmb_ui::translated_text(
+                    ui.ctx(),
+                    "view-sketch-corner-cannot-fit",
+                    &[("maximum", &maximum)],
+                )
+            }
+            crate::more_tools::CornerFailure::Edges { lengths } => {
+                let first = shown_length(lengths[0]);
+                let second = shown_length(lengths[1]);
+                kmb_ui::translated_text(
+                    ui.ctx(),
+                    "view-sketch-corner-edge-limits",
+                    &[("first", &first), ("second", &second)],
+                )
+            }
+            crate::more_tools::CornerFailure::Invalid => {
+                kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-invalid", &[])
+            }
+        });
+    }
+
     // 描く道具は形を作った後も続ける(Kie 2026-10-15)。選んだ要素を並べる・動かす
     // 道具だけは 1 回で終えて選ぶ道具へ戻る
     if result.is_some() && finishes_on_make(used) && editor.tool == used {
@@ -592,12 +617,13 @@ pub(crate) fn sketch_view(
         .hover_pos()
         .filter(|_| editor.tool == Tool::Select && !busy)
         .and_then(|p| crate::marks::at(&state.marks, p));
-    let lit: Vec<EntityId> = [mark_hover, editor.picked_constraint]
+    let mut lit: Vec<EntityId> = [mark_hover, editor.picked_constraint]
         .into_iter()
         .flatten()
         .filter_map(|id| base_sketch.constraints.iter().find(|c| c.id == id))
         .flat_map(|c| crate::marks::members(base_sketch, &c.kind))
         .collect();
+    lit.extend(editor.freedom.highlights());
     let hovered = if mark_hover.is_some() { None } else { hovered };
     if editor.tool == Tool::Select {
         let icon = match &editor.drag {

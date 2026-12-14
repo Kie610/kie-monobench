@@ -2,6 +2,9 @@
 
 use super::*;
 use crate::tests::*;
+use kmb_core::{Document, FeatureStatus};
+use kmb_samples::sample::{DocBuilder, SketchBuilder};
+use kmb_sketch::SketchPlane;
 
 fn cyl(r: f64, h: f64) -> f64 {
     std::f64::consts::PI * r * r * h
@@ -551,4 +554,342 @@ fn expanded_thread_hole_actions_create_the_new_recess_defaults() {
     let removed = 100.0 * 80.0 * 60.0 - k.mass(bodies[0].1).unwrap().volume;
     let expected = cyl(7.0, 40.0) + cyl(13.0, 17.0) - cyl(7.0, 17.0);
     assert!((removed - expected).abs() < 0.01, "{removed} vs {expected}");
+}
+
+fn thread_length_document(
+    length: Option<&str>,
+    depth: Option<&str>,
+    tip: Tip,
+) -> kmb_core::Document {
+    plate_with_hole(
+        &[[15.0, 10.0]],
+        |target, sketch, points| Hole {
+            points,
+            tap: Tap::Tapped,
+            size: Some("M4".into()),
+            depth: depth.map(str::to_string),
+            thread_depth: length.map(str::to_string),
+            tip,
+            ..Hole::new(target, sketch)
+        },
+        false,
+    )
+}
+
+fn thread_length_result(
+    doc: &mut kmb_core::Document,
+    k: &TestKernel,
+) -> (f64, kmb_interchange::HoleInfo, kmb_interchange::ThreadMarks) {
+    use kmb_core::Payload;
+    let reg = registry();
+    let report = doc.recompute(&reg, &**k);
+    assert_ok(&report);
+    let kmb_core::FeatureStatus::Ok { outputs, .. } = &report.features.last().unwrap().status
+    else {
+        panic!("穴が必要です")
+    };
+    let info =
+        kmb_interchange::HoleInfo::from_value(&outputs[kmb_interchange::HOLE_OUTPUT]).unwrap();
+    let marks =
+        kmb_interchange::ThreadMarks::from_value(&outputs[kmb_interchange::THREAD_MARKS_OUTPUT])
+            .unwrap();
+    let body = visible_bodies(doc.data(), &reg, &report)[0].1;
+    (k.volume(body).unwrap(), info, marks)
+}
+
+#[test]
+fn a_tapped_thread_length_is_saved_and_reported_without_changing_the_hole() {
+    let k = TestKernel::new();
+    let mut old = thread_length_document(None, Some("8 mm"), Tip::Flat);
+    let (volume, old_info, old_marks) = thread_length_result(&mut old, &k);
+    assert_eq!(old_info.thread_depth, None);
+    assert_eq!(old_marks.marks[0].length, 8.0);
+    let mut doc = thread_length_document(Some("5 mm"), Some("8 mm"), Tip::Flat);
+    let (after, info, marks) = thread_length_result(&mut doc, &k);
+    assert!((volume - after).abs() < 1e-8);
+    assert_eq!(info.thread_depth, Some(5.0));
+    assert_eq!(marks.marks[0].length, 5.0);
+    let saved = doc.to_json();
+    let mut restored = kmb_core::Document::from_json(&saved).unwrap();
+    let (reopened, restored_info, restored_marks) = thread_length_result(&mut restored, &k);
+    assert!((reopened - after).abs() < 1e-8);
+    assert_eq!(info, restored_info);
+    assert_eq!(marks, restored_marks);
+}
+
+#[test]
+fn tapped_thread_length_rejects_nonpositive_values_and_the_drill_point_allowance() {
+    let k = TestKernel::new();
+    let reg = registry();
+    for length in ["0 mm", "-1 mm", "8.1 mm"] {
+        let mut doc = thread_length_document(Some(length), Some("8 mm"), Tip::Angled);
+        let r = doc.recompute(&reg, &*k);
+        let kmb_core::FeatureStatus::Error { message } = &r.features.last().unwrap().status else {
+            panic!("{r:?}")
+        };
+        assert!(message.contains("ねじ部の長さ"), "{message}");
+        assert!(
+            message.contains(if length == "8.1 mm" {
+                "穴の深さ以下"
+            } else {
+                "0 より大きく"
+            }),
+            "{message}"
+        );
+    }
+    let mut equal = thread_length_document(Some("8 mm"), Some("8 mm"), Tip::Flat);
+    assert_eq!(
+        thread_length_result(&mut equal, &k).1.thread_depth,
+        Some(8.0)
+    );
+    // 貫通では外形の箱から穴の位置の材料の厚さを断定しない。
+    let mut through = thread_length_document(Some("100 mm"), None, Tip::Flat);
+    assert_eq!(
+        thread_length_result(&mut through, &k).1.thread_depth,
+        Some(100.0)
+    );
+}
+
+#[test]
+fn tapped_thread_length_follows_parameter_changes_and_renaming() {
+    let k = TestKernel::new();
+    let reg = registry();
+    let mut doc = thread_length_document(Some("tap_length"), Some("8 mm"), Tip::Flat);
+    let param = doc.alloc_param_id();
+    doc.apply(kmb_core::Transaction::new(
+        "長さ",
+        vec![kmb_core::Op::AddParam {
+            index: None,
+            param: kmb_core::Param::new(param, "tap_length", "4 mm"),
+        }],
+    ))
+    .unwrap();
+    let (volume, info, _) = thread_length_result(&mut doc, &k);
+    assert_eq!(info.thread_depth, Some(4.0));
+    doc.apply(kmb_core::Transaction::new(
+        "長さを変更",
+        vec![kmb_core::Op::SetParamExpr {
+            id: param,
+            expr: "6 mm".into(),
+        }],
+    ))
+    .unwrap();
+    let (changed, info, _) = thread_length_result(&mut doc, &k);
+    assert!((volume - changed).abs() < 1e-8);
+    assert_eq!(info.thread_depth, Some(6.0));
+    doc.rename_param(&reg, param, "thread_length").unwrap();
+    assert_eq!(
+        doc.data().features.last().unwrap().data["thread_depth"],
+        "thread_length"
+    );
+    assert_eq!(thread_length_result(&mut doc, &k).1.thread_depth, Some(6.0));
+}
+
+#[test]
+fn the_hole_action_accepts_a_unitful_thread_length() {
+    use kmb_core::{Context, Extensions, Kernel, Outcome};
+    use std::sync::Arc;
+    let k: Arc<dyn Kernel> = Arc::new(kmb_kernel_smlib::SmlibKernel::new());
+    let mut doc = thread_length_document(None, Some("8 mm"), Tip::Flat);
+    let reg = registry();
+    let report = doc.recompute(&reg, k.as_ref());
+    assert_ok(&report);
+    let body = doc
+        .data()
+        .features
+        .iter()
+        .find(|f| f.type_id == EXTRUDE)
+        .unwrap()
+        .id;
+    let actions = Extensions(vec![Arc::new(kmb_cad_hole::HoleCommands)]);
+    let args = serde_json::json!({
+        "feature":body, "face":format!("f{}:end",body.0), "point":[5.0,5.0,10.0],
+        "tap":"tapped", "size":"M4", "depth":"8 mm", "thread_depth":"0.2 in",
+    });
+    let cx = Context {
+        args: &args,
+        ..Context::new(doc.data(), &report, &reg, &k)
+    };
+    let Outcome::Change { label, edits } = actions.run(kmb_cad_hole::HOLE_ON_FACE, &cx).unwrap()
+    else {
+        panic!("穴を作る変更が必要です")
+    };
+    doc.apply_edits(&label, edits).unwrap();
+    assert_eq!(
+        doc.data().features.last().unwrap().data["thread_depth"],
+        "5.08 mm"
+    );
+    let r = doc.recompute(&reg, k.as_ref());
+    assert_ok(&r);
+    let kmb_core::FeatureStatus::Ok { outputs, .. } = &r.features.last().unwrap().status else {
+        panic!("穴が必要です")
+    };
+    let info = <kmb_interchange::HoleInfo as kmb_core::Payload>::from_value(
+        &outputs[kmb_interchange::HOLE_OUTPUT],
+    )
+    .unwrap();
+    assert_eq!(info.thread_depth, Some(5.08));
+}
+
+/// 板(30×20×10)の右の端 x 20〜30 に高さ 20 の壁を結合した段の、下の段の上面(z = 10)に穴を開ける。
+fn step_with_hole(
+    points: &[[f64; 2]],
+    hole: impl Fn(kmb_core::FeatureId, kmb_core::FeatureId, Vec<kmb_core::PointId>) -> Hole,
+) -> Document {
+    let mut b = DocBuilder::new();
+    let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 30.0, 20.0);
+    let plate = b.feature(
+        EXTRUDE,
+        "板",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    );
+    let ws = rect_sketch(&mut b, SketchPlane::Xy, 20.0, 0.0, 10.0, 20.0);
+    b.feature(
+        EXTRUDE,
+        "壁",
+        Extrude {
+            profile: Some(ws),
+            distance: "20 mm".into(),
+            operation: Operation::Join,
+            target: Some(plate),
+            ..Default::default()
+        },
+    );
+    let mut s = SketchBuilder::new(SketchPlane::face(plate, format!("f{}:end", plate.0)));
+    let o = s.fixed_point(0.0, 0.0);
+    let ids: Vec<kmb_core::PointId> = points
+        .iter()
+        .map(|p| {
+            let c = s.point_from(o, &format!("{} mm", p[0]), &format!("{} mm", p[1]), *p);
+            kmb_core::PointId(c.0)
+        })
+        .collect();
+    let hs = b.feature(kmb_sketch::SKETCH, "穴の位置", s.build());
+    b.feature(HOLE, "穴", hole(plate, hs, ids));
+    b.finish("段と穴")
+}
+
+/// 段の壁の近くの皿穴は、皿を穴を開ける面の高さで止め、面より上の壁を削らない。
+/// 皿(径 10)は壁へ 1 mm 入るが、面より下はどこも材料の中なので、削る体積は壁の無い板と同じ。
+#[test]
+fn a_countersink_next_to_a_wall_stops_at_the_face() {
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は円すいの回転面とのブーリアンが安定しない(皿の試験と同じ)");
+    }
+    let csk = |t, s, points| Hole {
+        points,
+        diameter: "5 mm".into(),
+        depth: Some("8 mm".into()),
+        kind: HoleKind::Countersink,
+        countersink_diameter: Some("10 mm".into()),
+        ..Hole::new(t, s)
+    };
+    let expect = cone(5.0, 2.5, 2.5) + cyl(2.5, 8.0 - 2.5);
+    for x in [16.0, 14.0] {
+        let mut doc = step_with_hole(&[[x, 10.0]], csk);
+        let v = 30.0 * 20.0 * 10.0 + 10.0 * 20.0 * 10.0 - final_mass(&mut doc, &k).volume;
+        assert!(close(v, expect, 1e-6), "x = {x}: {v} vs {expect}");
+    }
+}
+
+fn hole_status(doc: &mut Document, k: &TestKernel) -> FeatureStatus {
+    let report = doc.recompute(&registry(), &**k);
+    report
+        .features
+        .iter()
+        .find(|f| f.name == "穴")
+        .unwrap()
+        .status
+        .clone()
+}
+
+/// 穴がボディを丸ごと取り除く時は、黙って空にせず、理由を出して穴を誤りにする。
+#[test]
+fn a_hole_that_removes_the_whole_body_is_an_error() {
+    let k = TestKernel::new();
+    let mut doc = plate_with_hole(
+        &[[15.0, 10.0]],
+        |t, s, points| Hole {
+            points,
+            diameter: "60 mm".into(),
+            ..Hole::new(t, s)
+        },
+        false,
+    );
+    let FeatureStatus::Error { message } = hole_status(&mut doc, &k) else {
+        panic!("誤りになっていません");
+    };
+    assert!(message.contains("丸ごと"), "{message}");
+}
+
+/// 穴でボディの塊の数が変わる(離れた塊を丸ごと取り除く・ボディが分かれる)時は、形は作って注意で
+/// 知らせる。塊の数が変わらない普通の穴では知らせない。
+#[test]
+fn a_hole_that_changes_the_number_of_pieces_warns() {
+    let k = TestKernel::new();
+    let warnings = |doc: &mut Document| {
+        let FeatureStatus::Ok { outputs, .. } = hole_status(doc, &k) else {
+            panic!("穴が通りません");
+        };
+        kmb_core::warnings_of(&outputs)
+    };
+    // 径 22 の貫通穴は幅 20 の板を左右 2 つの塊に分ける
+    let through = |d: &'static str| {
+        move |t, s, points| Hole {
+            points,
+            diameter: d.into(),
+            ..Hole::new(t, s)
+        }
+    };
+    let mut doc = plate_with_hole(&[[15.0, 10.0]], through("22 mm"), false);
+    let w = warnings(&mut doc);
+    assert!(w.iter().any(|w| w.contains("分かれ")), "{w:?}");
+    let mut doc = plate_with_hole(&[[15.0, 10.0]], through("5 mm"), false);
+    let w = warnings(&mut doc);
+    assert!(!w.iter().any(|w| w.contains("塊")), "{w:?}");
+    // 板から離して結合した小さな箱(x 40〜44)を、穴が丸ごと取り除く
+    let mut b = DocBuilder::new();
+    let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 30.0, 20.0);
+    let plate = b.feature(
+        EXTRUDE,
+        "板",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    );
+    let bs = rect_sketch(&mut b, SketchPlane::Xy, 40.0, 8.0, 4.0, 4.0);
+    b.feature(
+        EXTRUDE,
+        "離れた箱",
+        Extrude {
+            profile: Some(bs),
+            distance: "10 mm".into(),
+            operation: Operation::Join,
+            target: Some(plate),
+            ..Default::default()
+        },
+    );
+    let mut s = SketchBuilder::new(SketchPlane::face(plate, format!("f{}:end", plate.0)));
+    let o = s.fixed_point(0.0, 0.0);
+    let c = s.point_from(o, "42 mm", "10 mm", [42.0, 10.0]);
+    let hs = b.feature(kmb_sketch::SKETCH, "穴の位置", s.build());
+    b.feature(
+        HOLE,
+        "穴",
+        Hole {
+            points: vec![kmb_core::PointId(c.0)],
+            diameter: "8 mm".into(),
+            ..Hole::new(plate, hs)
+        },
+    );
+    let mut doc = b.finish("離れた箱と穴");
+    let w = warnings(&mut doc);
+    assert!(w.iter().any(|w| w.contains("丸ごと")), "{w:?}");
 }

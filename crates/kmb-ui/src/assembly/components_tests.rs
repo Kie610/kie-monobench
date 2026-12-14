@@ -700,6 +700,13 @@ fn a_component_is_duplicated_beside_the_original() {
 
 /// 30×20×10 の塊を 3 つ: x = 0 と、そこへ 10 めり込む x = 20 と、その x = 50 の面で接する x = 50。
 fn three_blocks() -> Workspace {
+    let mut ws = Workspace::new(three_blocks_doc(), None, kmb_bundle::modules());
+    ws.wait();
+    ws
+}
+
+/// [`three_blocks`] の文書(干渉の組が 3 つある)。
+pub(crate) fn three_blocks_doc() -> kmb_core::Document {
     let mut b = DocBuilder::new();
     for (x, name) in [(0.0, "A"), (20.0, "B"), (50.0, "C")] {
         let mut s = SketchBuilder::new(SketchPlane::Xy);
@@ -716,9 +723,7 @@ fn three_blocks() -> Workspace {
             },
         );
     }
-    let mut ws = Workspace::new(b.finish("塊"), None, kmb_bundle::modules());
-    ws.wait();
-    ws
+    b.finish("塊")
 }
 
 /// 干渉は表の窓に組ごとの体積で出し、重なった所を 3D に赤く重ねる。「一致した面を含める」で
@@ -1140,7 +1145,7 @@ fn a_box_selection_skips_what_is_outside_the_active_component() {
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
     ws.cur.camera.fit(&ws.cur.scene, rect);
     let all = crate::view3d::ViewEvents {
-        boxed: Some(rect.shrink(1.0)),
+        boxed: Some(rect.shrink(1.0).into()),
         ..Default::default()
     };
     let none = egui::Modifiers::NONE;

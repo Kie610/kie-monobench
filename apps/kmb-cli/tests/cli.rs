@@ -527,6 +527,58 @@ fn obj_export_writes_indexed_triangles_without_a_material_file() {
 }
 
 #[test]
+fn invalid_parameter_expressions_exit_with_input_error_and_keep_the_saved_bytes() {
+    let dir = temp_dir("invalid-param-expression");
+    ok(&dir, &["new", "part.json"]);
+    ok(&dir, &["param", "add", "part.json", "w", "10 mm"]);
+    let path = dir.join("part.json");
+    let before = std::fs::read(&path).unwrap();
+    for expr in ["missing_name + 1 mm", "1 mm + 1 deg", "w + 1 mm"] {
+        assert_eq!(
+            exit_code(&dir, &["param", "set", "part.json", "w", expr]),
+            1,
+            "{expr}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "拒否した式を保存しない"
+        );
+    }
+    ok(&dir, &["param", "set", "part.json", "w", "20 mm"]);
+    assert_ne!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pack_writes_a_zip_that_the_cli_can_open() {
+    let dir = temp_dir("pack");
+    let file = format!("part.{}", kmb_core::DOCUMENT_EXTENSION);
+    ok(&dir, &["sample", &file]);
+    let result = ok(
+        &dir,
+        &[
+            "pack",
+            &file,
+            "delivery.zip",
+            "--gcode",
+            "false",
+            "--sheet",
+            "false",
+        ],
+    );
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["included"].as_array().unwrap().len(), 2);
+    assert!(result["skipped"].as_array().unwrap().is_empty());
+    ok(&dir, &["recompute", "delivery.zip", "--json"]);
+    let original = kmb_session::Headless::open(kmb_bundle::modules(), &dir.join(&file)).unwrap();
+    let reopened = kmb_session::load_design(&dir.join("delivery.zip")).unwrap();
+    assert_eq!(reopened.document.to_json(), original.doc().to_json());
+    assert!(reopened.path.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn convert_reads_a_step_without_a_document_and_writes_mesh_formats() {
     let d = temp_dir("convert-step");
     ok(&d, &["sample", "part.json"]);
@@ -618,10 +670,10 @@ fn a_script_runs_two_lines_and_saves_only_after_success() {
         "# 寸法\nadd_param width \"10 mm\"\nset_param width \"width + 5 mm\"\n",
     )
     .unwrap();
-    // 自分自身を読む式は計算の誤りで、行の番号を残す。
+    // 自己参照は、適用前に入力の誤りとして拒否する。
     assert_eq!(
         exit_code(&d, &["run", "parameters.jcs", "--save", "failed.json"]),
-        2
+        1
     );
     assert!(!d.join("failed.json").exists());
     std::fs::write(
@@ -700,7 +752,13 @@ fn a_script_can_edit_an_existing_document_and_export_the_result() {
 fn an_empty_script_does_not_save_a_document_with_recompute_errors() {
     let d = temp_dir("batch-empty-errors");
     ok(&d, &["new", "bad.json"]);
-    ok(&d, &["param", "add", "bad.json", "width", "missing + 1 mm"]);
+    ok(&d, &["param", "add", "bad.json", "width", "10 mm"]);
+    // 既存の不正な式を持つ文書を、保存済みのデータとして用意する。
+    let path = d.join("bad.json");
+    let mut document = read(&path);
+    document["params"][0]["expr"] = serde_json::json!("missing + 1 mm");
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let before = std::fs::read(&path).unwrap();
     std::fs::write(d.join("empty.jcs"), "# 計算の結果も確かめる\n").unwrap();
     assert_eq!(
         exit_code(
@@ -717,5 +775,161 @@ fn an_empty_script_does_not_save_a_document_with_recompute_errors() {
         2
     );
     assert!(!d.join("out.json").exists());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     std::fs::remove_dir_all(d).ok();
+}
+
+/// ジョイントの一覧(`kmb run 文書 asm.joints` の表)の、名前が `name` の行の「今 … deg・mm」の値。
+fn now_value(table: &str, name: &str) -> f64 {
+    let line = table
+        .lines()
+        .find(|l| l.contains(&format!(" {name} ")))
+        .unwrap_or_else(|| panic!("{name} の行が無い: {table}"));
+    let rest = &line[line
+        .find("今 ")
+        .unwrap_or_else(|| panic!("今の値が無い: {line}"))
+        + "今 ".len()..];
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// 確かめること: 輪になる機構の見本(四節リンク・スライダクランク)を CLI で開き、クランクの角度を
+/// 変えると、ジョイントの一覧で揺れ腕の角度とピストンの位置(輪で決まる今の値)を式どおりに読める。
+/// 揺れ腕を輪を動かす側にして届かない角度を入れると、再計算は計算の誤り(終了の番号 2)で終わり、
+/// 輪を閉じるジョイントの名前と理由を出す。
+#[test]
+fn a_ring_mechanism_sample_is_turned_and_read_from_the_cli() {
+    use kmb_samples::linkage::{FOUR_BAR, SLIDER_CRANK, circles_meet, four_bar_points};
+    let d = temp_dir("ring");
+    let four = kmb_samples::linkage::four_bar(4);
+    let slider = kmb_samples::linkage::slider_crank(4);
+    kmb_session::save(&d.join("four.json"), &four.doc).unwrap();
+    kmb_session::save(&d.join("slider.json"), &slider.doc).unwrap();
+    // 四節リンク: クランクを 60 deg 回すと、揺れ腕は 2 つの円の交わりの向きまで回る
+    let [crank, coupler, rocker, _] = FOUR_BAR;
+    let [_, _, c0, dp] = four_bar_points();
+    let t = 150f64.to_radians();
+    let c = circles_meet([crank * t.cos(), crank * t.sin()], coupler, dp, rocker);
+    let angle = |p: [f64; 2]| (p[1] - dp[1]).atan2(p[0] - dp[0]).to_degrees();
+    let want = angle(c) - angle(c0);
+    ok(
+        &d,
+        &[
+            "param",
+            "value",
+            "four.json",
+            &four.crank.0.to_string(),
+            "angle",
+            "60 deg",
+        ],
+    );
+    let table = ok(&d, &["run", "four.json", "asm.joints"]);
+    let got = now_value(&table, "揺れ腕の軸");
+    assert!((got - want).abs() < 1e-3, "揺れ腕 {got} deg、式 {want} deg");
+    // スライダクランク: クランクを 120 deg 回すと、ピストンは連結棒で届く X まで滑る
+    let [crank, rod] = SLIDER_CRANK;
+    let t = 210f64.to_radians();
+    let (bx, by) = (crank * t.cos(), crank * t.sin());
+    let want = bx + (rod * rod - by * by).sqrt() - (rod * rod - crank * crank).sqrt();
+    ok(
+        &d,
+        &[
+            "param",
+            "value",
+            "slider.json",
+            &slider.crank.0.to_string(),
+            "angle",
+            "120 deg",
+        ],
+    );
+    let table = ok(&d, &["run", "slider.json", "asm.joints"]);
+    let got = now_value(&table, "ピストンの滑り");
+    assert!((got - want).abs() < 1e-3, "ピストン {got} mm、式 {want} mm");
+    // 揺れ腕を動かす側にして、届かない角度を入れる
+    let close = four.closing.unwrap();
+    let mut data = four.doc.data().feature(close).unwrap().data.clone();
+    data["driver"] = four.output.0.into();
+    ok(
+        &d,
+        &[
+            "feature",
+            "set",
+            "four.json",
+            &close.0.to_string(),
+            &data.to_string(),
+        ],
+    );
+    ok(
+        &d,
+        &[
+            "param",
+            "value",
+            "four.json",
+            &four.output.0.to_string(),
+            "angle",
+            "--",
+            "-120 deg",
+        ],
+    );
+    let (done, out, err) = jc(&d, &["recompute", "four.json"]);
+    assert!(!done);
+    assert_eq!(exit_code(&d, &["recompute", "four.json"]), 2, "{out}{err}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("輪を閉じる軸"))
+        .unwrap_or_else(|| panic!("閉じるジョイントの行が無い: {out}"));
+    assert!(line.contains("輪が閉じません"), "{out}");
+}
+
+/// Unicode にならない名前(Linux は不正な UTF-8 のバイト、Windows は対にならない代用の符号)。
+fn not_unicode(name: &str) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut b = name.as_bytes().to_vec();
+        b.push(0xff);
+        std::ffi::OsString::from_vec(b)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut w: Vec<u16> = name.encode_utf16().collect();
+        w.push(0xD800);
+        std::ffi::OsString::from_wide(&w)
+    }
+}
+
+/// 確かめること: 名前が Unicode にならないファイルを渡されても落ちず、在れば開き、無ければ
+/// ファイルの誤り(5)で終える。鍵など文字列の要る引数が Unicode でなければ入力の誤り(1)。
+#[test]
+fn a_file_whose_name_is_not_unicode_does_not_crash() {
+    let d = temp_dir("not-unicode");
+    ok(&d, &["sample", "a.json"]);
+    let run = |args: &[std::ffi::OsString]| {
+        Command::new(env!("CARGO_BIN_EXE_kmb"))
+            .args(args)
+            .current_dir(&d)
+            .env("XDG_DATA_HOME", d.join("data"))
+            .env("APPDATA", d.join("data"))
+            .output()
+            .expect("kmb を起動できる")
+    };
+    let odd = not_unicode("部品");
+    let missing = run(&["actions".into(), odd.clone()]);
+    assert_eq!(
+        missing.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    // 在るファイルは開ける(Windows でも対にならない代用の符号の名前は作れる)
+    std::fs::copy(d.join("a.json"), d.join(&odd)).unwrap();
+    let opened = run(&["actions".into(), odd.clone()]);
+    assert_eq!(
+        opened.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&opened.stderr)
+    );
+    let key = run(&["run".into(), "a.json".into(), odd]);
+    assert_eq!(key.status.code(), Some(1));
 }

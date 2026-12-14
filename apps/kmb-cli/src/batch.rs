@@ -267,8 +267,16 @@ pub(super) fn script(
         output(&mut w, &action, selected, out, &[])?;
     }
     if let Some(out) = save {
-        w.save(Some(out))
+        let saved = w
+            .save(Some(out))
             .map_err(|e| Problem::new(ProblemKind::File, e))?;
+        if saved != out {
+            eprintln!(
+                "{} は文書の拡張子ではないので、{} に設計の文書として保存しました(別の形式は --export)",
+                out.display(),
+                saved.display()
+            );
+        }
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ kmb-sketch = { path = "crates/kmb-sketch" }
 kmb-sketch-3d = { path = "crates/kmb-sketch-3d" }
 kmb-sketch-solver = { path = "crates/kmb-sketch-solver" }
 kmb-text = { path = "crates/kmb-text" }
+kmb-cad-gear = { path = "crates/kmb-cad-gear" }
 kmb-io-dxf = { path = "crates/kmb-io-dxf" }
 kmb-io-svg = { path = "crates/kmb-io-svg" }
 kmb-format = { path = "crates/kmb-format" }
@@ -35,6 +36,7 @@ kmb-ui-view3d = { path = "crates/kmb-ui-view3d" }
 kmb-measure = { path = "crates/kmb-measure" }
 kmb-fea = { path = "crates/kmb-fea" }
 kmb-flow = { path = "crates/kmb-flow" }
+kmb-acoustics = { path = "crates/kmb-acoustics" }
 kmb-hrtf = { path = "crates/kmb-hrtf" }
 kmb-study = { path = "crates/kmb-study" }
 kmb-render = { path = "crates/kmb-render" }
@@ -50,7 +52,9 @@ kmb-cad-revolve = { path = "crates/kmb-cad-revolve" }
 kmb-cad-sweep = { path = "crates/kmb-cad-sweep" }
 kmb-cad-boolean = { path = "crates/kmb-cad-boolean" }
 kmb-cad-datum = { path = "crates/kmb-cad-datum" }
+kmb-cad-curvature = { path = "crates/kmb-cad-curvature" }
 kmb-cad-hole = { path = "crates/kmb-cad-hole" }
+kmb-cad-wrap = { path = "crates/kmb-cad-wrap" }
 kmb-cad-pattern = { path = "crates/kmb-cad-pattern" }
 kmb-cad-modify = { path = "crates/kmb-cad-modify" }
 kmb-asm = { path = "crates/kmb-asm" }

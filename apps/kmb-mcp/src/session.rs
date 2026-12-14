@@ -73,8 +73,42 @@ impl Session {
     }
 
     /// 許したフォルダの中のパスにする。外を指すもの(`..` やリンクで出るものも)は断る。
-    fn resolve(&self, path: &str) -> Result<PathBuf, String> {
-        self.roots.resolve(path)
+    /// 許しの外でも、人が画面で開いている文書のフォルダの中なら、そのフォルダを許して通す
+    /// ([`Self::with_screen_folder`])。
+    fn resolve(&mut self, path: &str) -> Result<PathBuf, String> {
+        self.roots
+            .resolve(path)
+            .or_else(|e| self.with_screen_folder(e, |r| r.resolve(path)))
+    }
+
+    /// 許しの外で断る前に、人が画面の今のタブで開いている文書のフォルダを足して `f` をやり直す。
+    /// 通ればそのフォルダを AI をつないでいる間だけ許す(その回だけ自動で許す)。通らなければ
+    /// 許しを変えず、初めの誤り `refused` を返す(フォルダが広すぎて許せない時は、そのわけも添える)。
+    fn with_screen_folder<T>(
+        &mut self,
+        refused: String,
+        f: impl FnOnce(&Roots) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(file) = self
+            .data_dir
+            .as_deref()
+            .and_then(kmb_session::live::open_document)
+        else {
+            return Err(refused);
+        };
+        let mut r = self.roots.clone();
+        if let Err(why) = r.allow_document_folder(&file) {
+            return Err(format!("{refused}。{why}"));
+        }
+        let out = f(&r).map_err(|_| refused)?;
+        if r != self.roots {
+            log::info!(
+                "画面で開いた文書 {} のフォルダを、AI をつないでいる間だけ許した",
+                file.display()
+            );
+            self.roots = r;
+        }
+        Ok(out)
     }
 
     /// クラッシュ報告。`name` を省くと一覧(新しい順)、指すとその報告の中身。
@@ -93,22 +127,28 @@ impl Session {
         r.map(|()| self.status()).map_err(Into::into)
     }
 
-    /// 文書の要約: パラメータ、タイムライン(状態と理由)、セットアップ。
+    /// 文書の要約: パラメータ、タイムライン(状態と理由)、セットアップ。どの JC に効くか(`target`)と、
+    /// 開いた後に文書のファイルがほかで書き換えられたか(`changed_elsewhere`)も添える。
     pub fn status(&self) -> Json {
-        self.work.status_in(Some(&self.roots))
+        let mut v = self.work.status_in(Some(&self.roots));
+        v["target"] = kmb_session::live::headless_target(self.data_dir.as_deref());
+        v["changed_elsewhere"] = json!(self.work.changed_elsewhere());
+        v
     }
 
     pub fn open(&mut self, path: &str) -> Reply {
         let p = self.resolve(path)?;
-        let doc = kmb_session::load(&p)?;
-        self.work.replace(doc, Some(p));
+        let opened = kmb_session::load_design(&p)?;
+        self.work.replace(opened.document, opened.path);
         Ok(self.status())
     }
 
     /// 基準部品の文書で始める(`cam` なら加工も、`three_d` なら面取り、フィレット、
-    /// 走査線と等高線の仕上げも入れる)。保存先はまだない。
-    pub fn sample(&mut self, cam: bool, three_d: bool) -> Reply {
-        let kind = if three_d {
+    /// 走査線と等高線の仕上げも入れる。`clock` なら時計塔の機械)。保存先はまだない。
+    pub fn sample(&mut self, cam: bool, three_d: bool, clock: bool) -> Reply {
+        let kind = if clock {
+            Sample::ClockTower
+        } else if three_d {
             Sample::Cam3d
         } else if cam {
             Sample::Cam
@@ -119,11 +159,16 @@ impl Session {
         Ok(self.status())
     }
 
-    /// 保存する。`path` を省くと開いた場所へ。既にあるファイルへの別名保存は `overwrite` が要る。
+    /// 保存する。`path` を省くと開いた場所へ。既にあるファイルへの別名保存と、開いた後にほかで
+    /// 書き換えられたファイルへの保存は `overwrite` が要る。
     pub fn save(&mut self, path: Option<&str>, overwrite: bool) -> Reply {
+        let mut asked = None;
         let p = match path {
             Some(s) => {
-                let p = self.resolve(s)?;
+                let named = self.resolve(s)?;
+                // 別の形式の拡張子の名前には文書の拡張子を足して書くので、足した名前で確かめる
+                let p = kmb_session::document_path(&named);
+                asked = Some(named);
                 if p.exists() && Some(p.as_path()) != self.work.path() && !overwrite {
                     return Err(format!(
                         "{} は既にあります(上書きするなら overwrite)",
@@ -135,8 +180,19 @@ impl Session {
             }
             None => None,
         };
-        let p = self.work.save(p.as_deref())?;
-        Ok(json!({"saved": p.display().to_string()}))
+        // overwrite は、開いた後にほかで書き換えられたファイルへの上書きも許す
+        let p = self.work.save_to(p.as_deref(), None, "", overwrite)?;
+        match asked.filter(|a| *a != p) {
+            Some(a) => Ok(json!({
+                "saved": p.display().to_string(),
+                "note": format!(
+                    "{} は文書の拡張子ではないので、文書の拡張子を足して設計の文書として保存した。\
+                     別の形式が要る時は書き出し(export)を使う",
+                    a.display()
+                ),
+            })),
+            None => Ok(json!({"saved": p.display().to_string()})),
+        }
     }
 
     /// パラメータの式を変える。なければ足す。
@@ -584,13 +640,18 @@ impl Session {
         let out = out.map(|o| self.resolve(o)).transpose()?;
         // ファイルを読む引数も許したフォルダの中に限る(絵を貼る・フォントを読むなど)
         let mut args = args.clone();
-        if let Some(a) = self
+        let action = self
             .work
             .actions(selected.map(FeatureId))
-            .iter()
-            .find(|a| a.id == id)
+            .into_iter()
+            .find(|a| a.id == id);
+        if let Some(a) = action
+            && let Err(e) = self.roots.confine_args(&a, &mut args)
         {
-            self.roots.confine_args(a, &mut args)?;
+            args = self.with_screen_folder(e, |r| {
+                let mut v = args.clone();
+                r.confine_args(&a, &mut v).map(|()| v)
+            })?;
         }
         self.run_action(id, selected, file.as_deref(), &args, out.as_deref())
     }
@@ -619,7 +680,7 @@ impl Session {
     }
 
     /// 残ったボディの絵(PNG)と説明。`out` があれば PNG をそこへも書く。
-    pub fn screenshot(&self, a: &ScreenshotArg) -> Result<(Vec<u8>, Json), String> {
+    pub fn screenshot(&mut self, a: &ScreenshotArg) -> Result<(Vec<u8>, Json), String> {
         let angles = match (a.named_view, a.yaw, a.pitch) {
             (Some(id), _, _) => {
                 let v = self
@@ -666,6 +727,13 @@ impl Session {
     /// 見えているボディを書き出す。拡張子で形式を決める([`Headless::save_action_for`]。`action` で
     /// 操作を指定もできる)。`each` が真ならボディごとに別のファイルにする(`path` の名前の後ろに
     /// `-<ボディの名前>` を付ける)。
+    pub fn pack(&mut self, path: &str, options: kmb_session::PackOptions) -> Reply {
+        let out = self.resolve(path)?;
+        let packed = self.work.pack(options, Some(&self.roots))?;
+        kmb_session::write_output(&out, &packed.contents)?;
+        Ok(json!({"written":out,"included":packed.included,"skipped":packed.skipped}))
+    }
+
     pub fn export(
         &mut self,
         path: &str,

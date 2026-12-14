@@ -17,6 +17,9 @@ fn patterns(name: &str) -> &'static [(&'static [Kind], &'static str)] {
             (&[P, P], constraints_ui::HV),
             (&[R, R], constraints_ui::HV),
             (&[P, R], constraints_ui::HV),
+            // 点(円は中心)と線分の中点
+            (&[P, L], ALIGN_MID),
+            (&[R, L], ALIGN_MID),
         ],
         "一致" => &[
             (&[P, P], "一致"),
@@ -64,6 +67,8 @@ const FIX_SHAPE: &str = "固定(図形)";
 const SYM_SHAPES: &str = "対称(図形)";
 const POLYGON: &str = "ポリゴン";
 const EQUAL: &str = "等しい";
+/// 点(円は中心)を線分の中点と水平・垂直にそろえる(中点の点が無ければ作る)。
+const ALIGN_MID: &str = "水平/垂直(中点)";
 
 /// 等しい長さか半径として比べられる、同じ種類だけの選び。
 fn equal_kinds(have: &[Kind]) -> bool {
@@ -205,6 +210,12 @@ pub(crate) fn apply_multi(
                 line: axis,
             });
             true
+        }
+        ALIGN_MID => {
+            let Some((point, line)) = constraints_ui::point_and_line(s, sel) else {
+                return false;
+            };
+            constraints_ui::align_with_midpoint(s, sol, point, line, None).is_some()
         }
         POLYGON => {
             let Some(first) = sel.first() else {
@@ -379,9 +390,17 @@ pub(crate) fn apply_selected(
         return try_multi(name, editor, sketch, sol, values, &ordered, None).flatten();
     }
     let Some((label, k)) = complete(name, editor, sketch, sol, sel) else {
-        editor.notice = Some(format!("{name}を付けられません"));
+        editor.notice = Some(format!(
+            "{name}を付けられません: {}を選んでください",
+            what_to_pick(name)
+        ));
         return None;
     };
+    if let Some(v) = values
+        && editor.refuse_collapse(sketch, v, &k)
+    {
+        return None;
+    }
     if let Some(v) = values
         && let Some(by) = kmb_sketch::redundant_with(sketch, v, &k)
     {
@@ -405,6 +424,14 @@ pub(crate) fn apply_selected(
     s.adopt_solution(sol);
     s.add_constraint(k);
     Some(s)
+}
+
+/// 拘束 `name` が受ける組(帯の知らせに出す)。
+fn what_to_pick(name: &str) -> &'static str {
+    constraints_ui::GEOMETRIC
+        .iter()
+        .find(|g| g.0 == name)
+        .map_or("要素", |g| g.2)
 }
 
 /// 案内の文。
@@ -449,6 +476,10 @@ pub(crate) fn pick(
         constraints_ui::selected(editor, sketch)
     };
     if !accepts(name, sketch, &sel, id) {
+        if name == constraints_ui::HV {
+            editor.notice = Some(format!("{name}: {}を選んでください", what_to_pick(name)));
+            return None;
+        }
         editor.notice = Some(format!(
             "{name}には使えない要素です({})",
             constraints_ui::GEOMETRIC
@@ -471,6 +502,11 @@ pub(crate) fn pick(
     }
     let (label, k) = complete(name, editor, sketch, sol, &sel)?;
     editor.clear_selection();
+    if let Some(v) = values
+        && editor.refuse_collapse(sketch, v, &k)
+    {
+        return None;
+    }
     if let Some(v) = values
         && let Some(by) = kmb_sketch::redundant_with(sketch, v, &k)
     {
@@ -517,7 +553,7 @@ pub(crate) fn try_multi(
             .iter()
             .find(|(want, _)| want.len() == have.len() && fits(&have, want))
             .map(|(_, as_name)| *as_name)
-            .filter(|n| [FIX_SHAPE, SYM_SHAPES, POLYGON].contains(n))
+            .filter(|n| [FIX_SHAPE, SYM_SHAPES, POLYGON, ALIGN_MID].contains(n))
     };
     if let Some(as_name) = as_name {
         editor.clear_selection();
@@ -526,6 +562,7 @@ pub(crate) fn try_multi(
         if !apply_multi(as_name, &mut s, sol, sel, last) {
             editor.notice = Some(match as_name {
                 POLYGON => "ポリゴンにできません: 線分だけで閉じた輪の 1 本を押してください".into(),
+                ALIGN_MID => format!("{name}を付けられません: 点と、別の線分を選んでください"),
                 _ => format!("{as_name}を付けられません"),
             });
             return Some(None);
@@ -547,8 +584,9 @@ pub(crate) fn try_multi(
             && bad(&s, v)
             && !bad(sketch, v)
         {
+            let label = if as_name == ALIGN_MID { name } else { as_name };
             editor.notice = Some(format!(
-                "{as_name}: ほかの拘束と重なるので付けません(付けると過剰な拘束になります)"
+                "{label}: ほかの拘束と重なるので付けません(付けると過剰な拘束になります)"
             ));
             return Some(None);
         }
@@ -577,6 +615,64 @@ mod tests {
         assert!(!fits(&[L, L], &[P, L]));
         assert!(fits(&[P, L], &[P, P, L]));
         assert!(!fits(&[R], &[P, L]));
+    }
+
+    #[test]
+    fn a_line_and_a_point_in_either_order_align_with_the_middle_and_others_say_what_fits() {
+        use kmb_sketch::ConstraintKind as K;
+        let mut s = Sketch::default();
+        let p = s.add_point(0.0, 20.0);
+        let a = s.add_point(10.0, 0.0);
+        let b = s.add_point(10.0, 8.0);
+        let line = s.add_line(a, b);
+        let c = s.add_point(30.0, 0.0);
+        let d = s.add_point(40.0, 0.0);
+        let other = s.add_line(c, d);
+        let v = kmb_sketch::dimension_values(&s, &|_| None).unwrap();
+        let sol = kmb_sketch::solve(&s, &v).unwrap();
+        for sel in [[line, p], [p, line]] {
+            let mut editor = Editor::default();
+            let out = try_multi(
+                constraints_ui::HV,
+                &mut editor,
+                &s,
+                &sol,
+                Some(&v),
+                &sel,
+                None,
+            )
+            .flatten()
+            .expect("付く");
+            // 中点(10, 4)より点が縦に離れているので垂直
+            let m = out
+                .constraints
+                .iter()
+                .find_map(|c| match c.kind {
+                    K::Midpoint { point, line: l } if l == line => Some(point),
+                    _ => None,
+                })
+                .expect("中点の点");
+            assert!(
+                out.constraints
+                    .iter()
+                    .any(|c| matches!(c.kind, K::VerticalPoints { a, b } if a == p && b == m))
+            );
+        }
+        // 受けない組は付けず、受ける組を知らせる
+        let mut editor = Editor::default();
+        let out = apply_selected(
+            constraints_ui::HV,
+            &mut editor,
+            &s,
+            &sol,
+            Some(&v),
+            &[line, other],
+        );
+        assert!(out.is_none());
+        assert_eq!(
+            editor.notice.as_deref(),
+            Some("水平/垂直を付けられません: 線分 1 本、点 2 つ、点と線分のどれかを選んでください")
+        );
     }
 
     fn apply_equal(s: &Sketch, ids: &[EntityId]) -> (Option<Sketch>, Editor) {
@@ -676,6 +772,46 @@ mod tests {
                 assert!((kmb_sketch::radius(&out, &sol, id).unwrap() - 5.0).abs() < 1e-6);
             }
         }
+    }
+
+    /// 確かめること: 線の両端の一致・端を自分の中点や線上にする選びは、付けずに理由を出す。
+    /// 別の線の端どうしの一致は今まで通り付く。
+    #[test]
+    fn coincident_ends_and_own_midpoint_are_refused_with_the_reason() {
+        let (s, ids) = three_lines();
+        let ends = |l: EntityId| match s.entity(l) {
+            Some(kmb_sketch::Entity::Line { a, b, .. }) => (*a, *b),
+            _ => unreachable!(),
+        };
+        let (a, b) = ends(ids[0]);
+        let v = kmb_sketch::dimension_values(&s, &|_| None).unwrap();
+        let sol = kmb_sketch::solve(&s, &v).unwrap();
+        let run = |name: &str, sel: &[EntityId]| {
+            let mut editor = Editor::default();
+            let out = apply_selected(name, &mut editor, &s, &sol, Some(&v), sel);
+            (out, editor.notice)
+        };
+        let (out, notice) = run("一致", &[a, b]);
+        assert!(out.is_none());
+        assert_eq!(
+            notice.unwrap(),
+            format!("線 {} が点になるので付けません", ids[0])
+        );
+        let (out, notice) = run("中点", &[b, ids[0]]);
+        assert!(out.is_none());
+        assert_eq!(
+            notice.unwrap(),
+            format!("線 {} が点になるので付けません", ids[0])
+        );
+        let (out, notice) = run("線上", &[a, ids[0]]);
+        assert!(out.is_none());
+        assert_eq!(
+            notice.unwrap(),
+            format!("点 {a} は線 {} 自身の端なので付けません", ids[0])
+        );
+        let (c, _) = ends(ids[1]);
+        let (out, notice) = run("一致", &[b, c]);
+        assert!(out.is_some(), "{notice:?}");
     }
 
     #[test]

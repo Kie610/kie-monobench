@@ -91,6 +91,16 @@ pub fn before_window() {
 
 type HookProc = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
 
+/// 動いている画面へ開く頼みを渡す前に、ほかのプロセス(その画面)が窓を前に出すのを許す。Windows は
+/// 前にいるプロセスにしか窓を前に出させないので、人が開いたこの起動が許す。
+pub fn allow_other_to_come_forward() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: 引数は決まった値で、失敗しても窓が前に出ないだけ
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
 /// 最初の描画を出した後に呼ぶ。覆いを外し、フックを外す。本体の窓を今のモニターの作業域に収め、
 /// 1 回だけ前面に出す。2 回目からは何もしない。
 pub fn after_first_frame() {

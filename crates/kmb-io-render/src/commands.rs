@@ -501,6 +501,8 @@ fn still(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
                         info["image"] = json!(path.display().to_string());
                         info["gallery_keep"] = json!(keep);
                         kmb_core::JobReport {
+                            change: None,
+                            table: None,
                             ok: true,
                             text,
                             info,

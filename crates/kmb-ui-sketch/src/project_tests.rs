@@ -12,11 +12,33 @@ use kmb_ui::Workspace;
 /// 基準部品の見本の最後(ボディの後)に足したスケッチを開いた作業場。ボディの辺を写せる。
 /// `edit` でスケッチを作ってから開く(引数は板のボディの機能の番号)。
 pub(crate) fn later_sketch(edit: impl Fn(&mut Sketch, u64)) -> Harness<'static, Workspace> {
+    later_sketch_after(None, edit)
+}
+
+/// [`later_sketch`] の前に、機能 `before`(種類と中身。引数は板のボディの機能の番号)を 1 つ足す。
+fn later_sketch_after(
+    before: Option<&dyn Fn(u64) -> (&'static str, serde_json::Value)>,
+    edit: impl Fn(&mut Sketch, u64),
+) -> Harness<'static, Workspace> {
     let part = kmb_samples::reference_part();
     let mut v: serde_json::Value = serde_json::from_str(&part.doc.to_json()).unwrap();
     let body = part.plate.0;
     let mut sk = Sketch::default();
     edit(&mut sk, body);
+    if let Some(before) = before {
+        let id = v["next_id"].as_u64().unwrap();
+        v["next_id"] = (id + 1).into();
+        let (type_id, data) = before(body);
+        v["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": id,
+                "type_id": type_id,
+                "name": "前の機能",
+                "data": data,
+            }));
+    }
     let id = v["next_id"].as_u64().unwrap();
     v["next_id"] = (id + 1).into();
     v["features"]
@@ -93,6 +115,53 @@ fn selecting_a_body_edge_does_not_project_it_until_it_is_used() {
             .constraints
             .iter()
             .any(|c| matches!(c.kind, ConstraintKind::Angle { .. }))
+    );
+}
+
+#[test]
+fn an_edge_of_a_mirrored_copy_is_projected_when_a_constraint_tool_clicks_it() {
+    // 板を x = 70 の平面で別のボディに写し(写しは x 80〜140)、その辺を拘束の道具で直に押す
+    let mirror = |body: u64| {
+        (
+            "solid.mirror@1",
+            serde_json::json!({
+                "kind": "bodies",
+                "bodies": [body],
+                "separate": true,
+                "origin": [70.0, 0.0, 0.0],
+                "normal": [1.0, 0.0, 0.0],
+            }),
+        )
+    };
+    let mut h = later_sketch_after(Some(&mirror), |s, _| {
+        s.add_point(110.0, -20.0);
+    });
+    let before = projections(&h);
+    let s = current_sketch(h.state());
+    let refs = editor(h.state_mut()).refs.as_ref().unwrap().1.clone();
+    let edge = refs
+        .iter()
+        .filter(|r| !s.projections.iter().any(|p| p.source.same(&r.source)))
+        .find_map(|r| match r.shape {
+            RefShape::Line(a, b) if a[0].min(b[0]) > 75.0 => {
+                Some([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+            }
+            _ => None,
+        })
+        .expect("写しのボディの辺が吸い付く先にある");
+    editor(h.state_mut()).set_tool(Tool::Constraint("線上"));
+    h.run();
+    click_at(&mut h, [110.0, -20.0]);
+    click_at(&mut h, edge);
+    h.run();
+    assert!(projections(&h) > before, "押した辺を写す");
+    let s = current_sketch(h.state());
+    assert!(
+        s.constraints.iter().any(
+            |c| matches!(c.kind, ConstraintKind::PointOnLine { line, .. } if s.is_projected(line))
+        ),
+        "写した辺に線上の拘束が付く: {:?}",
+        s.constraints
     );
 }
 

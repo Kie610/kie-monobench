@@ -2,11 +2,18 @@
 //!
 //! SMLib は 1 つの文脈を全体で共有するので、ここの関数はすべて [`lock`] を取った状態で呼ぶ。
 //! [`Brep`] の後始末(`Drop`)も錠を取らずに SMLib を呼ぶので、錠を持っている間に捨てること。
+//!
+//! 錠はすべての文書(タブごとのカーネル)で 1 つ。SMLib の中には糸ごとに分かれていない作業用の
+//! 値(曲線の当てはめの誤差の表・らせんの近似の値・誤りの入れ子の深さなど)が残っており、2 つの
+//! 糸から同時に呼ぶと黙って形が狂うおそれがあるため。錠を待たない糸(画面。
+//! [`kmb_core::kernel::set_kernel_wait`])は、ほかの計算が錠を持っていれば待たずに
+//! [`KernelError::Busy`] で戻る。
 #![allow(unsafe_code)]
 
+use kmb_core::KernelError;
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 #[repr(C)]
 pub struct JcBrep {
@@ -14,7 +21,7 @@ pub struct JcBrep {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct JcSegment {
     pub kind: i32,
     pub a: [f64; 2],
@@ -23,11 +30,37 @@ pub struct JcSegment {
     pub radius: f64,
     pub start: f64,
     pub end: f64,
+    /// 有理 B スプライン(`SEG_NURBS`)の次数と制御点の数
+    pub degree: u32,
+    pub count: u32,
+    /// 節点(`count + degree + 1` 個)。呼び出しの間だけ生きていればよい
+    pub knots: *const f64,
+    /// x, y, 重み を `count` 組
+    pub points: *const f64,
+}
+
+impl Default for JcSegment {
+    fn default() -> Self {
+        JcSegment {
+            kind: SEG_LINE,
+            a: [0.0; 2],
+            b: [0.0; 2],
+            center: [0.0; 2],
+            radius: 0.0,
+            start: 0.0,
+            end: 0.0,
+            degree: 0,
+            count: 0,
+            knots: std::ptr::null(),
+            points: std::ptr::null(),
+        }
+    }
 }
 
 pub const SEG_LINE: i32 = 0;
 pub const SEG_ARC: i32 = 1;
 pub const SEG_CIRCLE: i32 = 2;
+pub const SEG_NURBS: i32 = 3;
 
 /// 面積も求める
 pub const FACE_AREA: i32 = 1;
@@ -130,6 +163,9 @@ pub struct JcMassProps {
     pub max: [f64; 3],
     pub centroid: [f64; 3],
     pub has_centroid: i32,
+    pub inertia_origin: [f64; 3],
+    pub moments: [f64; 3],
+    pub products: [f64; 3],
 }
 
 #[repr(C)]
@@ -143,6 +179,7 @@ pub struct JcMesh {
     pub edge_count: usize,
     pub edge_counts: *mut u32,
     pub edge_points: *mut f32,
+    pub failed_faces: usize,
 }
 
 /// 2 つの面の境目の辺(形を問わない)。折れ線は `jc_all_edges` の点の並びの `first..first + count`。
@@ -270,6 +307,15 @@ unsafe extern "C" {
         failed: *mut i32,
         out: *mut *mut JcBrep,
     ) -> i32;
+    fn jc_iges_face(face: *const JcStepFace, uv: i32, tolerance: f64, out: *mut *mut JcBrep)
+    -> i32;
+    fn jc_iges_stitch(
+        faces: *const *const JcBrep,
+        count: usize,
+        tolerance: f64,
+        mode: i32,
+        out: *mut *mut JcBrep,
+    ) -> i32;
     fn jc_brep_copy(brep: *const JcBrep, out: *mut *mut JcBrep) -> i32;
     fn jc_brep_free(brep: *mut JcBrep);
     fn jc_boolean(target: *mut JcBrep, tool: *mut JcBrep, op: i32) -> i32;
@@ -308,7 +354,31 @@ unsafe extern "C" {
     fn jc_set_face_tags(brep: *mut JcBrep, tags: *const i64, count: usize) -> i32;
     fn jc_edges(brep: *const JcBrep, out: *mut *mut JcEdge, count: *mut usize) -> i32;
     fn jc_free_buffer(p: *mut std::ffi::c_void);
+    fn jc_face_normal(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
     fn jc_face_distance(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
+    fn jc_face_closest(
+        brep: *const JcBrep,
+        face: usize,
+        p: *const f64,
+        out: *mut f64,
+        dist: *mut f64,
+    ) -> i32;
+    fn jc_edge_near(brep: *const JcBrep, at: *const f64, out: *mut usize) -> i32;
+    fn jc_edge_closest(
+        brep: *const JcBrep,
+        edge: usize,
+        p: *const f64,
+        out: *mut f64,
+        dist: *mut f64,
+    ) -> i32;
+    fn jc_edge_jets(brep: *const JcBrep, f0: usize, f1: usize, count: usize, out: *mut f64) -> i32;
+    fn jc_face_jets(
+        brep: *const JcBrep,
+        face: usize,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+    ) -> i32;
     fn jc_arc_edges(brep: *const JcBrep, out: *mut *mut JcArcEdge, count: *mut usize) -> i32;
     fn jc_mass(brep: *const JcBrep, relative_accuracy: f64, out: *mut JcMassProps) -> i32;
     fn jc_volume(brep: *const JcBrep, relative_accuracy: f64, out: *mut f64) -> i32;
@@ -327,8 +397,20 @@ unsafe extern "C" {
 
 static SMLIB: Mutex<()> = Mutex::new(());
 
-/// SMLib を呼ぶための錠。
-pub fn lock() -> MutexGuard<'static, ()> {
+/// SMLib を呼ぶための錠。錠を待たない糸では、ほかの計算が持っていれば [`KernelError::Busy`]。
+pub fn lock() -> Result<MutexGuard<'static, ()>, KernelError> {
+    if kmb_core::kernel::kernel_waits() {
+        return Ok(lock_wait());
+    }
+    match SMLIB.try_lock() {
+        Ok(g) => Ok(g),
+        Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(kmb_core::kernel::note_kernel_busy()),
+    }
+}
+
+/// SMLib を呼ぶための錠を、空くまで待って取る(後始末など、やめられない所)。
+pub fn lock_wait() -> MutexGuard<'static, ()> {
     SMLIB.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -513,6 +595,17 @@ pub struct StepFace {
 
 /// STEP の面を切り抜いて縫い、閉じた立体にする(jc_step_solid)。失敗した面があればその添字も返す。
 pub fn step_solid(faces: &[StepFace], tolerance: f64) -> Result<Brep, (Option<usize>, String)> {
+    with_step_faces(faces, |raw| {
+        let mut out = std::ptr::null_mut();
+        let mut failed = -1i32;
+        // SAFETY: 面・輪・曲線の配列は faces と上の Vec が持ち、この呼び出しの間は生きている
+        let code =
+            unsafe { jc_step_solid(raw.as_ptr(), raw.len(), tolerance, &mut failed, &mut out) };
+        take(code, out).map_err(|e| ((failed >= 0).then_some(failed as usize), e))
+    })
+}
+
+fn with_step_faces<T>(faces: &[StepFace], f: impl FnOnce(&[JcStepFace]) -> T) -> T {
     let empty = Patch {
         degree_u: 0,
         degree_v: 0,
@@ -582,11 +675,26 @@ pub fn step_solid(faces: &[StepFace], tolerance: f64) -> Result<Brep, (Option<us
             }
         })
         .collect();
+    f(&raw)
+}
+
+/// IGES の面を1枚ずつ作り、失敗を面ごとに報告できるようにする。
+pub fn iges_face(face: &StepFace, uv: bool, tolerance: f64) -> Result<Brep, String> {
+    with_step_faces(std::slice::from_ref(face), |raw| {
+        let mut out = std::ptr::null_mut();
+        // SAFETY: 曲面・曲線の配列は with_step_faces と face が呼び出し中保持する。
+        let code = unsafe { jc_iges_face(raw.as_ptr(), i32::from(uv), tolerance, &mut out) };
+        take(code, out)
+    })
+}
+
+/// 全面を複製して縫う。入力の面は変更しない。
+pub fn iges_stitch(faces: &[Brep], tolerance: f64, mode: i32) -> Result<Brep, String> {
+    let raw: Vec<_> = faces.iter().map(Brep::raw).collect();
     let mut out = std::ptr::null_mut();
-    let mut failed = -1i32;
-    // SAFETY: 面・輪・曲線の配列は faces と上の Vec が持ち、この呼び出しの間は生きている
-    let code = unsafe { jc_step_solid(raw.as_ptr(), raw.len(), tolerance, &mut failed, &mut out) };
-    take(code, out).map_err(|e| ((failed >= 0).then_some(failed as usize), e))
+    // SAFETY: 入力の B-rep とポインタの配列は呼び出し中保持し、出力は独立に所有する。
+    let code = unsafe { jc_iges_stitch(raw.as_ptr(), raw.len(), tolerance, mode, &mut out) };
+    take(code, out)
 }
 
 fn p_count(knots: &[f64], degree: u32) -> u32 {
@@ -678,7 +786,7 @@ impl Brep {
         take(code, out)
     }
 
-    /// [`Brep::shell`] の SMLib の指定(`flags`: 1 = 凸の辺を延ばす、2 = 自己交差を扱う)を選べる版。
+    /// [`Brep::shell`] の SMLib の指定(`flags`: 1 = 凸の辺を延ばす、2 = 自己交差を扱う、4 = 面の縁を閉じて立体にする、8 = 両側)を選べる版。
     pub fn shell_with(&self, open: &[usize], offset: f64, flags: i32) -> Result<Brep, String> {
         let mut out = std::ptr::null_mut();
         // SAFETY: self.0 は生きている形状、open は open.len() 個の添字
@@ -715,12 +823,78 @@ impl Brep {
         Ok(v)
     }
 
-    /// 面 `face`(`faces` の添字)から点 `p` までの距離。
+    /// 面 `face`(`faces` の添字)の、点 `p` にいちばん近い所での外向きの法線。
+    pub fn face_normal(&self, face: usize, p: [f64; 3]) -> Result<[f64; 3], String> {
+        let mut n = [0.; 3];
+        // SAFETY: 生きている形と、それぞれ3座標の読み書き可能な配列。
+        status(unsafe { jc_face_normal(self.0, face, p.as_ptr(), n.as_mut_ptr()) })?;
+        Ok(n)
+    }
+
     pub fn face_distance(&self, face: usize, p: [f64; 3]) -> Result<f64, String> {
         let mut d = 0.0;
         // SAFETY: 3 要素の配列を読み、出力へ書くだけ
         status(unsafe { jc_face_distance(self.0, face, p.as_ptr(), &mut d) })?;
         Ok(d)
+    }
+
+    /// 面 `face` の境目の中で、点 `p` にいちばん近い点と距離。
+    pub fn face_closest(&self, face: usize, p: [f64; 3]) -> Result<([f64; 3], f64), String> {
+        let (mut q, mut d) = ([0.; 3], 0.0);
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_face_closest(self.0, face, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
+        Ok((q, d))
+    }
+
+    /// 点 `at` にいちばん近い辺の番号([`Brep::edge_closest`] に渡す。形の辺の一覧の順)。
+    pub fn edge_near(&self, at: [f64; 3]) -> Result<usize, String> {
+        let mut i = 0usize;
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_edge_near(self.0, at.as_ptr(), &mut i) })?;
+        Ok(i)
+    }
+
+    /// 辺 `edge`([`Brep::edge_near`] の番号)の上で、点 `p` にいちばん近い点と距離。
+    pub fn edge_closest(&self, edge: usize, p: [f64; 3]) -> Result<([f64; 3], f64), String> {
+        let (mut q, mut d) = ([0.; 3], 0.0);
+        // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
+        status(unsafe { jc_edge_closest(self.0, edge, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
+        Ok((q, d))
+    }
+
+    /// 面 `f0` と `f1`(`faces` の添字)の境目の辺を、長さで等しい間隔の `count` 点で評価する。点ごとに
+    /// 位置・1 階・2 階の微分。向きは面 `f0` の外から見て `f0` が左になる向き。
+    pub fn edge_jets(
+        &self,
+        f0: usize,
+        f1: usize,
+        count: usize,
+    ) -> Result<Vec<[[f64; 3]; 3]>, String> {
+        let mut out = vec![[[0.0; 3]; 3]; count];
+        // SAFETY: 生きている形と、count 点 × 9 個の書き込める配列([[f64; 3]; 3] は 9 個の f64 が並ぶ)
+        status(unsafe { jc_edge_jets(self.0, f0, f1, count, out.as_mut_ptr().cast()) })?;
+        Ok(out)
+    }
+
+    /// 面 `face` の曲面の上で、点のそれぞれにいちばん近い点の評価。点ごとに位置・su・sv・suu・suv・svv・
+    /// 外向きの単位の法線。
+    pub fn face_jets(
+        &self,
+        face: usize,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<[[f64; 3]; 7]>, String> {
+        let mut out = vec![[[0.0; 3]; 7]; points.len()];
+        // SAFETY: 生きている形と、点の数 × 3 個の読む配列と、点の数 × 21 個の書き込める配列
+        status(unsafe {
+            jc_face_jets(
+                self.0,
+                face,
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr().cast(),
+            )
+        })?;
+        Ok(out)
     }
 
     /// 2 つの面の境目の辺すべて。
@@ -828,6 +1002,7 @@ impl Brep {
             tri_face: slice_u(m.tri_face, m.triangle_count),
             edge_counts,
             edge_points: slice_f(m.edge_points, total * 3),
+            failed_faces: m.failed_faces,
         };
         unsafe { jc_mesh_free(p) };
         Ok(out)
@@ -842,6 +1017,8 @@ pub struct MeshData {
     pub tri_face: Vec<u32>,
     pub edge_counts: Vec<u32>,
     pub edge_points: Vec<f32>,
+    /// 網にできずに抜いた面の数(ほかの面の網は残す)
+    pub failed_faces: usize,
 }
 
 /// 形状を STEP(AP214、mm)の文字列にする。`names` は立体ごとの名前。
@@ -877,4 +1054,15 @@ pub fn export_step(breps: &[&Brep], names: &[&str], product: &str) -> Result<Str
         .into_owned();
     unsafe { jc_free_buffer(out.cast()) };
     Ok(text)
+}
+
+#[cfg(test)]
+pub fn test_curved_sheet(kind: i32, radius: f64) -> Result<Brep, String> {
+    unsafe extern "C" {
+        fn jc_test_curved_sheet(kind: i32, radius: f64, out: *mut *mut JcBrep) -> i32;
+    }
+    let mut out = std::ptr::null_mut();
+    // SAFETY: 固定の解析曲面の種類と半径、書き込み可能な結果の場所。
+    let code = unsafe { jc_test_curved_sheet(kind, radius, &mut out) };
+    take(code, out)
 }

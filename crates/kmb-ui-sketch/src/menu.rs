@@ -1,5 +1,5 @@
 //! 図の右クリックのメニュー(放射状にはしない)。
-//! 道具の中・何も選んでいない時・選んでいる時で、出す項目を分ける(網羅版 B6〜B8)。
+//! 道具の中・何も選んでいない時・選んでいる時で、出す項目を分ける。
 //! メニューは押された項目([`Ask`])を返すだけで、形を変えるのは view.rs。
 
 use crate::view::{DimValues, Editor, Tool, ViewState};
@@ -63,7 +63,7 @@ pub(crate) enum Ask {
     Extrude,
     /// パラメータの一覧を開く
     Params,
-    /// モジュールの操作を役割で探し、直すのを終えずに実行する(DXF として保存)
+    /// モジュールの操作を役割で探し、直すのを終えずに実行する(DXF・SVG として保存)
     Run(kmb_core::ActionRole),
 }
 
@@ -323,6 +323,14 @@ pub(crate) fn sketch_menu(ui: &mut egui::Ui, cx: &Context, sketch: &Sketch) -> O
         );
         item(
             ui,
+            "svg",
+            "SVG として保存…",
+            "",
+            &mut out,
+            Ask::Run(kmb_interchange::role::action::EXPORT_SKETCH_SVG),
+        );
+        item(
+            ui,
             "extrude",
             "押し出し",
             &kmb_ui::keys::label("extrude"),
@@ -407,7 +415,9 @@ pub(crate) fn sketch_menu(ui: &mut egui::Ui, cx: &Context, sketch: &Sketch) -> O
             );
         }
     }
-    if crate::constraints_ui::align(sketch, sel, true).is_some() {
+    if crate::constraints_ui::align(sketch, sel, true).is_some()
+        || crate::constraints_ui::point_and_line(sketch, sel).is_some()
+    {
         item(ui, "horiz", "水平にする", "", &mut out, Ask::Horizontal);
         item(ui, "vert", "垂直にする", "", &mut out, Ask::Vertical);
     }
@@ -509,6 +519,11 @@ fn add_checked(
     label: &str,
     k: ConstraintKind,
 ) -> Option<Sketch> {
+    if let Some(v) = values
+        && editor.refuse_collapse(sketch, v, &k)
+    {
+        return None;
+    }
     if let Some(v) = values
         && let Some(by) = kmb_sketch::redundant_with(sketch, v, &k)
     {
@@ -650,9 +665,23 @@ pub(crate) fn apply(
         }
         Ask::Horizontal | Ask::Vertical => {
             let horizontal = ask == Ask::Horizontal;
-            let k = crate::constraints_ui::align(sketch, &sel, horizontal)?;
             let label = if horizontal { "水平" } else { "垂直" };
-            add_checked(editor, sketch, sol, values, label, k)
+            if let Some(k) = crate::constraints_ui::align(sketch, &sel, horizontal) {
+                return add_checked(editor, sketch, sol, values, label, k);
+            }
+            // 点と線分: 点を線分の中点にそろえる(中点の点が無ければ作る)
+            let Some((point, line)) = crate::constraints_ui::point_and_line(sketch, &sel) else {
+                editor.notice = Some(format!(
+                    "{label}: 線分 1 本、点 2 つ、点と線分のどれかを選んでください"
+                ));
+                return None;
+            };
+            let mut s = sketch.clone();
+            s.adopt_solution(sol);
+            crate::constraints_ui::align_with_midpoint(&mut s, sol, point, line, Some(horizontal))?;
+            // 足したそろえの拘束を外し、中点の点ごと過剰・潰れを調べてから付ける
+            let k = s.constraints.pop()?.kind;
+            add_checked(editor, &s, sol, values, label, k)
         }
         Ask::Constrain(name) => {
             crate::constraint_tool::apply_selected(name, editor, sketch, sol, values, &sel)

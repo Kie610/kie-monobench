@@ -16,6 +16,13 @@
 //!
 //! 段は文書の区画 [`Storyboard`](`asm.animation`。組立のモジュール kmb-asm が名乗る)に入る。
 
+pub mod curve;
+pub mod path;
+pub mod ring;
+
+pub use curve::{LEAD_CURVE_OUTPUT, LeadCurve};
+pub use path::{Along, DrivePath, PathPiece};
+
 use kmb_core::kernel::{self as k, Matrix4, P3};
 use kmb_core::{
     DocumentData, Dof, FeatureId, FeatureStatus, RecomputeReport, Registry, SectionType, Value,
@@ -123,18 +130,117 @@ pub struct Drive {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dofs: Vec<Dof>,
     /// ほかのジョイントに連動する時の、連動元と比。値は
-    /// 連動元の値(内部の単位)× 比。アニメーションなどで連動元の値を動かすと、これも動く
+    /// 連動元の値(内部の単位)× 比(連動元が 2 つなら、それぞれの値 × 比の和)。アニメーションなどで
+    /// 連動元の値を動かすと、これも動く
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<Lead>,
+    /// 経路に沿って動くジョイント(値は経路の上の距離 mm)の経路とボディごとのずらし。あれば
+    /// ボディごとに経路の上を運ぶ([`Along::carry`])。無ければ軸のまわりに回すか軸の向きに動かす
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<Along>,
 }
 
-/// ジョイントの連動元([`Drive::lead`])。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// ジョイントの連動元([`Drive::lead`])。この値は連動元の値の 1 次式
+/// `ratio × 連動元 + second.ratio × 2 つ目の連動元`(どれも内部の単位)。遊星歯車・差動のように、
+/// 2 つの動きから 3 つ目の動きが決まる組を結ぶ。曲線([`LeadCurve`])があれば、1 つ目の項は
+/// `ratio × 曲線(連動元)`(ゼネバ車・段送り・カム・自在継手。`ratio` は向きの ±1)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lead {
     /// 連動元のジョイント(タイムラインで前にある)
     pub joint: FeatureId,
-    /// この値(内部の単位)= 連動元の値(内部の単位)× `ratio`
+    /// この値(内部の単位)= 連動元の値(内部の単位)× `ratio`(+ 2 つ目の項)
     pub ratio: f64,
+    /// 2 つ目の連動元と比。無ければ連動元 1 つの比
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<LeadTerm>,
+    /// 連動元の角から機構の式で決める時の曲線。無ければ比
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<LeadCurve>,
+    /// 連動の入り切り(クラッチ)。別のジョイントの値がしきい値を越えた時だけ連動する。無ければ
+    /// いつも連動する
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<LeadGate>,
+}
+
+/// 連動の入り切り([`Lead::gate`])。シフトのジョイント `joint` の値(内部の単位)が `at` 以上
+/// (`below` なら以下)の時に連動が入る。
+///
+/// 切れている間、連動する側は止まる。入った瞬間は、その時の位置から連動元の動きの分だけ進む
+/// (連動元の値の 1 次式の位置へ跳ばない)。この「入った時の位置から続ける」は動きの道のりで決まるので、
+/// アニメーションとモーション スタディは始めから今の時刻まで値をたどって決める
+/// ([`joint_poses_over`])。1 つの値の組だけで決める時(再計算・引く操作)は、入っていれば
+/// 1 次式の位置、切れていれば欄の値の位置にする。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LeadGate {
+    /// シフトのジョイント(タイムラインで前にある)
+    pub joint: FeatureId,
+    /// しきい値(内部の単位)
+    pub at: f64,
+    /// 真なら値がしきい値以下の時に入る
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub below: bool,
+}
+
+impl LeadGate {
+    /// シフトの値 `v` で連動が入っているか。
+    pub fn engaged(&self, v: f64) -> bool {
+        if self.below {
+            v <= self.at + 1e-9
+        } else {
+            v >= self.at - 1e-9
+        }
+    }
+}
+
+/// 連動の 1 次式の 1 つの項([`Lead::second`])。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LeadTerm {
+    /// 連動元のジョイント(タイムラインで前にある)
+    pub joint: FeatureId,
+    /// この項 = 連動元の値(内部の単位)× `ratio`
+    pub ratio: f64,
+}
+
+impl Lead {
+    /// 連動元が 1 つの比。
+    pub fn one(joint: FeatureId, ratio: f64) -> Self {
+        Self {
+            joint,
+            ratio,
+            second: None,
+            curve: None,
+            gate: None,
+        }
+    }
+
+    /// 連動元のジョイント(1 つか 2 つ)。
+    pub fn joints(&self) -> impl Iterator<Item = FeatureId> + '_ {
+        std::iter::once(self.joint).chain(self.second.map(|t| t.joint))
+    }
+
+    /// 連動元と入り切りのシフトのジョイント(この値が変わりうるジョイント全部)。
+    pub fn sources(&self) -> impl Iterator<Item = FeatureId> + '_ {
+        self.joints().chain(self.gate.map(|g| g.joint))
+    }
+
+    /// 連動が入っているか(入り切りが無ければいつも真)。シフトの値が分からなければ `None`。
+    pub fn engaged(&self, mut value_of: impl FnMut(FeatureId) -> Option<f64>) -> Option<bool> {
+        match self.gate {
+            None => Some(true),
+            Some(g) => value_of(g.joint).map(|v| g.engaged(v)),
+        }
+    }
+
+    /// 連動元の値(内部の単位。`value_of` が返す)から決まるこの値。連動元の値が 1 つでも
+    /// 分からなければ `None`。
+    pub fn value(&self, mut value_of: impl FnMut(FeatureId) -> Option<f64>) -> Option<f64> {
+        let x = value_of(self.joint)?;
+        let mut v = self.curve.as_ref().map_or(x, |c| c.at(x)) * self.ratio;
+        if let Some(t) = self.second {
+            v += value_of(t.joint)? * t.ratio;
+        }
+        Some(v)
+    }
 }
 
 /// 値 `values` の時の動き(全部 0 の時の位置から。`dofs` の順に掛ける)。
@@ -656,6 +762,30 @@ fn ease(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// 入り切りのある連動をたどる間隔(秒)。
+const SAMPLE_SECONDS: f64 = 1.0 / 120.0;
+
+/// 時刻 `t`(秒)のジョイントごとの値(段の値の単位)。そのジョイントの段のうち始まった最後の物の値
+/// (途中なら間の値)で、まだどの段も始まっていなければ最初の段の始めの値。
+pub fn drive_values(steps: &[Step], t: f64) -> BTreeMap<FeatureId, f64> {
+    let mut values: BTreeMap<FeatureId, f64> = BTreeMap::new();
+    let mut at = 0.0;
+    for s in steps {
+        if let StepKind::Drive { joint, from, to } = &s.kind {
+            let f = if s.seconds > 0.0 {
+                ease((t - at) / s.seconds)
+            } else {
+                1.0
+            };
+            if t >= at || !values.contains_key(joint) {
+                values.insert(*joint, from + (to - from) * f);
+            }
+        }
+        at += s.seconds;
+    }
+    values
+}
+
 /// 時刻 `t`(秒)の、ボディ(最初に作った機能)ごとの動き。動かないボディは入らない。
 ///
 /// ジョイントは、そのジョイントの段のうち始まった最後の物の値(途中なら間の値)で、まだどの段も
@@ -668,8 +798,6 @@ pub fn poses(
     steps: &[Step],
     t: f64,
 ) -> BTreeMap<FeatureId, Matrix4> {
-    // ジョイントごとの値(段の値の単位)
-    let mut values: BTreeMap<FeatureId, f64> = BTreeMap::new();
     let mut offsets: BTreeMap<FeatureId, P3> = BTreeMap::new();
     let mut at = 0.0;
     for s in steps {
@@ -678,13 +806,8 @@ pub fn poses(
         } else {
             1.0
         };
-        let started = t >= at;
         match &s.kind {
-            StepKind::Drive { joint, from, to } => {
-                if started || !values.contains_key(joint) {
-                    values.insert(*joint, from + (to - from) * f);
-                }
-            }
+            StepKind::Drive { .. } => {}
             StepKind::Explode { .. } | StepKind::ExplodeMany { .. } => {
                 if f > 0.0 {
                     // 1 つの動きの中では同じボディを 1 回だけ動かす(動きどうしは足す)
@@ -705,7 +828,14 @@ pub fn poses(
         }
         at += s.seconds;
     }
-    let mut out = joint_poses(data, registry, report, &values);
+    let mut out = joint_poses_over(
+        data,
+        registry,
+        report,
+        &|at| drive_values(steps, at),
+        t,
+        SAMPLE_SECONDS,
+    );
     for (r, o) in offsets {
         let cur = out.entry(r).or_insert(k::IDENTITY);
         *cur = mul(&k::translation(o), cur);
@@ -729,42 +859,247 @@ pub fn body_poses(
 /// ジョイントごとの値(回転は度、スライダは mm)にした時の、ボディ(最初に作った機能)ごとの動き。
 /// タイムラインの順に、前のジョイントを外側に掛ける。値を決めていないジョイントでも、連動元
 /// ([`Drive::lead`])の値が決まっていれば連動して動く。動かないボディも入る(単位行列)ことがある。
+///
+/// 輪になる機構([`ring`])は、動かす側のジョイントの値が変わると、解き手([`ring::RingSolver`])で
+/// 輪を閉じ直し、輪の部品を閉じた位置へ動かす(輪のジョイントの動きを 1 つずつ掛けると、輪の部品が
+/// ばらばらに動くため)。輪で決まるジョイントの値は渡されても使わない(輪が決める)。解き手が無い・
+/// 閉じない時は、輪の部品を今の位置のまま置く。
 pub fn joint_poses(
     data: &DocumentData,
     registry: &Registry,
     report: &RecomputeReport,
     values: &BTreeMap<FeatureId, f64>,
 ) -> BTreeMap<FeatureId, Matrix4> {
+    let rings = ring::plans(data, report);
+    let solver = registry.service::<ring::RingSolver>();
+    let (inner, closed) = joint_values(data, report, &rings, solver.as_deref(), values);
+    let ring_of = |id: FeatureId| rings.iter().position(|(_, p)| p.has(id));
+    // 動き。輪は、輪のジョイントのうちタイムラインでいちばん前の物の所で、輪の部品ごとに掛ける
     let mut out: BTreeMap<FeatureId, Matrix4> = BTreeMap::new();
-    // 決めた値(内部の単位)。連動するジョイントは連動元の値から足していく
-    let mut inner: BTreeMap<FeatureId, f64> = BTreeMap::new();
-    for f in &data.features {
-        let Some(d) = drive_of(report, f.id) else {
-            continue;
-        };
-        let v = match (values.get(&f.id), d.lead) {
-            (Some(v), _) => d.from_shown(*v),
-            (None, Some(l)) => match inner.get(&l.joint) {
-                Some(a) => a * l.ratio,
-                None => continue,
-            },
-            (None, None) => continue,
-        };
-        inner.insert(f.id, v);
-        let m = d.delta(v);
+    let mut placed: Vec<usize> = Vec::new();
+    let roots_of = |joint: FeatureId, d: &Drive| {
         let mut roots: Vec<FeatureId> = Vec::new();
-        for b in &moved_bodies(data, report, f.id, &d) {
+        for b in &moved_bodies(data, report, joint, d) {
             let r = kmb_core::body_root(data, registry, *b);
             if !roots.contains(&r) {
                 roots.push(r);
             }
         }
-        for r in roots {
+        roots
+    };
+    for f in &data.features {
+        if let Some(r) = ring_of(f.id) {
+            if placed.contains(&r) {
+                continue;
+            }
+            placed.push(r);
+            let Some(v) = closed.get(&r) else {
+                continue;
+            };
+            let plan = &rings[r].1;
+            // 輪の部品ごとの、動かす輪のジョイント
+            let mut with: Vec<(FeatureId, Vec<FeatureId>)> = Vec::new();
+            for j in &plan.joints {
+                let Some(d) = drive_of(report, j.joint) else {
+                    continue;
+                };
+                for root in roots_of(j.joint, &d) {
+                    match with.iter_mut().find(|(r, _)| *r == root) {
+                        Some((_, js)) => js.push(j.joint),
+                        None => with.push((root, vec![j.joint])),
+                    }
+                }
+            }
+            for (root, js) in with {
+                let m = plan.delta(&plan.axes_of(&js), v);
+                let cur = out.entry(root).or_insert(k::IDENTITY);
+                *cur = mul(cur, &m);
+            }
+            continue;
+        }
+        let (Some(v), Some(d)) = (inner.get(&f.id), drive_of(report, f.id)) else {
+            continue;
+        };
+        // 経路に沿うジョイントは、ボディごとに経路の上を運ぶ
+        if let Some(a) = &d.along {
+            for (i, b) in d.bodies.iter().enumerate() {
+                let r = kmb_core::body_root(data, registry, *b);
+                let cur = out.entry(r).or_insert(k::IDENTITY);
+                *cur = mul(cur, &a.carry(i, d.value, *v));
+            }
+            continue;
+        }
+        let m = d.delta(*v);
+        for r in roots_of(f.id, &d) {
             let cur = out.entry(r).or_insert(k::IDENTITY);
             *cur = mul(cur, &m);
         }
     }
     out
+}
+
+/// ジョイントごとの値(内部の単位)と、閉じ直した輪の値([`joint_poses`] の始めの段)。連動する
+/// ジョイントは連動元の値から足していき、輪は閉じるジョイントの所(輪のジョイントは全部その前にある)で
+/// 閉じ直す。入り切りのある連動は、切れていれば今の値のまま(入っていれば連動元の値の 1 次式)。
+fn joint_values(
+    data: &DocumentData,
+    report: &RecomputeReport,
+    rings: &[(FeatureId, ring::RingPlan)],
+    solver: Option<&ring::RingSolver>,
+    values: &BTreeMap<FeatureId, f64>,
+) -> (BTreeMap<FeatureId, f64>, BTreeMap<usize, Vec<f64>>) {
+    let ring_of = |id: FeatureId| rings.iter().position(|(_, p)| p.has(id));
+    let mut inner: BTreeMap<FeatureId, f64> = BTreeMap::new();
+    let mut closed: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for f in &data.features {
+        if let Some(r) = rings.iter().position(|(id, _)| *id == f.id) {
+            let plan = &rings[r].1;
+            if let Some(v) = close_ring(plan, solver, &mut inner) {
+                closed.insert(r, v);
+            }
+            continue;
+        }
+        let Some(d) = drive_of(report, f.id) else {
+            continue;
+        };
+        if ring_of(f.id).is_some_and(|r| rings[r].1.drives(f.id) == Some(false)) {
+            continue;
+        }
+        let v = match (values.get(&f.id), &d.lead) {
+            (Some(v), _) => d.from_shown(*v),
+            // 連動元のどれかが動く時だけ。動かない連動元は今の値のまま
+            (None, Some(l)) if l.sources().any(|j| inner.contains_key(&j)) => {
+                let value_of = |j: FeatureId| {
+                    inner
+                        .get(&j)
+                        .copied()
+                        .or_else(|| drive_of(report, j).map(|d| d.value))
+                };
+                if l.engaged(value_of) != Some(true) {
+                    continue;
+                }
+                match l.value(value_of) {
+                    Some(v) => v,
+                    None => continue,
+                }
+            }
+            (None, _) => continue,
+        };
+        inner.insert(f.id, v);
+    }
+    (inner, closed)
+}
+
+/// アニメーションの時刻やモーション スタディのステップ `t` の、ボディ(最初に作った機能)ごとの動き。
+/// `values_at` は時刻ごとのジョイントの値(回転は度、スライダは mm)。
+///
+/// 入り切りのある連動([`LeadGate`])があれば、0 から `t` まで `dt` おきに値をたどり、連動が入って
+/// いる間だけ連動元の動きの分を足す(入った瞬間に跳ばない)。無ければ `t` の値だけで決める
+/// ([`joint_poses`])。アニメーションとモーション スタディはどちらもここを通る。
+pub fn joint_poses_over(
+    data: &DocumentData,
+    registry: &Registry,
+    report: &RecomputeReport,
+    values_at: &dyn Fn(f64) -> BTreeMap<FeatureId, f64>,
+    t: f64,
+    dt: f64,
+) -> BTreeMap<FeatureId, Matrix4> {
+    let mut values = values_at(t);
+    let gated: Vec<(FeatureId, Drive, Lead)> = data
+        .features
+        .iter()
+        .filter_map(|f| {
+            let d = drive_of(report, f.id)?;
+            let l = d.lead.clone().filter(|l| l.gate.is_some())?;
+            Some((f.id, d, l))
+        })
+        .collect();
+    if !gated.is_empty() && t > 0.0 && dt > 0.0 {
+        let rings = ring::plans(data, report);
+        let solver = registry.service::<ring::RingSolver>();
+        let n = ((t / dt).ceil() as usize).clamp(1, MAX_SAMPLES);
+        // 連動する側の値(内部の単位)と、1 つ前の連動元の 1 次式の値
+        let mut held: BTreeMap<FeatureId, f64> = BTreeMap::new();
+        let mut last: BTreeMap<FeatureId, f64> = BTreeMap::new();
+        for i in 0..=n {
+            let mut vals = values_at(t * i as f64 / n as f64);
+            for (g, d, _) in &gated {
+                if let Some(v) = held.get(g) {
+                    vals.entry(*g).or_insert(d.to_shown(*v));
+                }
+            }
+            let (inner, _) = joint_values(data, report, &rings, solver.as_deref(), &vals);
+            let value_of = |j: FeatureId| {
+                inner
+                    .get(&j)
+                    .copied()
+                    .or_else(|| drive_of(report, j).map(|d| d.value))
+            };
+            for (g, d, l) in &gated {
+                let Some(raw) = l.value(value_of) else {
+                    continue;
+                };
+                let on = l.engaged(value_of) == Some(true);
+                let v = match (held.get(g), last.get(g)) {
+                    (Some(h), Some(p)) if on => h + (raw - p),
+                    (Some(h), _) => *h,
+                    (None, _) if on => raw,
+                    (None, _) => d.value,
+                };
+                held.insert(*g, v);
+                last.insert(*g, raw);
+            }
+        }
+        for (g, d, _) in &gated {
+            if let Some(v) = held.get(g) {
+                values.entry(*g).or_insert(d.to_shown(*v));
+            }
+        }
+    }
+    joint_poses(data, registry, report, &values)
+}
+
+/// [`joint_poses_over`] がたどる数の上限(長い帯でも 1 コマの計算を重くしない)。
+const MAX_SAMPLES: usize = 4000;
+
+/// 輪 `plan` を、動かす側のジョイントの値(`inner` にあれば)で閉じ直した値(`axes` ごと)。動かす側が
+/// どれも動かなければ `None`。閉じた値で、輪のジョイントの値を `inner` に入れる(後ろの連動が読む。
+/// 届かない値では動かす側も閉じる所までで止まる)。
+fn close_ring(
+    plan: &ring::RingPlan,
+    solver: Option<&ring::RingSolver>,
+    inner: &mut BTreeMap<FeatureId, f64>,
+) -> Option<Vec<f64>> {
+    if !plan
+        .joints
+        .iter()
+        .any(|j| j.driver && inner.contains_key(&j.joint))
+    {
+        return None;
+    }
+    let Some(solver) = solver else {
+        log::warn!("輪の解き手が無いので、輪の部品を今の位置のまま見せる");
+        return None;
+    };
+    let mut drive: Vec<Option<f64>> = vec![None; plan.axes.len()];
+    for j in plan.joints.iter().filter(|j| j.driver) {
+        for (n, i) in (j.start..j.end).enumerate() {
+            drive[i] = Some(match (j.main, inner.get(&j.joint)) {
+                (Some(m), Some(v)) if m == n => *v,
+                _ => plan.values[i],
+            });
+        }
+    }
+    let Some(v) = solver.0.close(plan, &drive) else {
+        log::debug!("輪が今の位置でも閉じないので、輪の部品を動かさない");
+        return None;
+    };
+    for j in &plan.joints {
+        if let Some(m) = j.main {
+            inner.insert(j.joint, v[j.start + m]);
+        }
+    }
+    Some(v)
 }
 
 /// ボディ(最初に作った機能)ごとの動きを、表示しているボディ(最後の機能)ごとの動きにする。
@@ -1339,6 +1674,7 @@ mod tests {
             bodies: vec![FeatureId(3)],
             dofs: Vec::new(),
             lead: None,
+            along: None,
         };
         let m = d.delta(d.from_shown(-90.0));
         let p = k::transform_point(&m, [1.0, 0.0, 0.0]);

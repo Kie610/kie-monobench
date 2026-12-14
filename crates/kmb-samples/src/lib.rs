@@ -6,8 +6,12 @@
 //! (CAM の crate が CAD の crate に依存しないように)。
 
 pub mod cam;
+mod clock;
 mod drawing;
 mod edges;
+pub mod linkage;
+mod mech;
+mod nest;
 pub use drawing::{
     drawing_assembly_document, drawing_box_document, drawing_cylinder_document,
     drawing_hole_document,
@@ -15,13 +19,17 @@ pub use drawing::{
 #[cfg(test)]
 mod drawing_tests;
 pub mod sample;
+pub use nest::{nesting_boxes_document, nesting_shapes_document};
 mod sketch;
 mod sweep;
 
 pub use cam::{ReferenceCam, reference_cam, reference_cam_3d};
+pub use clock::{ClockTower, anchor_pivot, clock_tower, clock_tower_document};
 pub use edges::{
     corner_document, cylinder_cut_from_bottom_document, fillet_then_chamfer_document, look_document,
 };
+pub use linkage::{four_bar_document, slider_crank_document};
+pub use mech::{CAM_DIAGRAM, Mechanisms, mechanisms, mechanisms_document};
 pub use sample::{ReferencePart, reference_part, reference_values};
 pub use sketch::{sample_document, sketch_dims_document, sketch_tools_document};
 pub use sweep::{SweepLoftSample, sweep_loft_document, sweep_loft_sample};
@@ -50,6 +58,8 @@ mod cam_2d_tests;
 #[cfg(test)]
 mod cam_3d_tests;
 #[cfg(test)]
+mod cam_gear_clearance_tests;
+#[cfg(test)]
 mod cam_pick_tests;
 #[cfg(test)]
 mod cam_program_tests;
@@ -60,15 +70,25 @@ mod cam_rest_tests;
 #[cfg(test)]
 mod cam_tests;
 #[cfg(test)]
+mod clock_tests;
+#[cfg(test)]
 mod fea_tests;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
+mod gear_edges_tests;
+#[cfg(test)]
 mod hole_tests;
+#[cfg(test)]
+mod linkage_tests;
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod mech_tests;
+#[cfg(test)]
+mod nest_tests;
 #[cfg(test)]
 mod trace_thread_tests;
 

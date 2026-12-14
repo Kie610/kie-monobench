@@ -7,7 +7,7 @@
 //!   (組み立てずに読むため、表をファイルに置く)。登録を変えたら
 //!   `JC_BLESS=1 cargo test -p kmb-bundle --test ids` で書き直す。
 //!
-//! 操作は選んでいる物で変わるので、見本の文書 3 つで、何も選ばない時と、機能を 1 つずつ選んだ時の
+//! 操作は選んでいる物で変わるので、利用者の見本の文書(`Sample::ALL`)で、何も選ばない時と、機能を 1 つずつ選んだ時の
 //! 操作を集める(選んだ面や辺で初めて出る操作は、ここでは集まらない)。見本の再計算が時間の大半
 //! なので、1 つのテストで 1 回だけ再計算し、4 つの確かめで使い回す。
 
@@ -37,7 +37,7 @@ struct Seen {
     missing: BTreeSet<(String, &'static str, String)>,
 }
 
-/// 再計算した見本の文書 3 つ。
+/// 再計算した利用者の見本の文書(`Sample::ALL`)。
 struct Samples {
     m: Modules,
     docs: Vec<(Sample, Document, RecomputeReport)>,
@@ -58,7 +58,7 @@ impl Samples {
     }
 }
 
-/// 見本の文書 3 つの、何も選ばない文脈と、機能を 1 つずつ選んだ文脈。
+/// 利用者の見本の文書(`Sample::ALL`)の、何も選ばない文脈と、機能を 1 つずつ選んだ文脈。
 fn contexts(samples: &Samples, f: &mut dyn FnMut(&str, &Context<'_>)) {
     let m = &samples.m;
     for (s, doc, report) in &samples.docs {

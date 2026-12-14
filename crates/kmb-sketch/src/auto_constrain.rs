@@ -174,12 +174,14 @@ pub fn apply(sketch: &Sketch, sol: &Solution, picks: &[Suggestion]) -> Sketch {
     s
 }
 
-/// 測った値を寸法の式にした寸法(長さは mm、小数 3 桁まで)。
+/// 測った値を寸法の式にした寸法(書き方は寸法の道具と同じ `value_text`)。
 fn with_measured(kind: &K, v: Option<f64>) -> K {
     let mut k = kind.clone();
-    if let (Some(slot), Some(v)) = (k.value_mut(), v) {
-        let t = format!("{v:.3}");
-        *slot = format!("{} mm", t.trim_end_matches('0').trim_end_matches('.'));
+    if let Some(v) = v {
+        let text = crate::dimension::value_text(&k, v);
+        if let Some(slot) = k.value_mut() {
+            *slot = text;
+        }
     }
     k
 }

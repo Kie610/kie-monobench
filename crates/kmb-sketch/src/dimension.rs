@@ -169,15 +169,21 @@ pub fn measure(sketch: &Sketch, sol: &Solution, kind: &K) -> Option<f64> {
     })
 }
 
-/// 測った値を寸法の式にする(長さは `mm`、角度は `deg`。小数 3 桁まで)。
-fn value_text(kind: &K, v: f64) -> String {
-    let (v, unit) = if kind.is_angle() {
-        (v.to_degrees(), "deg")
+/// 測った値を寸法の式にする。長さは表示の単位(`kmb_core::display_unit`)で、mm にして
+/// 0.001 mm まで残る桁で書く(例 `25.4 mm`、インチの設定では `1 in`)。角度は `deg` で
+/// 小数 3 桁まで。
+pub(crate) fn value_text(kind: &K, v: f64) -> String {
+    let (v, unit, digits) = if kind.is_angle() {
+        (v.to_degrees(), "deg", 3)
     } else {
-        (v, "mm")
+        let u = kmb_core::display_unit();
+        let digits = 3 + u.mm().log10().ceil().max(0.0) as usize;
+        (u.from_mm(v), u.name(), digits)
     };
-    let s = format!("{v:.3}");
-    format!("{} {unit}", s.trim_end_matches('0').trim_end_matches('.'))
+    let s = format!("{v:.digits$}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    let s = if s == "-0" { "0" } else { s };
+    format!("{s} {unit}")
 }
 
 /// 寸法の式に `value` を書き込んだ寸法。
@@ -426,11 +432,39 @@ impl Sketch {
         } else {
             typed
         };
-        let id = self.add_constraint(with_value(&kind, value));
+        let kind = with_value(&kind, value);
+        if !preview.reference
+            && let Some(why) = self.dimension_refusal(&kind, values)
+        {
+            return Err(why.fallback);
+        }
+        let id = self.add_constraint(kind);
         if let Some(c) = self.constraints.iter_mut().find(|c| c.id == id) {
             c.reference = preview.reference;
         }
         Ok((id, preview))
+    }
+
+    /// 形を決める寸法 `kind`(値の式つき)を足すと、線・円が点に潰れる・点が飛ぶ・必ず潰れる
+    /// 選び方なら、その理由([`crate::refusal`])。式がほかのパラメータを引くなどで、ここで
+    /// 値を求められない時は `None`(足した後の確かめに任せる)。
+    pub fn dimension_refusal(
+        &self,
+        kind: &K,
+        values: &HashMap<ConstraintId, f64>,
+    ) -> Option<kmb_core::WarningMessage> {
+        if let Some(why) = self.degenerate_why(kind) {
+            return Some(why);
+        }
+        // 足す寸法だけを持つ写しで式を求める(同じスケッチのほかの寸法の名前は引かない)
+        let mut lone = self.clone();
+        lone.constraints.clear();
+        let id = lone.add_constraint(kind.clone());
+        let value = crate::dimension_values(&lone, &|_| None)
+            .ok()?
+            .get(&id)
+            .copied()?;
+        crate::collapse::refusal(self, values, kind, Some(value))
     }
 
     /// 寸法を形を決める寸法(`driving` が真)か参照寸法にする。形を決める寸法へ戻すと

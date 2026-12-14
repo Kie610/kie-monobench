@@ -70,6 +70,38 @@ impl Sketch {
         })
     }
 
+    /// 解いた位置 `sol` で形にならないスプラインがあれば、最初の 1 本の訳(使う人に見せる文)。
+    /// 保存した文書の壊れた線を黙って消したり形を変えたりせず、そのスケッチを誤りにするのに使う。
+    pub(crate) fn spline_fault(&self, sol: &Solution) -> Option<String> {
+        self.entities.iter().find_map(|e| {
+            let Entity::Spline {
+                id,
+                points,
+                control,
+                closed,
+                degree,
+                knots,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            let pts: Option<Vec<P2>> = points.iter().map(|p| sol.points.get(p).copied()).collect();
+            let fault = Shape::spline_fault(&pts?, *control, *closed, *degree, knots.as_deref())?;
+            Some(match fault {
+                SplineFault::TooFewPoints { have, need } => format!(
+                    "スプライン {id} の点が {have} 個しかありません({need} 個以上要ります)。スプラインを消すか描き直してください"
+                ),
+                SplineFault::BadKnots => format!(
+                    "スプライン {id} の節点の並びが壊れています(数が合わない、または減っていく)。スプラインを描き直してください"
+                ),
+                SplineFault::Degenerate => format!(
+                    "スプライン {id} の点が重なっていて曲線になりません。点を離すか、スプラインを消してください"
+                ),
+            })
+        })
+    }
+
     /// 解いた位置での形。
     pub(crate) fn solved_shape(&self, sol: &Solution, id: EntityId) -> Option<Shape> {
         let e = self.entity(id)?;

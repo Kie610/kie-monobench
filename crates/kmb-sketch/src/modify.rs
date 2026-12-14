@@ -295,6 +295,7 @@ impl Sketch {
 
     /// 曲線 `target`(線分・円弧・楕円弧)の、`at` に近い端を、延ばした先で次に当たる曲線まで
     /// 延ばす(スケッチの延長)。延ばした端は新しい点にして、当たった曲線の上に拘束する。
+    /// 当たった所が曲線の端の点そのものなら、新しい点を作らずその端の点につなぐ。
     /// 前の端の点は、ほかに使われていなければ消す(その点への拘束も落ちる)。線分の長さの寸法と
     /// 長さの等しい拘束は、長さが変わるので外す。当たる物がない(円・スプライン・円錐曲線も)
     /// なら何もせず偽を返す。
@@ -302,8 +303,21 @@ impl Sketch {
         let Some(r) = self.reach(target, at) else {
             return false;
         };
-        let m = self.add_point(r.to[0], r.to[1]);
-        self.attach(m, r.by);
+        // 行き先が当たった曲線の端の点そのもの: その点を使う(線の途中なら新しい点を線上に)
+        let corner = self
+            .entity(r.by)
+            .and_then(Entity::ends)
+            .into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .find(|p| *p != r.end && self.pos(*p).is_some_and(|q| len(sub(q, r.to)) < 1e-6));
+        let m = match corner {
+            Some(p) => p,
+            None => {
+                let m = self.add_point(r.to[0], r.to[1]);
+                self.attach(m, r.by);
+                m
+            }
+        };
         let swap = |p: &mut EntityId| {
             if *p == r.end {
                 *p = m;
@@ -514,6 +528,10 @@ impl Sketch {
             }
             _ => {}
         }
+        let origin = self.split_from.get(&target).copied().unwrap_or(target);
+        for p in &pieces {
+            self.split_from.insert(*p, origin);
+        }
         self.retarget_pieces(target, &pieces);
         self.replace_curve(target, pieces[0]);
         pieces
@@ -559,28 +577,8 @@ impl Sketch {
         first: Option<EntityId>,
         chamfer: &Chamfer,
     ) -> Option<(EntityId, Vec<ConstraintId>)> {
-        let mut lines: Vec<(EntityId, EntityId)> = self
-            .entities
-            .iter()
-            .filter_map(|e| match e {
-                Entity::Line {
-                    id,
-                    a,
-                    b,
-                    construction: false,
-                } if *a == corner => Some((*id, *b)),
-                Entity::Line {
-                    id,
-                    a,
-                    b,
-                    construction: false,
-                } if *b == corner => Some((*id, *a)),
-                _ => None,
-            })
-            .collect();
-        if lines.len() != 2 {
-            return None;
-        }
+        self.join_meeting_end(corner);
+        let mut lines = self.corner_arms(corner)?;
         if first == Some(lines[1].0) {
             lines.swap(0, 1);
         }
@@ -602,38 +600,25 @@ impl Sketch {
                 (*d, d * angle.sin() / (alpha + angle).sin())
             }
         };
-        if !(da > EPS && db > EPS) || n1 <= da + EPS || n2 <= db + EPS {
+        if !(da > EPS && db > EPS) || da > n1 + EPS || db > n2 + EPS {
             return None;
         }
         let (p1, p2) = (add(c, scale(d1, da / n1)), add(c, scale(d2, db / n2)));
-        let t1 = self.add_point(p1[0], p1[1]);
-        let t2 = self.add_point(p2[0], p2[1]);
-        for (line, to) in [(l1, t1), (l2, t2)] {
-            for e in &mut self.entities {
-                if let Entity::Line { id, a, b, .. } = e
-                    && *id == line
-                {
-                    if *a == corner {
-                        *a = to;
-                    } else {
-                        *b = to;
-                    }
-                }
-            }
-        }
+        let t1 = self.corner_side_end(l1, corner, o1, p1, da >= n1 - EPS);
+        let t2 = self.corner_side_end(l2, corner, o2, p2, db >= n2 - EPS);
         let cut = self.add_line(t1, t2);
         let c1 = self.add_line(corner, t1);
         let c2 = self.add_line(corner, t2);
         self.set_construction(c1, true);
         self.set_construction(c2, true);
-        self.add_constraint(K::PointOnLine {
-            point: corner,
-            line: l1,
-        });
-        self.add_constraint(K::PointOnLine {
-            point: corner,
-            line: l2,
-        });
+        for line in [l1, l2] {
+            if self.entity(line).is_some() {
+                self.add_constraint(K::PointOnLine {
+                    point: corner,
+                    line,
+                });
+            }
+        }
         let mut dims = vec![];
         match chamfer {
             Chamfer::Equal { value, .. } => {

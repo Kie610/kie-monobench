@@ -34,6 +34,7 @@ pub(crate) fn rectangle(width: &str, height: &str) -> Sketch {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -142,6 +143,7 @@ fn circle_tangent_and_arc() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -217,6 +219,7 @@ fn angle_parallel_perpendicular_midpoint() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -547,6 +550,7 @@ fn profile_of_reversed_drawing_is_counter_clockwise() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -598,6 +602,25 @@ fn sketch_outputs_profile_slot() {
     let p = profile_value(&outputs["profile"]).unwrap();
     assert_eq!(p.plane, Plane::XY);
     assert!((p.regions[0].outer.signed_area() - 300.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_dimension_value_is_written_in_the_display_unit() {
+    let s = rectangle("w", "h");
+    let v = values(&s, &[(6, 40.0), (7, 25.4)]);
+    let sol = solve(&s, &v).unwrap();
+    let kind = dimension_for(&s, &sol, &[e(14)]).unwrap();
+    kmb_core::set_display_unit(kmb_core::LengthUnit::In);
+    let inch = preview_dimension(&s, &v, &kind).unwrap().text;
+    // 自動の寸法も同じ書き方
+    let auto = crate::dimension::value_text(&kind, 10.0);
+    kmb_core::set_display_unit(kmb_core::LengthUnit::Mm);
+    assert_eq!(inch, "1 in");
+    assert_eq!(auto, "0.3937 in");
+    assert_eq!(preview_dimension(&s, &v, &kind).unwrap().text, "25.4 mm");
+    // 式の値は mm に直した数のまま
+    let q = kmb_core::eval_str(&inch, &|_| None).unwrap();
+    assert!((q.value - 25.4).abs() < 1e-9, "{q:?}");
 }
 
 #[test]
@@ -742,6 +765,7 @@ fn keyhole() -> Sketch {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -877,6 +901,7 @@ fn a_line_across_a_rectangle_splits_it_and_dangling_ends_are_dropped() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -921,6 +946,7 @@ fn two_overlapping_circles_make_three_faces() {
         centerlines: vec![],
         patterns: vec![],
         dim_names: Default::default(),
+        split_from: Default::default(),
         next_ids: Default::default(),
         entities: vec![
             pt(1, 0.0, 0.0),
@@ -1296,7 +1322,7 @@ fn a_centerline_is_construction_and_survives_renumbering_and_saving() {
     let clip = t.copy_entities(&[axis]).unwrap();
     let pasted = u.paste(&clip, [0.0, 0.0]);
     let pasted_line = *pasted.last().unwrap();
-    u.toggle_centerline(pasted_line);
+    assert!(u.is_centerline(pasted_line));
     u.remove_entities(&[early]);
     let moved = u.renumber_after(0, 0);
     let now = moved.get(&pasted_line).copied().unwrap_or(pasted_line);
@@ -1562,4 +1588,147 @@ fn dragging_a_tangent_line_moves_its_contact_only_as_required_by_constraints() {
         sol.points[&contact][0] < -1.0,
         "接線の拘束に従って円弧の上を移る"
     );
+}
+
+#[test]
+fn an_ordinary_line_is_hit_before_a_construction_line_on_top_of_it() {
+    let mut s = Sketch::default();
+    // 補助線を先に作る(作った順では補助線が先に来る)
+    let (a, b) = (s.add_point(0.0, 0.0), s.add_point(10.0, 0.0));
+    let aux = s.add_line(a, b);
+    s.toggle_construction(aux);
+    let (c, d) = (s.add_point(0.0, 0.0), s.add_point(10.0, 0.0));
+    let line = s.add_line(c, d);
+    let v = dimension_values(&s, &|_| None).unwrap();
+    let sol = solve(&s, &v).unwrap();
+    assert_eq!(s.hit_test(&sol, 5.0, 0.1, 0.5).unwrap().entity, line);
+    let hits: Vec<EntityId> = s
+        .hits(&sol, 5.0, 0.1, 0.5)
+        .into_iter()
+        .map(|h| h.entity)
+        .collect();
+    assert_eq!(hits, [line, aux]);
+}
+
+/// 確かめること: 円弧に接する線を掴んで動かしても、円弧の反対の端は据わったままで、
+/// 円弧の中心と半径が変わって接したまま付いて来る(C058)。線と円弧が端の点を共にする時と、
+/// 別の点を一致の拘束で重ねた時の両方。
+#[test]
+fn dragging_a_line_tangent_to_an_arc_keeps_the_arcs_far_end() {
+    for joined in [false, true] {
+        for (dx, dy) in [(3.0, 0.0), (0.0, 3.0), (0.0, -3.0), (2.0, 2.0)] {
+            let mut s = Sketch::default();
+            let center = s.add_point(0.0, 0.0);
+            let contact = s.add_point(0.0, 10.0);
+            let other = s.add_point(-10.0, 0.0);
+            let arc = s.add_arc(center, contact, other);
+            let near_end = if joined {
+                let p = s.add_point(0.0, 10.0);
+                s.add_constraint(ConstraintKind::Coincident { a: p, b: contact });
+                p
+            } else {
+                contact
+            };
+            let free = s.add_point(10.0, 10.0);
+            let line = s.add_line(near_end, free);
+            s.add_constraint(ConstraintKind::Tangent { line, circle: arc });
+            let v = HashMap::new();
+            let mut start = s.clone();
+            start.adopt_solution(&solve(&s, &v).unwrap());
+            // 画面で線を掴んだ時と同じく、線の両端を同じだけ動かし、フレームごとに前の解から解く
+            let held = std::collections::BTreeSet::from([near_end, free]);
+            let mut last: Option<Solution> = None;
+            for k in 1..=10 {
+                let t = f64::from(k) / 10.0;
+                let mut m = start.clone();
+                m.set_point(near_end, dx * t, 10.0 + dy * t);
+                m.set_point(free, 10.0 + dx * t, 10.0 + dy * t);
+                last = Some(solve_dragging(&start, &m, &v, &held, last.as_ref()).unwrap());
+            }
+            let sol = last.unwrap();
+            let case = format!("一致で重ねた: {joined}、動かした量: ({dx}, {dy})");
+            assert!(
+                near(sol.points[&other], [-10.0, 0.0]),
+                "円弧の反対の端が動いた({case}): {:?}",
+                sol.points[&other]
+            );
+            assert!(near(sol.points[&near_end], [dx, 10.0 + dy]), "{case}");
+            assert!(near(sol.points[&free], [10.0 + dx, 10.0 + dy]), "{case}");
+            // 接したまま(中心から接点へ向かう向きが線に直交し、両端が中心から同じ距離)
+            let (c, p, q) = (
+                sol.points[&center],
+                sol.points[&contact],
+                sol.points[&other],
+            );
+            let (r1, r2) = (
+                (p[0] - c[0]).hypot(p[1] - c[1]),
+                (q[0] - c[0]).hypot(q[1] - c[1]),
+            );
+            assert!((r1 - r2).abs() < 1e-4, "{case}: {r1} {r2}");
+            assert!((p[0] - c[0]).abs() < 1e-3 * r1, "{case}: {c:?} {p:?}");
+        }
+    }
+}
+
+/// 線の上の 2 点(線の端か、線の上に載せた点)の距離の値を変えても、もう一方の点は線の向きに
+/// 対して同じ側に残る(反対側へ跳んで 2 倍離れた所に来ない)。
+#[test]
+fn a_distance_along_a_line_keeps_the_point_on_its_side() {
+    use ConstraintKind as K;
+    let dot = |u: [f64; 2], w: [f64; 2]| u[0] * w[0] + u[1] * w[1];
+    let sub = |u: [f64; 2], w: [f64; 2]| [u[0] - w[0], u[1] - w[1]];
+    // 測る 2 点: 0 = A と線の上の P、1 = 線の端どうし A と B、2 = P と B
+    for pair in 0..3 {
+        for reverse in [false, true] {
+            for fixed in 0..3 {
+                for (from, to) in [(10.0, 30.0), (30.0, 10.0), (10.0, 1.0), (5.0, 60.0)] {
+                    let mut s = Sketch::default();
+                    let a = s.add_point(0.0, 0.0);
+                    let along = |t: f64| (0.8 * t, 0.6 * t);
+                    let (bx, by) = along(if pair == 1 { from } else { 40.0 });
+                    let b = s.add_point(bx, by);
+                    let l = s.add_line(a, b);
+                    let (px, py) = along(if pair == 2 {
+                        40.0 - from
+                    } else {
+                        from.min(35.0)
+                    });
+                    let p = s.add_point(px, py);
+                    s.add_constraint(K::PointOnLine { point: p, line: l });
+                    match fixed {
+                        1 => drop(s.add_constraint(K::Fix { point: a })),
+                        2 => drop(s.add_constraint(K::Fix { point: p })),
+                        _ => {}
+                    }
+                    let (mut u, mut w) = [(a, p), (a, b), (p, b)][pair];
+                    if reverse {
+                        std::mem::swap(&mut u, &mut w);
+                    }
+                    let id = s.add_constraint(K::Distance {
+                        a: u,
+                        b: w,
+                        value: format!("{from} mm"),
+                    });
+                    let before = solve(&s, &HashMap::from([(id, from)])).unwrap();
+                    s.adopt_solution(&before);
+                    // 値だけを変えて解き直す(保存されている位置は前の値の形)
+                    let after = solve(&s, &HashMap::from([(id, to)])).unwrap();
+                    let at = |sol: &Solution, e| sol.points[&e];
+                    let side = |sol: &Solution| {
+                        dot(sub(at(sol, w), at(sol, u)), sub(at(sol, b), at(sol, a)))
+                    };
+                    let got = sub(at(&after, w), at(&after, u));
+                    let case = format!("組 {pair} 逆 {reverse} 固定 {fixed} {from} → {to} mm");
+                    assert!(
+                        (got[0].hypot(got[1]) - to).abs() < 1e-6,
+                        "{case}: 距離が {got:?}"
+                    );
+                    assert!(
+                        side(&before) * side(&after) > 0.0,
+                        "{case}: 点が線の反対側へ跳んだ"
+                    );
+                }
+            }
+        }
+    }
 }

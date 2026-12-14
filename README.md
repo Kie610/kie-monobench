@@ -159,6 +159,7 @@ MIT([LICENSE-MIT](LICENSE-MIT))と Apache-2.0([LICENSE-APACHE](LICENSE-APACHE))�
 |---|---|
 | `third_party/usd-brep/` | NVIDIA usd-brep 1.0.0 の SMLib と SM_API。Apache-2.0、Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES。全文は `third_party/usd-brep/LICENSE` |
 | `third_party/smlibpy-patches/` | smlibpy の SMLib の修正 2 つ。MIT、Copyright (c) 2026 AWV Informatik AG。全文は `third_party/smlibpy-patches/LICENSE`。`crates/kmb-kernel-smlib/shim/jc_step.cpp` の STEP の書き出しも、smlibpy の書き出しを元にしています |
+| `third_party/smlib-patches/` | SMLib の 1 ファイルを直した写し(シェルの解放済みメモリの読み込み)。元と同じ Apache-2.0、全文は `third_party/usd-brep/LICENSE` |
 | `third_party/truck-shapeops/` | truck-shapeops 0.4.0 を直した写し。予備の形状カーネル truck のブーリアンに使います。Apache-2.0、Copyright (c) RICOS Co. Ltd.。全文は `third_party/truck-shapeops/LICENSE` |
 | `crates/kmb-text/fonts/` の `futural.jhf` と `rowmans.jhf` | Hershey フォントのデータ。全文は `crates/kmb-text/fonts/HERSHEY-LICENSE.txt` |
 

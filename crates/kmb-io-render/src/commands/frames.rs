@@ -53,6 +53,8 @@ pub fn video_outcome(
                     .and_then(|(files, info)| write_out(&path, &files, seq).map(|n| (n, info)))
                 {
                     Ok((n, info)) => kmb_core::JobReport {
+                        change: None,
+                        table: None,
                         ok: true,
                         text: if seq {
                             format!("{what}を連番 PNG {n} 枚で書きました: {}", path.display())

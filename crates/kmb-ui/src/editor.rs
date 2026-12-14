@@ -112,7 +112,7 @@ pub const APP_FINISH: &str = "app:finish";
 /// モジュールの操作を、直すのを終えずに実行する(引数 `{"id": 操作}` か、役割で探す
 /// `{"role": 役割の印}`。ファイルを求める操作はダイアログを出す。スケッチの中からの DXF・SVG の
 /// 挿入と DXF として保存)。`"finish": true` なら直すのを終えてから `"args"` の値で始める
-/// (スケッチの中からの文字)
+/// (スケッチの中からの文字)。編集中も `args` を操作の宣言へ渡す。
 pub const APP_RUN: &str = "app:run";
 /// いくつかの機能のデータを 1 回の取り消し単位で書き換える
 /// (引数 `{"label": 取り消しの名前, "edits": [{"id": 機能の ID, "data": 新しいデータ}, ...],
@@ -180,6 +180,55 @@ pub struct EditorTool {
     pub sep: bool,
 }
 
+/// 行と状態の帯に出す印。実行・中止を持つ仕事の状態とは別に、編集対象の具合を示す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureMark {
+    Complete,
+    Open,
+    Warning,
+    Error,
+}
+
+impl FeatureMark {
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Self::Complete => "✔",
+            Self::Open => "○",
+            Self::Warning => "⚠",
+            Self::Error => "✖",
+        }
+    }
+
+    pub(crate) fn color(self, palette: &crate::theme::Palette) -> egui::Color32 {
+        match self {
+            Self::Complete => palette.ok,
+            Self::Open => palette.ink2,
+            Self::Warning => palette.warn,
+            Self::Error => palette.err,
+        }
+    }
+}
+
+/// 編集器が、計算済みの値から行と状態の帯へ渡す説明。文書へ保存しない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeaturePresentation {
+    pub text: String,
+    pub mark: FeatureMark,
+}
+
+/// 拡張点への参加は `Some`、非参加は `None`。参加中の一時的な不可を非参加と混ぜない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeaturePresentationState {
+    Unavailable,
+    Ready(FeaturePresentation),
+}
+
+impl FeaturePresentation {
+    pub(crate) fn badge(&self) -> String {
+        format!("{} {}", self.mark.symbol(), self.text)
+    }
+}
+
 impl EditorTool {
     pub fn new(id: &str, label: &str, icon: &str, hint: &str) -> Self {
         EditorTool {
@@ -218,10 +267,26 @@ pub trait FeatureEditor: Any + Send {
     /// この編集器が扱う種類か。
     fn handles(&self, type_id: &str) -> bool;
 
+    /// 機能が既存の要約の口で出した状態を、今の言語の説明と印にする。描画中に計算し直さない。
+    /// `editing` の時だけ、編集器が持つ計算済みの見本を使える。
+    fn feature_presentation(
+        &self,
+        _cx: &kmb_core::Context<'_>,
+        _entry: &FeatureEntry,
+        _editing: bool,
+        _summary: &str,
+        _text: &dyn Fn(&str, usize) -> String,
+    ) -> Option<FeaturePresentationState> {
+        None
+    }
+
     /// 中央のビュー(3D のビューの代わり)を描くなら真。
     fn takes_view(&self) -> bool {
         false
     }
+
+    /// 編集を開いた時の 3D の視点。専用のビューが現在の見方を引き継ぐ時に使う。
+    fn open_view(&mut self, _camera: crate::view3d::Camera) {}
 
     /// 中央のビューを描く([`FeatureEditor::takes_view`] が真の時)。
     fn view(
@@ -304,6 +369,24 @@ pub trait FeatureEditor: Any + Send {
 
     /// データフォルダが決まった時(PC 全体の設定を読む)。
     fn set_data_dir(&mut self, _dir: Option<&Path>) {}
+
+    /// PC 設定を読んでよい場所。安全モードでは `None` を渡す。
+    fn set_settings_dir(&mut self, _dir: Option<&Path>) {}
+
+    /// 編集器が持つ PC 設定。文言は画面の現在の言語で作り、文書のデータには入れない。
+    fn settings(&self, _text: &dyn Fn(&str) -> String) -> Vec<kmb_core::Settings> {
+        Vec::new()
+    }
+
+    /// 編集器自身の設定なら結果を返す。安全モードでは `persist` が偽で、保存しない。
+    fn change_settings(
+        &mut self,
+        _id: &str,
+        _value: &serde_json::Value,
+        _persist: bool,
+    ) -> Option<Result<(), String>> {
+        None
+    }
 
     /// 同じ種類の新しい編集器(文書のタブごとに 1 つずつ持ち、編集の途中の状態を混ぜない。候補 20)。
     /// データフォルダは呼ぶ側が [`FeatureEditor::set_data_dir`] で渡し直す。

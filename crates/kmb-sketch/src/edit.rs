@@ -57,6 +57,22 @@ impl Sketch {
             .collect()
     }
 
+    /// `before` にあって今は無い、線と曲線が接する拘束の数。トリム・分割で、端でつながった
+    /// 接線のつなぎ目を切り落として外した物を知らせる(黙って消さない)。
+    pub fn tangents_dropped_since(&self, before: &Sketch) -> usize {
+        before
+            .constraints
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    ConstraintKind::Tangent { .. } | ConstraintKind::TangentCurve { .. }
+                )
+            })
+            .filter(|c| !self.constraints.iter().any(|d| d.id == c.id))
+            .count()
+    }
+
     /// 解いた位置を、保存する座標(次に解く時の初期値)へ写す。
     /// 編集の前に呼ぶと、描かれている形が編集で跳ねない。
     pub fn adopt_solution(&mut self, sol: &Solution) {
@@ -163,6 +179,7 @@ impl Sketch {
     /// 要素を消す。消した点を使う図形と、消した要素を参照する拘束も消す。
     /// 消した図形だけが使っていた点も消す(ほかの図形と共有している点は残す)。
     pub fn remove_entities(&mut self, ids: &[EntityId]) {
+        let tied = crate::ends::tied_groups(self);
         let mut gone: BTreeSet<EntityId> = ids.iter().copied().collect();
         for e in &self.entities {
             if uses(e).iter().any(|u| gone.contains(u)) {
@@ -197,6 +214,46 @@ impl Sketch {
         });
         self.projections.retain(|p| !gone.contains(&p.entity));
         self.centerlines.retain(|c| !gone.contains(c));
+
+        // 消える点を介した元の一致群だけを手当てする。残った拘束・点はそのまま残す。
+        let group = |p: EntityId| tied.get(&p).copied().unwrap_or(p);
+        let affected: BTreeSet<_> = gone.iter().map(|p| group(*p)).collect();
+        let points: Vec<_> = self
+            .entities
+            .iter()
+            .filter_map(|e| match e {
+                Entity::Point { id, x, y, .. } if affected.contains(&group(*id)) => {
+                    Some((*id, [*x, *y]))
+                }
+                _ => None,
+            })
+            .collect();
+        let existing = crate::ends::tied_groups(self);
+        let connected = |p: EntityId| existing.get(&p).copied().unwrap_or(p);
+        let mut pairs = Vec::new();
+        for (i, (a, p)) in points.iter().enumerate() {
+            for (b, q) in &points[i + 1..] {
+                if group(*a) == group(*b) && connected(*a) != connected(*b) {
+                    let distance = (p[0] - q[0]).hypot(p[1] - q[1]);
+                    if distance.is_finite() {
+                        pairs.push((distance, (*a).min(*b), (*a).max(*b)));
+                    }
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let mut used = BTreeSet::new();
+        for (_, a, b) in pairs {
+            if used.contains(&a) || used.contains(&b) {
+                continue;
+            }
+            let current = crate::ends::tied_groups(self);
+            if current.get(&a).copied().unwrap_or(a) == current.get(&b).copied().unwrap_or(b) {
+                continue;
+            }
+            self.add_constraint(ConstraintKind::Coincident { a, b });
+            used.extend([a, b]);
+        }
     }
 
     /// 基準点(mm)に最も近い点。`tol` より遠ければ `None`。同じ近さなら投影でない点
@@ -231,7 +288,7 @@ impl Sketch {
             })
             .filter(|h| h.distance <= tol)
             .collect();
-        sort_hits(&mut points, &self.projected_parts().0);
+        sort_hits(&mut points, &self.projected_parts().0, &Default::default());
         points
     }
 
@@ -285,19 +342,31 @@ impl Sketch {
             }
         }
         let projected = self.projections.iter().map(|p| p.entity).collect();
-        sort_hits(&mut out, &projected);
+        let construction = self
+            .entities
+            .iter()
+            .filter(|e| e.is_construction())
+            .map(Entity::id)
+            .collect();
+        sort_hits(&mut out, &projected, &construction);
         out
     }
 }
 
-/// 近い順に並べる。同じ近さ(解いた位置の誤差の内)なら投影でない方を先にする。
-fn sort_hits(hits: &mut [Hit], projected: &std::collections::BTreeSet<EntityId>) {
+/// 近い順に並べる。同じ近さ(解いた位置の誤差の内)なら投影でない方、その次に補助線でない方を
+/// 先にする(重なった普通の線を補助線より先に掴む)。
+fn sort_hits(
+    hits: &mut [Hit],
+    projected: &std::collections::BTreeSet<EntityId>,
+    construction: &std::collections::BTreeSet<EntityId>,
+) {
     // 一致させた点どうしも解いた後に少しずれるので、この差までは同じ近さとみなす(mm)
     const SAME: f64 = 1e-6;
     let key = |h: &Hit| {
         (
             (h.distance / SAME).round() as i64,
             projected.contains(&h.entity),
+            construction.contains(&h.entity),
         )
     };
     hits.sort_by(|a, b| key(a).cmp(&key(b)).then(a.distance.total_cmp(&b.distance)));

@@ -695,6 +695,8 @@ pub enum ProjectionSource {
         feature: kmb_core::FeatureId,
         index: u32,
     },
+    /// 作業軸の宣言された出力。軸の位置と向きが変わると投影も取り直す。
+    DatumAxis { feature: kmb_core::FeatureId },
     /// 前のスケッチ `feature` の要素 `item`(線分・円・円弧・単独の点。寸法や拘束の道具で
     /// 別のスケッチの線を押すと写す)。元のスケッチを直すと付いて行く
     Sketch {
@@ -704,11 +706,13 @@ pub enum ProjectionSource {
 }
 
 impl ProjectionSource {
-    /// 元のボディの機能(原点と、別のスケッチから写した物は `None`。別のスケッチは
+    /// 元のボディの機能(原点・作業軸・別のスケッチから写した物は `None`。別のスケッチは
     /// [`Self::sketch`])。
     pub fn feature(&self) -> Option<kmb_core::FeatureId> {
         match self {
-            ProjectionSource::Origin | ProjectionSource::Sketch { .. } => None,
+            ProjectionSource::Origin
+            | ProjectionSource::Sketch { .. }
+            | ProjectionSource::DatumAxis { .. } => None,
             ProjectionSource::Vertex { feature, .. }
             | ProjectionSource::Edge { feature, .. }
             | ProjectionSource::Center { feature, .. }
@@ -721,6 +725,14 @@ impl ProjectionSource {
     pub fn sketch(&self) -> Option<kmb_core::FeatureId> {
         match self {
             ProjectionSource::Sketch { feature, .. } => Some(*feature),
+            _ => None,
+        }
+    }
+
+    /// 作業軸から写した物なら、その機能の番号。
+    pub fn datum_axis(&self) -> Option<kmb_core::FeatureId> {
+        match self {
+            Self::DatumAxis { feature } => Some(*feature),
             _ => None,
         }
     }
@@ -780,6 +792,11 @@ pub struct Sketch {
     /// 参照できる。[`crate::names`])
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub dim_names: std::collections::BTreeMap<ConstraintId, String>,
+    /// 破断で分けた片から、分ける前の一番元の線への対応。押し出しなどが領域を名前で選んだ後に線を
+    /// 破断しても、片を元の線の続きとして探せるようにする(片を消しても対応は残す。消した片が
+    /// 選んだ領域の名前に入っていることがあるため)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub split_from: std::collections::BTreeMap<EntityId, EntityId>,
     /// 次に配る番号の控え([`NextIds`])
     #[serde(default, skip_serializing_if = "NextIds::is_unset")]
     pub next_ids: NextIds,
@@ -824,6 +841,8 @@ struct SketchFile {
     #[serde(default)]
     dim_names: std::collections::BTreeMap<ConstraintId, String>,
     #[serde(default)]
+    split_from: std::collections::BTreeMap<EntityId, EntityId>,
+    #[serde(default)]
     next_ids: NextIds,
 }
 
@@ -838,6 +857,7 @@ impl From<SketchFile> for Sketch {
             centerlines: f.centerlines,
             patterns: f.patterns,
             dim_names: f.dim_names,
+            split_from: f.split_from,
             next_ids: f.next_ids,
         };
         s.upgrade();

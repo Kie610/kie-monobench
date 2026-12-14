@@ -38,6 +38,7 @@
 - 最後に段ごとの「通過/失敗」とかかった秒数を出す。失敗があれば終了コードが 1 になる。
 - clippy は警告を誤りとして扱う(`-D warnings`)。テストだけなら `--no-clippy`。
 - 普段の検査(手渡しの前・PC での取り込みを含む)は SMLib のカーネルだけで流し、`--truck` は付けない。truck の回は、公開の準備で truck のカーネルも配る前と、週に 1 回だけ流す(使うのは SMLib だけで、truck は戻すための控え)。
+  - プッシュ前: `--dependents-lower` は、選んだ crate に形の計算の試験(下の `TRUCK_TESTS`)があれば、`--truck` を付けたのと同じに truck の回も流す(`xtask/src/main.rs` の `pre_push_truck`)。PR の CI は毎回 truck の回を流すので、ここで流さないと truck だけで落ちる新しい試験と、`xtask/skips.toml` に無い実行中の飛ばしが、プッシュした後の CI で初めて見つかる(2026-12-08〜11 の PR の最初の検査 8 回のうち 5 回がこれで落ちた)。truck の回は SMLib の回と同時に動き、広い操作の試験は流さないので、時間はほぼ延びない。
   - 週に 1 回: `--all` は、検査の時間の記録(この節の下の `history.md`)で truck の回が最後に通ってから 7 日を過ぎていれば、`--truck` を付けたのと同じに truck の回も流す(`xtask/src/history.rs` の `truck_due`)。truck の回は SMLib の回と同時に動くので、全体の時間はほぼ延びない。SMLib だけで作る新しい形の操作の試験が、truck の飛ばしに入らないまま溜まるのを防ぐ(10-18 から 1 週間 truck の回を流さず、落ちる 12 件と表に無い飛ばし 17 件が溜まった)。記録はクラウドでは共有フォルダにあるのでコンテナをまたいで数え、PC では `target/verify/history.md` で数える。
   - truck の回で落ちたら、1 件ずつ truck の弱さか JC の退行かを確かめる(SMLib の回では通るか、truck の回で前に通っていたか、落ちた所の形)。退行なら直す。truck の弱さなら、試験の初めに `if k.is_truck() { kmb_contract::skip!("truck は…") }` と何が作れないかを書き、`xtask/skips.toml` の `[runtime]` に試験の名前と「truck の回(…)」を足す。新しい形の操作の試験を足す時も、truck で作れなければ同じに書く。
   - truck に頼っている所: SMLib の組み立てでも、STEP の読み込みは truck に任せている(`kmb-bundle` の `kernel_of`、`SmlibKernel::with_step_import`)。この読み込みの試験(`kmb-kernel-truck` 自身の試験と、`kmb-kernel-smlib`・`kmb-ui`・`kmb-samples` の STEP を読む試験)は SMLib の回にも入っているので、普段の検査で確かめ続ける。truck で形を作る処理(押し出し・ブーリアンなど)だけが普段の検査から外れる。
@@ -368,6 +369,7 @@ Remove-Item Env:JC_BENCH_VIEW
 | 窓が開く前に 2 回続けて止まった(`startup.json` で数える) | 次は安全モードで始める |
 | 設定で選んだ描画の API(既定は DirectX 12(DXC))で窓を開けない | wgpu の既定の選び方(`JC_RENDERER=auto`)で開き直し、知らせに出す |
 | GPU で窓を開けない | ソフトウェア描画(`JC_RENDERER=cpu`)で開き直す。それもだめなら理由とログの場所を窓で知らせる |
+| 動いている間に描画の装置を失った(ドライバのリセット・入れ替え、外付けの GPU が外れた) | 変更のある文書を自動保存の写しに残し、GPU で開き直す(`JC_DEVICE_LOST=1`)。開き直してまた失えばソフトウェア描画で開き直し、それでも失えば写しを残したことを窓で知らせて終える。開き直した起動は知らせを出し、写しは開始画面から戻せる |
 | `--safe-mode` か `JC_SAFE_MODE=1` | 安全モード: 既定の設定と画面の配置、ソフトウェア描画、自動保存の復旧を出さない。設定は書かない(次の普通の起動で元に戻る)。窓の題に「安全モード」と出る |
 
 ## 8. target を膨らませない(`cargo xtask sweep`)
@@ -484,7 +486,7 @@ G-code(`kmb gcode`)とシミュレーションの報告(`kmb sim`)を変えず�
 - 下書きの PR と、`hold` のラベルが付いた PR は入れない。作業が済んだら下書きを外す。見てから入れたい PR には `hold` を付ける。
 - ほかの PR(fork からの PR、外の人の PR)には何もしない。維持する人が中を見てから入れる(docs/受け方.md)。
 - リポジトリの変数 `AUTO_MERGE` が `on` の時だけ動く。取り込みを止める時は `off` にする。
-- ワークフローは `pull_request_target` で、main にあるワークフローと `scripts/` を動かし、PR のコードは取り出さない。`pull_request` だと PR と main を合わせたコミットのワークフローを使うので、仕組みより前に分かれた PR では回が起きない。
+- ワークフローは `pull_request` で動き、`scripts/` は main から取り出して、PR のコードは取り出さない。`pull_request_target` は GitHub が公開リポジトリで既定で止めた(2026-12-02 から。回が起動に失敗する)ので使わない。`pull_request` は PR と main を合わせたコミットのワークフローを使うので、main とぶつかっている PR では回が起きない。載せ直すと起きる。
 - 取り込む前に main へ追いついていることは求めない。求めると、1 本入るたびにほかの PR を全部載せ直して検査し直すことになる。食い違いは次のように拾う。
   - core の API の版(`CORE_API_VERSION`)が、PR の分かれた後の main で変わっていたら、検査の回の最後と、自動の取り込みを入れる時に止める(`scripts/取り込み/core-api-stale.sh`)。main に載せ直してプッシュすると、検査し直して入る。版を上げた PR どうしは同じ行がぶつかるので、GitHub が後から来た方を止める。後の方は載せ直して次の版に上げる。
   - それ以外の食い違いは、毎晩の main の回(14 節)と PC の release ビルドで拾い、別の PR で直す。

@@ -83,3 +83,13 @@ settings-key-name-sketch-trim = Sketch: Trim
 settings-key-name-sketch-offset = Sketch: Offset
 settings-key-name-sketch-dimension = Sketch: Dimension (dimension selected lines in a 3D sketch)
 settings-key-name-sketch-construction = Sketch: Toggle construction geometry; while drawing, use construction geometry for the next line
+
+settings-import-upright = Ask whether to rotate imported STEP and IGES geometry upright
+settings-import-upright-tip = Ask once whether to rotate Y-up geometry to Z-up. This can also be changed in the feature fields.
+
+settings-sketch-opening-view = Opening sketches
+settings-sketch-opening-view-hint = Turn off to open a sketch from the current view. Look Front remains available while editing.
+settings-sketch-opening-front = Look front when opening a sketch
+settings-sketch-inference = Sketch guides
+settings-sketch-inference-hint = Prefer intersections of horizontal and vertical guides from the last two visited points. When off, use normal alignment guides.
+settings-sketch-guide-intersections = Snap to recent guide intersections

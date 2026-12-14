@@ -66,6 +66,66 @@ pub fn to_local(plane: &Plane, w: [f64; 3]) -> P3 {
     [q[0], q[1], geom::dot(d, n)]
 }
 
+/// 閉じた輪(面)が全部 1 つの平面に乗っていれば、その平面の上の輪郭と 1 つずつ選べる領域
+/// (2D スケッチと同じ拾い方。押し出し・回転が領域として選べる)。輪が無い、または輪が
+/// 2 つ以上の平面に分かれていれば `None`(どの平面を使うか決められないので出さない)。
+pub fn flat_profile(
+    sketch: &Sketch3d,
+    sol: &Solution3d,
+    plane: &Plane,
+) -> Option<(kmb_core::Profile, kmb_core::ProfileFaces)> {
+    use geom::{cross, dot, sub, unit};
+    use kmb_sketch::EntityId;
+    let first = sol.faces.first()?;
+    let world = |id: &EntityId| sol.points.get(id).map(|p| to_world(plane, *p));
+    let n = {
+        let l = to_world(plane, first.normal);
+        let o = to_world(plane, [0.0, 0.0, 0.0]);
+        unit(sub(l, o))
+    };
+    let origin = world(first.points.first()?)?;
+    let along = sub(world(first.points.get(1)?)?, origin);
+    let x_axis = unit(sub(along, geom::scale(n, dot(along, n))));
+    let frame = Plane {
+        origin,
+        x_axis,
+        y_axis: cross(n, x_axis),
+    };
+    // 輪の線と点がこの平面に乗るか(大きさの 1 万分の 1 まで)
+    let size = sol
+        .points
+        .values()
+        .map(|p| p.iter().fold(0.0f64, |m, x| m.max(x.abs())))
+        .fold(1.0f64, f64::max);
+    let tol = 1e-4 * size;
+    let mut lines: Vec<EntityId> = Vec::new();
+    for f in &sol.faces {
+        for p in &f.points {
+            if dot(sub(world(p)?, origin), n).abs() > tol {
+                return None;
+            }
+        }
+        lines.extend(f.lines.0.iter().copied());
+    }
+    lines.sort();
+    lines.dedup();
+    let segs: Vec<(EntityId, kmb_core::kernel::Segment)> = lines
+        .into_iter()
+        .filter_map(|l| {
+            let (a, b) = sketch.line_ends(l)?;
+            Some((
+                l,
+                kmb_core::kernel::Segment::Line {
+                    a: frame.to_local(world(&a)?),
+                    b: frame.to_local(world(&b)?),
+                },
+            ))
+        })
+        .collect();
+    let (profile, faces) = kmb_sketch::regions_of_segments(&segs, frame);
+    (!profile.regions.is_empty()).then_some((profile, faces))
+}
+
 /// 解いた形の線(スケッチの座標の折れ線と、補助線か)。円は 64 分割。
 pub fn polylines(sketch: &Sketch3d, sol: &Solution3d) -> Vec<(Vec<P3>, bool)> {
     let mut out = Vec::new();
@@ -281,6 +341,10 @@ impl Feature for Sketch3d {
             ),
         ]
         .into();
+        if let Some((profile, faces)) = flat_profile(&sketch, &sol, &plane) {
+            out.insert("profile".to_string(), profile.to_value());
+            out.insert("faces".to_string(), faces.to_value());
+        }
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)
     }

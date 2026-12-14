@@ -1,4 +1,4 @@
-//! STEP の読み込み(`solid.import_step@1`)。STEP の中身を文書に入れて持つので、元の
+//! STEP と三角形の網の読み込み。網の機能は [`mesh`]。STEP の中身を文書に入れて持つので、元の
 //! ファイルを動かしたり消したりしても文書は開ける。読み込んだ形は加工と計測に使え、カーネルが立体に
 //! 組めれば足し引きやフィレットにも使える(truck のカーネルと、組めない形では使えない)。
 //!
@@ -13,7 +13,10 @@ use kmb_core::{EvalCtx, EvalError, Feature, InputRef, Outputs, Value};
 use kmb_core::{Field, Registry};
 use serde::{Deserialize, Serialize};
 
+mod iges;
+pub mod mesh;
 mod names;
+pub use iges::{IMPORT_IGES, IMPORT_IGES_FILE, ImportIges, ImportIgesCommands};
 pub use names::{import_name, product_names, written_by_jc};
 
 pub const IMPORT_STEP: &str = "solid.import_step@1";
@@ -51,10 +54,10 @@ pub fn decode_text(bytes: &[u8]) -> String {
     }
     let (s, _, bad) = encoding_rs::SHIFT_JIS.decode(bytes);
     if !bad {
-        log::info!("STEP を Shift_JIS として読む");
+        log::info!("読み込んだ文字を Shift_JIS として解釈します");
         return s.into_owned();
     }
-    log::info!("STEP の字が UTF-8 でも Shift_JIS でもないので、ISO 8859-1 として読む");
+    log::info!("読み込んだ文字が UTF-8 でも Shift_JIS でもないので、ISO 8859-1 として解釈します");
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
@@ -78,6 +81,13 @@ impl ImportStep {
         let step = decode_text(&bytes);
         if !step.trim_start().starts_with("ISO-10303-21") {
             return Err(format!("{} は STEP(ISO-10303-21)ではありません", path.display()).into());
+        }
+        // 参照が輪になった壊れた STEP は、読み手に渡す前に断る(たどり続けてアプリごと落ちないように)
+        if let Some(why) = kmb_format::step::reference_loop(&step) {
+            return Err(kmb_core::Problem::new(
+                kmb_core::ProblemKind::Input,
+                format!("{} を読み込めません: {why}", path.display()),
+            ));
         }
         Ok(ImportStep {
             file: path
@@ -152,6 +162,8 @@ impl Feature for ImportStep {
 
 /// 機能の種類を登録する。
 pub fn register(reg: &mut Registry) {
+    mesh::register(reg);
+    iges::register(reg);
     reg.register_described(
         solid(IMPORT_STEP, "STEP の読み込み")
             .icon("step")
@@ -218,7 +230,10 @@ impl Extension for ImportStepCommands {
 
 /// この crate の名乗り(登録する種類と操作)。組み立て(kmb-bundle)が 1 回だけ並べる。
 pub fn module() -> kmb_core::Module {
-    kmb_core::Module::new("kmb-cad-import-step", register).with_extension(ImportStepCommands)
+    kmb_core::Module::new("kmb-cad-import-step", register)
+        .with_extension(ImportStepCommands)
+        .with_extension(mesh::ImportMeshCommands)
+        .with_extension(ImportIgesCommands)
 }
 
 #[cfg(test)]
@@ -268,5 +283,27 @@ mod unit_mark_tests {
         let json = serde_json::to_value(&data).unwrap();
         assert_eq!(json["units"], true);
         assert_eq!(serde_json::from_value::<ImportStep>(json).unwrap(), data);
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_whose_curve_refers_to_itself_is_refused_as_an_input_error() {
+        let dir = std::env::temp_dir().join(format!("kmb-import-step-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("壊れた.step");
+        std::fs::write(
+            &path,
+            "ISO-10303-21;\nDATA;\n#5=CARTESIAN_POINT('',(0.,0.,0.));\n\
+             #7=SURFACE_CURVE('',#7,(#5),.CURVE_3D.);\nENDSEC;\n",
+        )
+        .unwrap();
+        let err = ImportStep::from_file(&path).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(err.kind, kmb_core::ProblemKind::Input);
+        assert!(err.message.contains("#7 SURFACE_CURVE"), "{}", err.message);
     }
 }

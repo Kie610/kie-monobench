@@ -547,7 +547,7 @@ const SCREEN_EDIT_KNOWN: &[(&str, &str, usize)] = &[
     ("kmb-ui", "src/live_ui.rs", 2),
     ("kmb-ui", "src/machining/reuse_ui.rs", 2),
     ("kmb-ui", "src/menus_ui.rs", 17),
-    ("kmb-ui", "src/workspace/edits.rs", 7),
+    ("kmb-ui", "src/workspace/edits.rs", 6),
     ("kmb-ui", "src/workspace/selection.rs", 1),
 ];
 
@@ -557,7 +557,6 @@ const SCREEN_EDIT_KNOWN: &[(&str, &str, usize)] = &[
 const SESSION_ONLY_KNOWN: &[&str] = &[
     "add_feature",
     "add_param",
-    "add_param_info",
     "add_param_view",
     "alloc_group_id",
     "duplicate_component",
@@ -585,7 +584,6 @@ const SESSION_ONLY_KNOWN: &[&str] = &[
     "set_param",
     "set_param_info",
     "set_properties",
-    "set_value",
     "squash_since",
     "stand_up",
     "ungroup",
@@ -634,7 +632,7 @@ const JSON_NAME_KNOWN: &[(&str, &str, usize)] = &[
     ("kmb-session", "src/gallery.rs", 2),    // 絵の索引
     ("kmb-session", "src/history.rs", 2),    // 版の履歴の索引
     ("kmb-session", "src/lib.rs", 5),        // 最近の一覧・自動保存の写し・設定
-    ("kmb-session", "src/live.rs", 1),       // AI の操作の控え
+    ("kmb-session", "src/live.rs", 2),       // AI の口と開く頼みの口の番号と合い言葉
     ("kmb-session", "src/organize.rs", 1),   // 部品を移した記録 moved.json
     ("kmb-session", "src/param_io.rs", 1),   // パラメータの表
     ("kmb-session", "src/projects.rs", 1),   // プロジェクトの一覧
@@ -644,6 +642,8 @@ const JSON_NAME_KNOWN: &[(&str, &str, usize)] = &[
     ("kmb-ui", "src/design/param_views_ui.rs", 2), // パラメータの表
     ("kmb-ui", "src/layout.rs", 1),          // 画面の配置
     ("kmb-ui", "src/themes.rs", 3),          // 色のテーマ
+    ("kmb-ui-sketch", "src/opening_settings.rs", 1), // スケッチを開く時の PC 設定
+    ("kmb-ui-sketch", "src/inference_settings.rs", 1), // スケッチの補助線の PC 設定
     ("kmb-ui-tools", "src/lib.rs", 4),       // 工具ライブラリ
 ];
 

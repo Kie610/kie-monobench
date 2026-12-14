@@ -69,6 +69,9 @@ pub(crate) fn move_column(shown: &mut [usize], i: usize, step: isize) {
 impl Workspace {
     /// 文書が変わった: 開いている表を次に描く時に作り直す。
     pub(crate) fn table_stale(&mut self) {
+        if self.cur.task.is_some() {
+            self.cur.task_outdated = true;
+        }
         if let Some(t) = &mut self.cur.table_view {
             t.stale = true;
         }
@@ -130,6 +133,16 @@ impl Workspace {
             Ok(kmb_session::Handled::Other(o)) if matches!(o.as_ref(), Outcome::Table { .. }) => {
                 if let Outcome::Table { title, table } = *o {
                     self.open_table(title, table);
+                }
+            }
+            // 時間のかかる調べ物(干渉など)は別のスレッドで作り直し、終わったら表を置き換える
+            // (それまでは前の表を出しておく)
+            Ok(kmb_session::Handled::Other(o)) if matches!(o.as_ref(), Outcome::Job(_)) => {
+                if let Some(t) = &mut self.cur.table_view {
+                    t.stale = false;
+                }
+                if let Outcome::Job(job) = *o {
+                    self.start_task(job, None);
                 }
             }
             Ok(_) => {
@@ -230,6 +243,8 @@ impl Workspace {
             .table_view
             .as_ref()
             .filter(|t| t.stale)
+            // 時間のかかる操作が走っている間は待つ(終わってから作り直す)
+            .filter(|_| self.cur.task.is_none())
             .map(|t| (t.table.key.clone(), option_args(&t.table, None)))
         else {
             return;

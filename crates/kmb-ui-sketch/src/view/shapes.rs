@@ -123,6 +123,17 @@ pub(crate) fn aimed(editor: &Editor, w: [f64; 2]) -> [f64; 2] {
             (Some(len), None) => along(len),
             (None, None) => w,
         },
+        // 中点の線分: 中点から端へ、全長の半分。角度は X 軸から
+        (Tool::MidpointLine, _) => {
+            let u = h.fixed("角度").map_or(u, |deg| {
+                let (sin, cos) = deg.to_radians().sin_cos();
+                [cos, sin]
+            });
+            let half = h
+                .fixed("長さ")
+                .map_or((dx * u[0] + dy * u[1]).max(0.0), |v| v / 2.0);
+            [s[0] + u[0] * half, s[1] + u[1] * half]
+        }
         (Tool::Circle, 1) => h.fixed("直径").map_or(w, |v| along(v / 2.0)),
         // 長穴の 2 つ目: 全長は反対の先、中心からの長穴は片方の端の中心(中心の間の半分)
         (Tool::OverallSlot, 1) => h.fixed("全長").map_or(w, along),
@@ -224,7 +235,20 @@ pub(crate) fn shared_end(sketch: &Sketch, a: EntityId, b: EntityId) -> Option<En
         _ => None,
     };
     let (p, q) = (ends(a)?, ends(b)?);
-    p.into_iter().find(|x| q.contains(x))
+    // 別々に描いて端を合わせた 2 本も、同じ位置の端を角とみなす(丸めがつなぎ替える)
+    let at = |id| match sketch.entity(id) {
+        Some(Entity::Point { x, y, .. }) => Some([*x, *y]),
+        _ => None,
+    };
+    p.into_iter().find(|x| q.contains(x)).or_else(|| {
+        p.into_iter().find(|x| {
+            q.iter().any(|y| {
+                at(*x)
+                    .zip(at(*y))
+                    .is_some_and(|(u, v)| (u[0] - v[0]).hypot(u[1] - v[1]) < 1e-6)
+            })
+        })
+    })
 }
 
 /// なぞった道 `path` が通る区間を、順にトリムする(網羅版 D1)。1 つも消せなければ `None`。
@@ -399,6 +423,9 @@ pub(crate) fn attach_dropped(
     if let Some(v) = values {
         if kmb_sketch::redundant_with(&s, v, &k).is_some() {
             return Err("離した所の拘束は、ほかの拘束で決まっているので付けません");
+        }
+        if kmb_sketch::refusal(&s, v, &k, None).is_some() {
+            return Err("離した所の拘束を付けると線や円が点に潰れるので付けません");
         }
         let mut t = s.clone();
         t.add_constraint(k.clone());

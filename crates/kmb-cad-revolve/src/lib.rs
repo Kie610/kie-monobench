@@ -455,11 +455,8 @@ impl Feature for Revolve {
             Recipe::Many { parts }
         };
         let mut out = finish(ctx, recipe, self.target)?;
-        let mut all = kmb_core::warnings_of(&out);
-        all.extend(warnings);
-        if !all.is_empty() {
-            kmb_core::add_warnings(&mut out, all);
-        }
+        // 足すだけ(前からの注意は add_warnings が残す。型付きの注意を文字で重ねない)
+        kmb_core::add_warnings(&mut out, warnings);
         Ok(out)
     }
 

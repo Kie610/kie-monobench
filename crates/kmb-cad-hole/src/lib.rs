@@ -1,5 +1,6 @@
 //! スケッチの点にあける穴(`solid.hole@1`)。種類(単純・ザグリ・皿)、止まり穴の先端の角度、
 //! ネジ(通し穴・ねじ穴。径を表から決め、ねじ穴は山の形も作れる)を持つ。
+mod illustration;
 mod shape;
 pub mod thread;
 pub use shape::{Fit, HoleKind, Piece, Section, THREADS, Tap, ThreadSize, Tip, pieces, thread};
@@ -13,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub const HOLE: &str = "solid.hole@1";
+
+fn no_thread_depth(value: &Option<String>) -> bool {
+    value.as_deref().is_none_or(|s| s.trim().is_empty())
+}
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
@@ -39,6 +44,9 @@ pub struct Hole {
     /// 面から、径いっぱいの部分の終わりまでの深さ(先端の円すいは含まない)。省くと貫通
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<String>,
+    /// ねじ部の長さ。空なら穴の深さ全体で、穴の形は変えない。
+    #[serde(default, skip_serializing_if = "no_thread_depth")]
+    pub thread_depth: Option<String>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: HoleKind,
     /// ザグリの径・深さ(空ならネジの表、なければ穴の径から)
@@ -122,12 +130,39 @@ impl Exprs for Hole {
         {
             v.push(d);
         }
+        if !no_thread_depth(&self.thread_depth) {
+            v.extend(self.thread_depth.as_mut());
+        }
         v
     }
 }
 
-/// 道具の上の面を穴の面からはみ出させる量(押し出しと同じ候補を順に試す)。
-const ABOVE: [f64; 4] = EXTENSIONS;
+/// 道具の上の面を穴の面からはみ出させる量。皿は面の高さで止める(0)のを先に試し、ブーリアンが
+/// 失敗したら、押し出しと同じ候補ではみ出させる(面より上に材料が無い時だけ。[`material_above`])。
+const ABOVE: [f64; 5] = [
+    0.0,
+    EXTENSIONS[0],
+    EXTENSIONS[1],
+    EXTENSIONS[2],
+    EXTENSIONS[3],
+];
+
+/// 斜めの底で、各穴の円周すべてが材料の中にある最も浅い深さ。
+fn full_thread_depth(
+    plane: &k::Plane,
+    centers: &[k::P2],
+    radius: f64,
+    stop: kmb_core::PlanarFace,
+) -> f64 {
+    let n = k::normalize(plane.normal());
+    let m = k::normalize(stop.normal);
+    let c = k::dot(m, n);
+    let rim_depth = radius * (1.0 - c * c).max(0.0).sqrt() / c.abs();
+    centers
+        .iter()
+        .map(|q| k::dot(k::sub(plane.to_world(*q), stop.point), m) / c - rim_depth)
+        .fold(f64::INFINITY, f64::min)
+}
 
 impl Hole {
     /// 単純な貫通穴(径は空)。残りの項目を `..Hole::new(target, sketch)` で埋めるのに使う。
@@ -138,6 +173,7 @@ impl Hole {
             points: vec![],
             diameter: String::new(),
             depth: None,
+            thread_depth: None,
             kind: HoleKind::Simple,
             counterbore_diameter: None,
             counterbore_depth: None,
@@ -172,7 +208,7 @@ impl Hole {
         plane: &k::Plane,
         centers: &[k::P2],
         radius: f64,
-    ) -> Result<(f64, Option<StopPlane>), EvalError> {
+    ) -> Result<(f64, Option<StopPlane>, f64), EvalError> {
         let bad = |m: &str| EvalError::InvalidData(m.into());
         let t = self.to_face.as_ref().ok_or_else(|| {
             bad("止める面をまだ選んでいません。「穴を止める面を選ぶ」を押して、平らな面か頂点をクリックしてください")
@@ -189,7 +225,8 @@ impl Hole {
         };
         if let Some(v) = &t.vertex {
             let p = stop_at::vertex_at(ctx.kernel(), body, v).map_err(EvalError::InvalidData)?;
-            return Ok((deeper(-k::dot(k::sub(p, plane.origin), n))?, None));
+            let d = deeper(-k::dot(k::sub(p, plane.origin), n))?;
+            return Ok((d, None, d));
         }
         let face = ctx
             .kernel()
@@ -209,7 +246,8 @@ impl Hole {
         let m = k::normalize(p.normal);
         let c = k::dot(m, n);
         if c.abs() > 1.0 - 1e-6 {
-            return Ok((deeper(-k::dot(k::sub(p.point, plane.origin), n))?, None));
+            let d = deeper(-k::dot(k::sub(p.point, plane.origin), n))?;
+            return Ok((d, None, d));
         }
         if c.abs() < 1e-3 {
             return Err(bad(
@@ -240,6 +278,8 @@ impl Hole {
                 "止める面(を広げた平面)が穴の入口と交わっているか、掘る向きの先にありません。穴の全体が面の手前にある時だけ使えます",
             ));
         }
+        // 全径が残る深さは円周上の最浅点で決まる。道具を延ばす量をねじ部へ含めない。
+        let full_depth = full_thread_depth(plane, centers, radius, p);
         // 捨てる側: 掘る向きに面を越えた側
         let ahead = if c < 0.0 { 1.0 } else { -1.0 };
         Ok((
@@ -248,6 +288,7 @@ impl Hole {
                 point: p.point,
                 normal: k::scale(m, ahead),
             }),
+            full_depth,
         ))
     }
 
@@ -281,6 +322,26 @@ impl Hole {
             .filter(|s| !s.trim().is_empty())
             .map(|s| angle(ctx, s, what))
             .transpose()
+    }
+
+    /// ねじ部の指定値だけを評価する。貫通で材料の厚さを確定できない時は上限を設けない。
+    fn thread_length(
+        &self,
+        ctx: &EvalCtx<'_>,
+        limit: Option<f64>,
+    ) -> Result<Option<f64>, EvalError> {
+        if self.tap != Tap::Tapped {
+            return Ok(None);
+        }
+        let value = Self::opt_length(ctx, &self.thread_depth, "ねじ部の長さ")?;
+        if let (Some(value), Some(limit)) = (value, limit)
+            && value > limit + 1e-9 * limit.abs().max(1.0)
+        {
+            return Err(EvalError::InvalidData(format!(
+                "ねじ部の長さは穴の深さ以下にしてください(ねじ部 {value} mm、穴 {limit} mm)"
+            )));
+        }
+        Ok(value)
     }
 
     /// ネジのサイズの名前(省いたら欄の最初の選択肢。画面は項目がなければ最初の選択肢を出す)。
@@ -332,6 +393,13 @@ impl Hole {
 
     /// 穴の径(ネジを選んだ時は表から)。
     fn diameter(&self, ctx: &EvalCtx<'_>) -> Result<f64, EvalError> {
+        self.diameter_with(&|src, what| Self::positive(ctx, src, what))
+    }
+
+    fn diameter_with(
+        &self,
+        read: &impl Fn(&str, &str) -> Result<f64, EvalError>,
+    ) -> Result<f64, EvalError> {
         match self.thread()? {
             Some((s, _)) if self.tap == Tap::Tapped => Ok(s.tap_drill()),
             Some((_, Some(t))) => Ok(t.clearance[self.fit as usize]),
@@ -343,12 +411,13 @@ impl Hole {
             None if self.diameter.trim().is_empty() => {
                 Err(EvalError::InvalidData("穴の径を入れてください".into()))
             }
-            None => Self::positive(ctx, &self.diameter, "穴の径"),
+            None => read(&self.diameter, "穴の径"),
         }
     }
 
     /// 部品が複数ある穴(ザグリ・皿・先端)を作る。皿の道具の上の面が穴の面と重なると
-    /// ブーリアンが失敗することがあるので、はみ出す量を変えて作り直す。
+    /// ブーリアンが失敗することがあるので、はみ出す量を変えて作り直す。皿は面より上へ広がり
+    /// 続けるので、面より上の皿の中に材料(段や壁)がある時ははみ出させない(壁を削らない)。
     #[allow(clippy::too_many_arguments)]
     fn countersunk(
         &self,
@@ -362,6 +431,13 @@ impl Hole {
     ) -> Result<Outputs, EvalError> {
         let mut last = None;
         for above in ABOVE {
+            if above > 0.0 && material_above(ctx.kernel(), target, section, plane, centers, above) {
+                last = Some(EvalError::Kernel(
+                    "皿の口のそばに段か壁があり、皿を面の高さで止めた形を作れませんでした(皿の径を小さくするか、穴を壁から離してください)"
+                        .into(),
+                ));
+                continue;
+            }
             let recipe = recipe(
                 &Section { above, ..*section },
                 plane,
@@ -386,13 +462,27 @@ impl Hole {
 
     /// 深さと形以外の寸法(径・ザグリ・皿・先端)。
     fn section(&self, ctx: &EvalCtx<'_>, depth: f64) -> Result<Section, EvalError> {
-        let dia = self.diameter(ctx)?;
+        self.section_with(
+            self.diameter(ctx)?,
+            depth,
+            &|src, what| Self::opt_length(ctx, src, what),
+            &|src, what| Self::opt_angle(ctx, src, what),
+        )
+    }
+
+    fn section_with(
+        &self,
+        dia: f64,
+        depth: f64,
+        length: &impl Fn(&Option<String>, &str) -> Result<Option<f64>, EvalError>,
+        angle: &impl Fn(&Option<String>, &str) -> Result<Option<f64>, EvalError>,
+    ) -> Result<Section, EvalError> {
         let t = self.thread()?.and_then(|(_, row)| row);
-        let cb_d = Self::opt_length(ctx, &self.counterbore_diameter, "ザグリの径")?;
-        let cb_h = Self::opt_length(ctx, &self.counterbore_depth, "ザグリの深さ")?;
-        let cs_d = Self::opt_length(ctx, &self.countersink_diameter, "皿の径")?;
-        let cs_a = Self::opt_angle(ctx, &self.countersink_angle, "皿の角度")?;
-        let tip_a = Self::opt_angle(ctx, &self.tip_angle, "先端の角度")?;
+        let cb_d = length(&self.counterbore_diameter, "ザグリの径")?;
+        let cb_h = length(&self.counterbore_depth, "ザグリの深さ")?;
+        let cs_d = length(&self.countersink_diameter, "皿の径")?;
+        let cs_a = angle(&self.countersink_angle, "皿の角度")?;
+        let tip_a = angle(&self.tip_angle, "先端の角度")?;
         Ok(Section {
             diameter: dia,
             depth,
@@ -412,12 +502,76 @@ impl Hole {
     }
 }
 
+/// 皿の道具を面より上へ `above` はみ出させた時、はみ出した所(面より上の円すいの中)に対象の
+/// 材料があるか(皿の口のそばに段や壁がある)。高さ `above` の半分で、円すいの中の点の内外を
+/// 確かめる。点の内外を答えないカーネルでは分からないので `false`(前と同じくはみ出させる)。
+fn material_above(
+    kernel: &dyn kmb_core::Kernel,
+    target: kmb_core::ShapeHandle,
+    s: &Section,
+    plane: &k::Plane,
+    centers: &[(&PointId, k::P2)],
+    above: f64,
+) -> bool {
+    if s.kind != HoleKind::Countersink {
+        return false;
+    }
+    let r = s.diameter / 2.0;
+    let z = above / 2.0;
+    let outer = s.countersink.0 / 2.0 + z * (s.countersink.1 / 2.0).tan();
+    let n = k::normalize(plane.normal());
+    let x = k::normalize(plane.x_axis);
+    let y = k::cross(n, x);
+    const TURN: usize = 36;
+    centers.iter().any(|(_, c)| {
+        let o = k::add(plane.to_world(*c), k::scale(n, z));
+        (0..TURN).any(|i| {
+            let a = std::f64::consts::TAU * i as f64 / TURN as f64;
+            let d = k::add(k::scale(x, a.cos()), k::scale(y, a.sin()));
+            [0.25, 0.5, 0.75, 0.98].into_iter().any(|f| {
+                let p = k::add(o, k::scale(d, r + (outer - r) * f));
+                matches!(
+                    kernel.classify_point(target, p, 1e-4),
+                    Ok(k::PointSide::Inside)
+                )
+            })
+        })
+    })
+}
+
+/// 穴の道具が対象のボディを丸ごと覆うか(ボディの網の頂点がどれも、どれかの穴の中か面の上に
+/// ある)。ブーリアンが失敗した時に、計算の失敗か、穴がボディを取り除いたのかを見分ける。
+fn covers_body(
+    kernel: &dyn kmb_core::Kernel,
+    body: kmb_core::ShapeHandle,
+    s: &Section,
+    plane: &k::Plane,
+    centers: &[(&PointId, k::P2)],
+) -> bool {
+    let Ok(mesh) = kernel.mesh(body, 0.5) else {
+        return false;
+    };
+    let n = k::normalize(plane.normal());
+    let axes: Vec<k::P3> = centers.iter().map(|(_, c)| plane.to_world(*c)).collect();
+    !mesh.positions.is_empty()
+        && mesh.positions.iter().all(|p| {
+            let p = p.map(f64::from);
+            axes.iter().any(|c| {
+                let v = k::sub(p, *c);
+                let z = k::dot(v, n);
+                let r = k::sub(v, k::scale(n, z));
+                shape::covers(s, k::dot(r, r).sqrt(), z, 1e-3)
+            })
+        })
+}
+
 /// 点 `center`(世界座標)を中心に、断面 `parts` を軸 `n` のまわりに回す道具。`x` は平面の中の向き。
 fn revolved(parts: &[shape::Part], center: k::P3, x: k::P3, n: k::P3) -> Recipe {
     let mut outer = ProfileLoop {
         edges: parts
             .iter()
             .map(|(name, a, b)| ProfileEdge {
+                curve: None,
                 name: (*name).into(),
                 segment: Segment::Line { a: *a, b: *b },
                 reversed: false,
@@ -467,6 +621,7 @@ fn recipe(
                     .map(|(p, c)| Region {
                         outer: ProfileLoop {
                             edges: vec![ProfileEdge {
+                                curve: None,
                                 // まっすぐな穴の面の名前は `edge_name` で決まる(後の機能と加工がこの名前で参照する)
                                 name: kmb_interchange::hole::edge_name(p.0, name),
                                 segment: Segment::Circle { center: *c, radius },
@@ -574,16 +729,22 @@ impl Feature for Hole {
             })?;
             centers.push((p, if flip { [c[0], -c[1]] } else { *c }));
         }
-        let (depth, stop) = match &self.depth {
+        let (depth, stop, thread_limit) = match &self.depth {
             _ if self.extent == HoleExtent::ToFace => {
                 let at: Vec<k::P2> = centers.iter().map(|(_, c)| *c).collect();
-                self.depth_to_face(ctx, &plane, &at, self.diameter(ctx)? / 2.0)?
+                let (depth, stop, full_depth) =
+                    self.depth_to_face(ctx, &plane, &at, self.diameter(ctx)? / 2.0)?;
+                (depth, stop, Some(full_depth))
             }
-            Some(src) => (Self::positive(ctx, src, "穴の深さ")?, None),
+            Some(src) => {
+                let depth = Self::positive(ctx, src, "穴の深さ")?;
+                (depth, None, Some(depth))
+            }
             // 貫通: 外形の箱のいちばん深い角より 1 mm 先まで。長すぎる道具は
             // truck のブーリアンで誤った結果になることがあった(実測)ため、必要な分だけにする
-            None => ((if flip { above } else { below }) + 1.0, None),
+            None => ((if flip { above } else { below }) + 1.0, None, None),
         };
+        let thread_depth = self.thread_length(ctx, thread_limit)?;
         let mut section = self.section(ctx, depth)?;
         if stop.is_some() {
             // 斜めの面で切る底は面に沿う(先端の角は付けない)
@@ -593,15 +754,27 @@ impl Feature for Hole {
         let first = recipe(&section, &plane, &centers, through, stop)?;
         let out = if !matches!(first, Recipe::Many { .. }) {
             // まっすぐな穴は円の押し出し(面と重なる所の扱いは押し出しと同じ)
-            finish(ctx, first, Some(self.target))?
+            finish(ctx, first, Some(self.target))
         } else {
-            self.countersunk(ctx, &section, &plane, &centers, through, stop, target)?
+            self.countersunk(ctx, &section, &plane, &centers, through, stop, target)
         };
-        let mut out = out;
+        // 黙って壊さない: 穴がボディを丸ごと取り除くと、ブーリアンが空の形で失敗する。計算の
+        // 失敗と見分けて、位置か大きさを見直す誤りにする(寸法を変えて穴が動いた時など)
+        let mut out = match out {
+            Err(EvalError::Kernel(_))
+                if covers_body(ctx.kernel(), target, &section, &plane, &centers) =>
+            {
+                return Err(EvalError::InvalidData(
+                    "穴がボディを丸ごと取り除くため、何も残りません。穴の位置か大きさを見直してください"
+                        .into(),
+                ));
+            }
+            out => out?,
+        };
         if let Some(info) = out
             .get("recipe")
             .and_then(Recipe::from_value)
-            .and_then(|r| self.info(&r))
+            .and_then(|r| self.info(&r, thread_depth))
         {
             out.insert(
                 kmb_interchange::HOLE_OUTPUT.into(),
@@ -646,7 +819,7 @@ impl Feature for Hole {
                     .map(|(_, c)| kmb_interchange::ThreadMark {
                         start: plane.to_world(*c),
                         axis,
-                        length: depth,
+                        length: thread_depth.unwrap_or(depth),
                         radius: size.tap_drill() / 2.0,
                         pitch: size.pitch,
                         internal: true,
@@ -668,6 +841,26 @@ impl Feature for Hole {
                     .into(),
             ));
         }
+        // 塊の数が変わった(離れた塊を丸ごと取り除いた・ボディが分かれた)時は、形は作って知らせる
+        if let Some(Value::Shape(body)) = out.get("body")
+            && let (Some(before), Some(after)) = (
+                piece_count(ctx.kernel(), target),
+                piece_count(ctx.kernel(), *body),
+            )
+            && before != after
+        {
+            let warning = if after < before {
+                format!(
+                    "穴がボディの離れた塊を {} つ丸ごと取り除きました。穴の位置か大きさを見直してください",
+                    before - after
+                )
+            } else {
+                format!(
+                    "穴でボディが {after} つの塊に分かれました。穴の位置か大きさを見直してください"
+                )
+            };
+            kmb_core::add_warnings(&mut out, vec![warning]);
+        }
         Ok(out)
     }
 
@@ -678,7 +871,11 @@ impl Feature for Hole {
 
 impl Hole {
     /// 加工に渡す穴の情報(道具の作り方 `recipe` から寸法を読む)。
-    fn info(&self, recipe: &Recipe) -> Option<kmb_interchange::HoleInfo> {
+    fn info(
+        &self,
+        recipe: &Recipe,
+        thread_depth: Option<f64>,
+    ) -> Option<kmb_interchange::HoleInfo> {
         use kmb_interchange::hole as x;
         let mut i = x::HoleInfo {
             kind: match self.kind {
@@ -692,6 +889,7 @@ impl Hole {
                 Tap::Tapped => x::Tap::Tapped,
             },
             size: self.size.clone(),
+            thread_depth,
             ..Default::default()
         };
         let parts: Vec<&Recipe> = match recipe {
@@ -777,8 +975,8 @@ pub fn hole_fields() -> Vec<Field> {
     );
     let names: Vec<&str> = sizes.iter().map(String::as_str).collect();
     let mut fields = vec![
-        Field::choice("kind", "穴のタイプ", KINDS),
-        Field::choice("tap", "ねじ穴のタイプ", TAPS)
+        Field::choice("kind", "穴のタイプ", KINDS).illustrate(illustration::DRAW),
+        Field::choice("tap", "ねじ穴のタイプ", TAPS).illustrate(illustration::DRAW)
             .help("径を表から決める。ねじ穴はねじ山を属性のみか形を作るか選べる"),
         Field::text("size", "サイズ")
             .suggest(&names)
@@ -796,11 +994,15 @@ pub fn hole_fields() -> Vec<Field> {
                 ("to_face", "対象まで"),
             ],
         )
+        .illustrate(illustration::DRAW)
         .help("「対象まで」にすると、穴を止める平らな面か頂点をクリックする手順に入る。斜めの面なら底が面に沿う")
         .pick_on("to_face", HOLE_TO_FACE),
         Field::opt_expr("depth", "深さ").length()
             .only("extent", "distance", "distance")
             .help("空なら貫通"),
+        Field::opt_expr("thread_depth", "ねじ部の長さ").length()
+            .only("tap", "tapped", "simple")
+            .help("空なら穴の深さ全体。先端の円すいは含めない"),
         Field::info("to_face.face", "止める面")
             .help("「穴を止める面を選ぶ」を押して、平らな面か頂点をクリックして選ぶ"),
         Field::info("to_face.vertex", "止める頂点")
@@ -817,7 +1019,7 @@ pub fn hole_fields() -> Vec<Field> {
         Field::opt_expr("countersink_angle", "皿の角度").angle()
             .only("kind", "countersink", "simple")
             .help("空なら 90 deg"),
-        Field::choice("tip", "先端", TIPS).help("止まり穴の底。貫通では使わない"),
+        Field::choice("tip", "先端", TIPS).illustrate(illustration::DRAW).help("止まり穴の底。貫通では使わない"),
         Field::opt_expr("tip_angle", "先端の角度").angle()
             .only("tip", "angled", "flat")
             .help("空なら 118 deg"),
@@ -885,6 +1087,7 @@ fn hole_args() -> Vec<Arg> {
         Arg::vector("point", "穴の中心(世界座標の mm。省くと面の中心)"),
         Arg::length("diameter", "径(mm)").default(DIAMETER),
         Arg::length("depth", "深さ(mm。省くと貫通)"),
+        Arg::length("thread_depth", "ねじ部の長さ(mm。省くと穴の深さ全体)"),
     ];
     for (k, h) in [
         ("kind", "穴の種類"),
@@ -943,6 +1146,9 @@ fn hole_on_face(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             return Err("穴の深さは 0 より大きくしてください(省くと貫通)".into());
         }
         hole["depth"] = json!(format!("{} mm", round(d)));
+    }
+    if let Some(d) = cx.arg_f64("thread_depth")? {
+        hole["thread_depth"] = json!(format!("{d} mm"));
     }
     // 種類・ネジなど(CLI・MCP から。画面では作った後の欄で直す)。中身は穴の機能が確かめる
     for key in ["kind", "tip", "tap", "size", "fit", "form", "end"] {
@@ -1650,4 +1856,90 @@ pub fn module() -> kmb_core::Module {
     kmb_core::Module::new("kmb-cad-hole", register)
         .with_extension(HoleCommands)
         .with_extension(ThreadCommands)
+}
+
+#[cfg(test)]
+mod thread_depth_tests {
+    use super::*;
+
+    #[test]
+    fn tapped_thread_depth_is_a_separate_optional_length() {
+        let hole: Hole = serde_json::from_value(json!({
+            "target": 1, "sketch": 2, "tap": "tapped", "size": "M4",
+            "depth": "8 mm", "thread_depth": "5 mm",
+        }))
+        .expect("ねじ部の長さは穴の深さと別に読める");
+        let back = serde_json::to_value(&hole).unwrap();
+        assert_eq!(back["depth"], "8 mm");
+        assert_eq!(back["thread_depth"], "5 mm");
+    }
+    #[test]
+    fn omitted_and_blank_thread_depth_keep_the_legacy_data() {
+        let old = json!({"target": 1, "sketch": 2, "tap": "tapped", "depth": "8 mm"});
+        for value in [None, Some(""), Some("  ")] {
+            let mut data = old.clone();
+            if let Some(v) = value {
+                data["thread_depth"] = json!(v);
+            }
+            let hole: Hole = serde_json::from_value(data).unwrap();
+            assert!(
+                serde_json::to_value(&hole)
+                    .unwrap()
+                    .get("thread_depth")
+                    .is_none()
+            );
+            assert!(hole.inputs().is_ok());
+        }
+    }
+
+    #[test]
+    fn thread_depth_field_has_length_units_and_only_applies_to_tapped_holes() {
+        let field = hole_fields()
+            .into_iter()
+            .find(|f| f.key == "thread_depth")
+            .unwrap();
+        assert_eq!(field.unit, Some(kmb_core::FieldUnit::Length));
+        assert!(field.applies(&json!({"tap":"tapped"})));
+        for tap in ["simple", "clearance"] {
+            assert!(!field.applies(&json!({"tap":tap})));
+        }
+        assert!(!field.applies(&json!({})));
+    }
+
+    #[test]
+    fn thread_depth_expression_is_an_input_and_can_be_renamed() {
+        let hole: Hole = serde_json::from_value(json!({
+            "target":1, "sketch":2, "tap":"tapped", "thread_depth":"thread_len * 2",
+        }))
+        .unwrap();
+        assert!(hole.inputs().unwrap().contains(&InputRef::Param {
+            name: "thread_len".into()
+        }));
+        let renamed = hole.rename_param("thread_len", "new_len").unwrap().unwrap();
+        assert_eq!(renamed["thread_depth"], "new_len * 2");
+    }
+    #[test]
+    fn tilted_stop_uses_the_shallowest_full_diameter_depth() {
+        let plane = k::Plane {
+            origin: [0.0, 0.0, 10.0],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+        };
+        let angle = 17f64.to_radians();
+        let stop = kmb_core::PlanarFace {
+            point: [0.0, 0.0, 2.0],
+            normal: [angle.sin(), angle.cos(), 1.0],
+        };
+        let value = full_thread_depth(&plane, &[[0.0, 0.0], [-2.0, 0.0]], 1.0, stop);
+        assert!((value - (7.0 - 2.0 * angle.sin())).abs() < 1e-12);
+    }
+    #[test]
+    fn hole_action_declares_the_thread_depth_with_length_units() {
+        let arg = hole_args()
+            .into_iter()
+            .find(|a| a.key == "thread_depth")
+            .unwrap();
+        assert_eq!(arg.unit, Some(kmb_core::FieldUnit::Length));
+        assert_eq!(arg.default, None);
+    }
 }
