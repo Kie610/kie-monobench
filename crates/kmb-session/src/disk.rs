@@ -33,6 +33,16 @@ impl DiskStamp {
         })
     }
 
+    /// 今書いた中身 `bytes` から作る `path` の控え(書いた中身を読み直さない。読み直すと、書いた直後に
+    /// ほかが書き換えた中身を自分の物と思い込む)。
+    pub fn written(path: &Path, bytes: &[u8]) -> DiskStamp {
+        DiskStamp {
+            len: bytes.len() as u64,
+            modified: std::fs::metadata(path).ok().and_then(|m| m.modified().ok()),
+            print: print(bytes),
+        }
+    }
+
     /// 控えを取った後で、`path` の中身がほかで変わったか。
     pub fn changed(&self, path: &Path) -> bool {
         let Ok(meta) = std::fs::metadata(path) else {

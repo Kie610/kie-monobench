@@ -425,41 +425,208 @@ async fn the_server_speaks_mcp() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// 採用分 10-24 m3: 壊れたクライアントが改行の無い大きすぎる送り物を流しても、記憶を食い尽くさず
-/// 接続を終える。上限より小さい送り物はそのまま通る。
+/// メモリ上の管でつないだ MCP の相手(試験用)。初期化まで済ませて返す。`cap` は受け取る 1 行の上限。
+struct Wire {
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    w: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    handle: tokio::task::JoinHandle<()>,
+    next: u64,
+}
+
+impl Wire {
+    async fn open(root: &std::path::Path, cap: usize) -> Wire {
+        use crate::line_cap::LineCap;
+        use rmcp::ServiceExt;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (client, server_io) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server_io);
+        let server = Server::new(Session::new(root.to_path_buf()));
+        let handle = tokio::spawn(async move {
+            let running = server.serve((LineCap::new(sr, cap), sw)).await.unwrap();
+            let _ = running.waiting().await;
+        });
+        let (r, w) = tokio::io::split(client);
+        let mut wire = Wire {
+            lines: BufReader::new(r).lines(),
+            w,
+            handle,
+            next: 1,
+        };
+        let init = wire
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"}
+                }),
+            )
+            .await;
+        assert_eq!(
+            init["result"]["serverInfo"]["name"], "kie-monobench",
+            "{init}"
+        );
+        wire.send_line(
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        )
+        .await;
+        wire
+    }
+
+    async fn send_line(&mut self, line: &str) {
+        use tokio::io::AsyncWriteExt;
+        self.w.write_all(line.as_bytes()).await.unwrap();
+        self.w.write_all(b"\n").await.unwrap();
+    }
+
+    /// 頼みを 1 つ送り、答えを待つ。管が閉じたら(サーバが終わったら)落ちる。
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        self.send_line(
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        )
+        .await;
+        let got = self
+            .lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("答えの前に管が閉じた");
+        let got: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(got["id"], id, "{got}");
+        got
+    }
+
+    /// 道具を呼び、答えの結果(`result`)を返す。
+    async fn call(&mut self, tool: &str, args: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": args}))
+            .await["result"]
+            .clone()
+    }
+
+    fn close(self) {
+        drop(self.w);
+        self.handle.abort();
+    }
+}
+
+/// 答えの最初の文字の中身(JSON)。
+fn answer_json(r: &Value) -> Value {
+    serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// 答えのどれかの文字(JSON の物)に `changed_elsewhere` があれば、それを持つ JSON。
+fn elsewhere_of(r: &Value) -> Option<Value> {
+    r["content"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok())
+        .find(|v| v.get("changed_elsewhere").is_some())
+}
+
+/// 確かめること: 上限を超える 1 行の頼みは、読み切って記憶に溜める前に捨て、その頼みには入力の誤り
+/// (`kind`)の答えを返す(接続は続き、次の頼みに答える)。id が中身の後ろに来る頼みにも答える。
+/// 上限より小さい送り物はそのまま通る。
 #[tokio::test(flavor = "multi_thread")]
-async fn an_oversized_message_ends_the_connection_instead_of_eating_memory() {
-    use crate::line_cap::LineCap;
-    use rmcp::ServiceExt;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+async fn an_oversized_request_gets_a_typed_error_and_the_connection_goes_on() {
     let root = temp_root("oversized");
-    let (client, server_io) = tokio::io::duplex(1 << 16);
-    let (sr, sw) = tokio::io::split(server_io);
-    let server = Server::new(Session::new(root.clone()));
-    // 試験は小さな上限で確かめる(本物は MAX_LINE)
-    let handle = tokio::spawn(async move {
-        let running = server.serve((LineCap::new(sr, 4096), sw)).await.unwrap();
-        let _ = running.waiting().await;
-    });
-    let (r, mut w) = tokio::io::split(client);
-    let mut lines = BufReader::new(r).lines();
-    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18",
-        "capabilities": {},
-        "clientInfo": {"name": "test", "version": "0"}
-    }});
-    w.write_all(format!("{init}\n").as_bytes()).await.unwrap();
-    let got: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    // 試験は小さな上限で確かめる(本物は設定の上限)
+    let mut wire = Wire::open(&root, 4096).await;
+    let big = "x".repeat(20_000);
+    for id_last in [false, true] {
+        let id = wire.next;
+        wire.next += 1;
+        // id を中身の後ろに書くクライアントもある
+        let line = if id_last {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"tools/call","params":{{"name":"set_param","arguments":{{"name":"w","expr":"{big}"}}}},"id":{id}}}"#
+            )
+        } else {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"set_param","arguments":{{"name":"w","expr":"{big}"}}}}}}"#
+            )
+        };
+        wire.send_line(&line).await;
+        let got = wire
+            .lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("大きすぎる頼みで接続を終えた");
+        let got: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(got["id"], id, "{got}");
+        assert_eq!(got["result"]["isError"], true, "{got}");
+        assert_eq!(got["result"]["structuredContent"]["kind"], "input", "{got}");
+        let text = got["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("4096"), "上限を知らせる: {text}");
+    }
+    // 接続は続き、次の頼みに答える
+    let r = wire.call("sample", json!({"cam": false})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    wire.close();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// 確かめること: AI が開いている文書のファイルがほかで書き換えられたら、どの道具の答えにも
+/// `changed_elsewhere` と読み直しの案内を添え、上書きの保存は断る(誤りの答えにも添える)。
+/// 同じファイルを open で読み直すと添えなくなり、保存も通る。overwrite を付けた保存は通る。
+#[tokio::test(flavor = "multi_thread")]
+async fn every_answer_says_the_file_changed_elsewhere_until_it_is_read_again() {
+    let root = temp_root("elsewhere-note");
+    let mut wire = Wire::open(&root, crate::line_cap::MAX_LINE).await;
     assert_eq!(
-        got["result"]["serverInfo"]["name"], "kie-monobench",
-        "{got}"
+        wire.call("sample", json!({"cam": false})).await["isError"],
+        false
     );
-    // 改行の無いまま上限を超えて流すと、サーバは読むのをやめて終わる(終われば管が閉じ、書き手も止まる)
-    tokio::spawn(async move {
-        let chunk = vec![b'x'; 1024];
-        while w.write_all(&chunk).await.is_ok() {}
-    });
-    handle.await.unwrap();
+    let saved = wire.call("save", json!({"path": "部品.kmb"})).await;
+    assert_eq!(saved["isError"], false, "{saved}");
+    let path = root.join("部品.kmb");
+    let quiet = wire.call("mass", json!({})).await;
+    assert!(
+        elsewhere_of(&quiet).is_none(),
+        "変わる前は添えない: {quiet}"
+    );
+    // ほか(画面・人)が同じファイルを書き換える
+    let other = kmb_bundle::Sample::Cam.make()();
+    kmb_session::save(&path, &other).unwrap();
+    // 答えが一覧(質量はボディごとの一覧)の時は、別の文字として添える
+    let r = elsewhere_of(&wire.call("mass", json!({})).await).expect("添える");
+    assert_eq!(r["changed_elsewhere"], true, "{r}");
+    assert!(
+        r["changed_elsewhere_note"]
+            .as_str()
+            .unwrap()
+            .contains("open"),
+        "読み直しの道具を案内する: {r}"
+    );
+    let r = wire
+        .call("set_param", json!({"name": "width", "expr": "70 mm"}))
+        .await;
+    assert_eq!(answer_json(&r)["changed_elsewhere"], true, "{r}");
+    // 上書きの保存は断り、その答えにも添える
+    let refused = wire.call("save", json!({})).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["changed_elsewhere"], true,
+        "{refused}"
+    );
+    assert_eq!(
+        kmb_session::load(&path).unwrap().data(),
+        other.data(),
+        "ほかの変更は消さない"
+    );
+    // 読み直すと添えず、保存も通る
+    let opened = answer_json(&wire.call("open", json!({"path": "部品.kmb"})).await);
+    assert_eq!(opened["changed_elsewhere"], false, "{opened}");
+    let r = wire.call("mass", json!({})).await;
+    assert!(elsewhere_of(&r).is_none(), "{r}");
+    assert_eq!(wire.call("save", json!({})).await["isError"], false);
+    // 上書きを選んだ時だけ通す
+    kmb_session::save(&path, &kmb_bundle::Sample::Part.make()()).unwrap();
+    let over = wire.call("save", json!({"overwrite": true})).await;
+    assert_eq!(over["isError"], false, "{over}");
+    wire.close();
     std::fs::remove_dir_all(&root).ok();
 }
 

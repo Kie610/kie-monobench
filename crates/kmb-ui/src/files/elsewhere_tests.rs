@@ -65,6 +65,7 @@ fn saving_over_a_file_changed_elsewhere_asks_first() {
     ws.cur.elsewhere = false;
     // 保存しても上書きしない
     ws.save();
+    ws.wait_saving();
     assert!(ws.cur.elsewhere, "札を出す");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
     // 読み直すと、ほかで足したパラメータが見える
@@ -85,6 +86,7 @@ fn saving_over_a_file_changed_elsewhere_asks_first() {
     ws.check_elsewhere();
     assert!(ws.cur.elsewhere);
     ws.save_over_elsewhere();
+    ws.wait_saving();
     assert!(!ws.cur.elsewhere);
     let doc = kmb_session::load(&file).unwrap();
     assert!(
@@ -127,6 +129,7 @@ fn saving_a_recovered_copy_over_a_newer_save_asks_first() {
     ws.recover(0);
     ws.wait();
     ws.save();
+    ws.wait_saving();
     assert!(ws.cur.elsewhere, "札を出す");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
     std::fs::remove_dir_all(&d).ok();

@@ -580,6 +580,7 @@ const SESSION_ONLY_KNOWN: &[&str] = &[
     "run",
     "save",
     "save_named_view",
+    "save_to",
     "set_body_material",
     "set_param",
     "set_param_info",
