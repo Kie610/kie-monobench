@@ -354,6 +354,7 @@ unsafe extern "C" {
     fn jc_set_face_tags(brep: *mut JcBrep, tags: *const i64, count: usize) -> i32;
     fn jc_edges(brep: *const JcBrep, out: *mut *mut JcEdge, count: *mut usize) -> i32;
     fn jc_free_buffer(p: *mut std::ffi::c_void);
+    fn jc_face_area(brep: *const JcBrep, face: usize, out: *mut f64) -> i32;
     fn jc_face_normal(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
     fn jc_face_distance(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
     fn jc_face_closest(
@@ -821,6 +822,14 @@ impl Brep {
         let v = unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
         unsafe { jc_free_buffer(p.cast()) };
         Ok(v)
+    }
+
+    /// 面 `face`(`faces` の添字)の面積を、面の上の積分で細かく求めた値。
+    pub fn face_area(&self, face: usize) -> Result<f64, String> {
+        let mut a = 0.0;
+        // SAFETY: 生きている形と、書き込める 1 つの数。
+        status(unsafe { jc_face_area(self.0, face, &mut a) })?;
+        Ok(a)
     }
 
     /// 面 `face`(`faces` の添字)の、点 `p` にいちばん近い所での外向きの法線。

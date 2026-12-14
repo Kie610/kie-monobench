@@ -410,7 +410,8 @@ impl Headless {
 
     /// 保存する。版の履歴に縮小図 `snap`(省くと今の形から作る)と説明 `note` を付けて残す。
     /// `over` が偽なら、開いた後にほかで書き換えられたファイルへは書かずに断る([`Self::save`])。
-    /// 真ならその変更を消して上書きする。
+    /// 真ならその変更を消して上書きする。書き終えるまで待つ(画面は待たずに
+    /// [`Self::begin_save`] と [`Self::finish_save`] の間で書く)。
     pub fn save_to(
         &mut self,
         path: Option<&Path>,
@@ -418,6 +419,20 @@ impl Headless {
         note: &str,
         over: bool,
     ) -> Result<PathBuf, String> {
+        let job = self.begin_save(path, snap, note, over)?;
+        self.finish_save(job.write())
+    }
+
+    /// 保存の前半: 断る時は断り、書く中身(文書の JSON と縮小図)を作る。ファイルには触らない。
+    /// 返した物の [`crate::SaveJob::write`] は文書に触らないので裏の糸で書いてよく、書き終えたら
+    /// [`Self::finish_save`] に渡す。断る条件と縮小図は [`Self::save_to`] と同じ。
+    pub fn begin_save(
+        &self,
+        path: Option<&Path>,
+        snap: Option<&crate::history::Snapshot>,
+        note: &str,
+        over: bool,
+    ) -> Result<crate::SaveJob, String> {
         // 別の形式の拡張子の名前には、文書の拡張子を足して書く([`crate::document_path`])
         let asked = path;
         let path = path.map(crate::document_path);
@@ -447,24 +462,28 @@ impl Headless {
             log::info!("文書の拡張子を足して保存する: {}", p.display());
         }
         // 版の履歴に縮小図も残す(形が無ければ絵なし)
-        let made;
         let snap = match snap {
-            Some(s) => s,
-            None => {
-                made = self
-                    .meshes()
-                    .ok()
-                    .map(|m| {
-                        let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
-                        crate::history::snapshot_of(&b)
-                    })
-                    .unwrap_or_default();
-                &made
-            }
+            Some(s) => s.clone(),
+            None => self
+                .meshes()
+                .ok()
+                .map(|m| {
+                    let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
+                    crate::history::snapshot_of(&b)
+                })
+                .unwrap_or_default(),
         };
-        crate::save_with(&p, &self.doc, snap, note)?;
-        self.set_path(Some(p.clone()));
-        Ok(p)
+        Ok(crate::SaveJob::new(&p, &self.doc, snap, note))
+    }
+
+    /// 保存の後半: 書き終えた `done` を受け、書けていれば保存先をそのファイルにして控えを
+    /// 書いた中身の物にする(次の保存でほかの書き換えに気付く基準)。書けなければその理由。
+    pub fn finish_save(&mut self, done: crate::SaveDone) -> Result<PathBuf, String> {
+        let stamp = done.result?;
+        self.path = Some(done.path.clone());
+        self.disk = Some(stamp);
+        self.write_doc_view();
+        Ok(done.path)
     }
 
     /// 版の履歴(新しい順。候補 35)。保存していない文書は空。
@@ -1032,6 +1051,11 @@ impl Headless {
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         self.path = path;
         self.stamp_disk();
+        self.write_doc_view();
+    }
+
+    /// 保存先の文書の見え方を書く(書けなくても保存は止めない)。
+    fn write_doc_view(&mut self) {
         if let Err(why) = self.save_doc_view(self.view.clone()) {
             log::warn!("文書の見え方を書けません: {why}");
         }

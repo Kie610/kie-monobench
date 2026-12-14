@@ -75,8 +75,8 @@ pub use import::{
 pub use kmb_sketch_solver::curve::ARC_TOLERANCE;
 pub use label::line_crossing;
 pub use model::{
-    Constraint, ConstraintId, ConstraintKind, Entity, EntityId, FaceOrigin, NextIds, OffsetPart,
-    Projection, ProjectionSource, Sketch, SketchPlane,
+    Constraint, ConstraintId, ConstraintKind, Entity, EntityId, FaceOrigin, ID_LIMIT, NextIds,
+    OffsetPart, Projection, ProjectionSource, Sketch, SketchPlane,
 };
 pub use modify::{Chamfer, Continuity, Links, Moved, Transform};
 pub use origin::{Corner, FaceSpot, corner_spot, default_origin, face_plane, face_spots};
@@ -558,6 +558,8 @@ mod draw_core_tests;
 mod face_projection_tests;
 #[cfg(test)]
 mod group_tests;
+#[cfg(test)]
+mod id_range_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]

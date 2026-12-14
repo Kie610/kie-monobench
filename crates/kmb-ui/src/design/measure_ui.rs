@@ -67,7 +67,7 @@ impl Workspace {
     pub(crate) fn measure_refresh(&mut self) {
         let generation = self.cur.scene.generation();
         // 面を 1 つ選んだ時は、そのボディの体積・表面積・外形・重心と、材料があれば質量も出す
-        // (状態の帯より見やすい所に)
+        // (状態の帯より見やすい所に)。選んだ面の面積も形そのもので求める
         let face = match self.cur.measure.as_ref().map(|m| m.picks.as_slice()) {
             Some([Target::Face(p)])
                 if self
@@ -76,21 +76,23 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|m| m.generation == generation) =>
             {
-                Some(p.feature)
+                Some((p.feature, p.face.clone()))
             }
             _ => None,
         };
         let body = if self.win.background {
-            self.measure_body_request(face)
+            self.measure_body_request(face.map(|(f, _)| f))
         } else {
-            face.and_then(|feature| {
+            face.and_then(|(feature, name)| {
                 let h = self.cur.scene.key().iter().find(|(f, _)| *f == feature)?.1;
+                let kernel = self.cur.work.kernel();
                 measure::BodyFacts::of(
-                    self.cur.work.kernel().as_ref(),
+                    kernel.as_ref(),
                     h,
                     kmb_session::body_material(self.cur.work.doc().data(), self.body_root(feature)),
                 )
                 .ok()
+                .map(|b| b.with_face_area(kernel.as_ref(), h, &name))
             })
         };
         let Some(m) = &mut self.cur.measure else {

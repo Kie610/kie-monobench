@@ -32,11 +32,13 @@ pub mod param_batch;
 mod param_guard;
 pub mod param_io;
 pub use param_guard::ConfigurationIssue;
+pub use save_job::{SaveDone, SaveJob};
 pub mod params;
 pub mod projects;
 mod retry;
 pub mod roots;
 pub mod run_args;
+mod save_job;
 pub mod startup;
 pub mod tidy;
 pub use headless::{
@@ -337,34 +339,10 @@ pub fn save_with(
     snap: &history::Snapshot,
     note: &str,
 ) -> Result<(), String> {
-    let text = doc.to_json() + "\n";
-    // 書く前に、書く中身を開く時と同じ読み込みで読み戻す。読めない物で元のファイルを置き換えると、
-    // 保存できたように見えて次に開けず、.bak も 1 つ前に押し出される。形の再計算はしない(重いため)
-    let checked = std::time::Instant::now();
-    if let Err(e) = Document::from_json(&text) {
-        let e = format!(
-            "{} に保存しません。保存する中身を次に開けないためです({e})。元のファイルはそのままです",
-            path.display()
-        );
-        log::error!("保存できない: {e}");
-        return Err(e);
-    }
-    log::debug!(
-        "保存する中身を読み戻して確かめた: {} バイト、{:?}",
-        text.len(),
-        checked.elapsed()
-    );
-    let r = write_atomic(path, &text, true);
-    match &r {
-        Ok(()) => {
-            log::info!("保存した: {}", path.display());
-            if let Err(e) = history::record(path, doc, snap, note) {
-                log::warn!("版の履歴を残せない: {e}");
-            }
-        }
-        Err(e) => log::error!("保存できない: {e}"),
-    }
-    r
+    SaveJob::new(path, doc, snap.clone(), note)
+        .write()
+        .result
+        .map(|_| ())
 }
 
 /// 最近使ったファイル(新しい順)。

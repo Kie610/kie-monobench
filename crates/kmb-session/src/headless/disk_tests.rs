@@ -117,3 +117,39 @@ fn saving_a_recovered_copy_over_a_newer_save_is_refused_until_chosen() {
     again.save(None).unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// 確かめること: 保存の前半(`begin_save`)はファイルに触らず、書く所(`SaveJob::write`)は文書を
+/// 持たずに別の糸で書ける。書いている間に文書を直しても、書くのは前半の時の中身で、後半
+/// (`finish_save`)の後は自分の書き込みをほかの書き換えと見違えない。書けなかった時は理由を返す。
+#[test]
+fn a_save_is_written_on_another_thread_from_what_it_was_when_begun() {
+    let d = temp("job");
+    let file = d.join("部品.kmb");
+    let mut doc = Headless::new(kmb_bundle::modules());
+    doc.add_param("w", "10 mm").unwrap();
+    let job = doc.begin_save(Some(&file), None, "裏で", false).unwrap();
+    assert!(!file.exists(), "前半ではファイルに書かない");
+    let writer = std::thread::spawn(move || job.write());
+    // 書いている間も文書を直せる
+    doc.add_param("h", "5 mm").unwrap();
+    let done = writer.join().unwrap();
+    assert!(done.error().is_none());
+    assert_eq!(doc.finish_save(done).unwrap(), file);
+    assert_eq!(doc.path(), Some(file.as_path()));
+    assert!(
+        !doc.changed_elsewhere(),
+        "自分の書き込みはほかの書き換えではない"
+    );
+    let saved = crate::load(&file).unwrap();
+    let names: Vec<_> = saved.data().params.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(names, ["w"], "書くのは保存を始めた時の中身");
+    assert_eq!(crate::history::list(&file)[0].note, "裏で");
+    // 書けない場所(フォルダの名前のファイル)は理由を返し、保存先を変えない
+    let bad = d.join(format!("フォルダ.{}", kmb_core::DOCUMENT_EXTENSION));
+    std::fs::create_dir_all(bad.join("x")).unwrap();
+    let done = doc.begin_save(Some(&bad), None, "", false).unwrap().write();
+    assert!(done.error().is_some());
+    assert!(doc.finish_save(done).is_err());
+    assert_eq!(doc.path(), Some(file.as_path()));
+    std::fs::remove_dir_all(&d).ok();
+}

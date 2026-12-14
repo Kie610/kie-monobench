@@ -739,6 +739,14 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("面の列挙".into()))
     }
 
+    /// 面 `face` の面積(mm²)を、表示用の網でなく形そのもの(面の上の積分)で求める。網の三角形は
+    /// 曲面の内側を弦で通るので、網で数えた面積は本当の値より小さい。形のままで求められない
+    /// カーネルは断る(呼ぶ側が網の値を使い、網で数えた値だと示す)。
+    fn face_area(&self, shape: ShapeHandle, face: &str) -> Result<f64, KernelError> {
+        let _ = (shape, face);
+        Err(KernelError::Unsupported("形そのものの面積".into()))
+    }
+
     /// 面の名前だけの一覧([`Kernel::faces`] の順)。再計算が機能の結果ごとに名前をそろえるのに使うので、
     /// 面積などを求めずに返せるカーネルは置き換える。
     fn face_names(&self, shape: ShapeHandle) -> Result<Vec<String>, KernelError> {
