@@ -702,6 +702,7 @@ fn write_elsewhere_screens() {
         cli.add_param("cli", "3 mm").unwrap();
         cli.save(None).unwrap();
         screen.h.state_mut().save();
+        screen.h.state_mut().wait_saving();
         screen.settle();
         screen.write(&dir, &format!("elsewhere-{theme}-after"));
     }

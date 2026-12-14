@@ -1650,6 +1650,28 @@ static bool face_normal_at(SmFace* f, const SmPoint3d& p, SmVector3d& n)
     return true;
 }
 
+int jc_face_area(const JcBrep* brep, size_t face, double* out)
+{
+    return guarded([&] {
+        const SmTArray<SmFace*> faces = faces_of(B(brep));
+        if (face >= faces.GetSize())
+            throw Failure{"面の番号が範囲の外です"};
+        const SmFace* f = faces[ULONG(face)];
+        // SM_API の口は相対精度を 1e-4 までに丸める(円柱の側面で 2e-5 ほど小さく出る)。その値を見積もりに
+        // して、面の上の積分を相対 1e-8 で求め直す(1e-6 では球で 2e-6 ずれた)
+        double coarse = 0.0;
+        check(SmApiFaceComputeArea(f, 1e-4, coarse), "面の面積");
+        SmExtent3d box;
+        check(f->CalculateBoundingBox(box), "面の外形の箱");
+        double area = 0.0, volume = 0.0;
+        SmTArray<SmVector3d> moments;
+        check(f->ComputePreciseProperties(SM_OT_SAME, 1e-8, box.GetMid(), coarse, 0.0, area, volume,
+                                          moments, SM_PPF_AREA),
+              "面の面積");
+        *out = area < 0.0 ? -area : area;
+    });
+}
+
 int jc_face_normal(const JcBrep* brep, size_t face, const double p[3], double out[3])
 {
     return guarded([&] {

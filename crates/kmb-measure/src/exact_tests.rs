@@ -1,5 +1,7 @@
 //! 確かめること: 2 つ選んだ物の最短を、網で見つけた近い所から形そのもので詰めると、式の値に合う
 //! (球と平面・円柱どうし・円の辺どうし・点と球)。カーネルが答えない時は網のまま測り、精度の注を残す。
+//! 面を 1 つ選ぶと、面積はカーネルが形そのもので求めた値(式の値)になり、答えない時は網で数えた値と
+//! 示す。
 //!
 //! 形は式で答える試験用のカーネルで持ち、網はわざと粗く作る(網の点が最短の所に来ないようにずらす)。
 
@@ -80,6 +82,21 @@ impl Kernel for Analytic {
             face: None,
             normal: None,
         })
+    }
+
+    fn face_area(&self, shape: ShapeHandle, _: &str) -> Result<f64, KernelError> {
+        use std::f64::consts::PI;
+        Ok(
+            match *self
+                .0
+                .get(shape.0 as usize)
+                .ok_or(KernelError::UnknownShape(shape))?
+            {
+                Form::Sphere { r, .. } => 4.0 * PI * r * r,
+                Form::Wall { half, .. } => 4.0 * half * half,
+                Form::Cylinder { r, z0, z1, .. } => 2.0 * PI * r * (z1 - z0),
+            },
+        )
     }
 }
 
@@ -304,4 +321,61 @@ fn a_kernel_that_cannot_answer_leaves_the_mesh_value_and_its_note() {
     let (d, r) = shortest(&s, &picks, Some(&NullKernel));
     assert_eq!(d, mesh);
     assert!(has_note(&r), "{:?}", r.rows);
+}
+
+/// 1 つ選んだ面の、面積の行。`kernel` があれば、選んだ面の形そのものの面積をそのカーネルに聞く。
+fn area_row(s: &Scene, i: u64, kernel: Option<&dyn Kernel>) -> Option<(String, String)> {
+    let body = kernel.map(|k| {
+        BodyFacts {
+            props: MassProps {
+                volume: 1.0,
+                area: 1.0,
+                min: [0.0; 3],
+                max: [1.0; 3],
+                centroid: None,
+                inertia: None,
+            },
+            sheet: false,
+            material: None,
+            face_area: None,
+        }
+        .with_face_area(k, ShapeHandle(i - 1), "f")
+    });
+    measure(&s.meshes, &[face(i)], Basis::Center, false, body)
+        .rows
+        .into_iter()
+        .find(|(k, _)| k.starts_with("面積"))
+}
+
+#[test]
+fn the_area_of_a_curved_face_comes_from_the_true_shape() {
+    use std::f64::consts::PI;
+    let s = scene(&[
+        Form::Sphere {
+            c: [0.0; 3],
+            r: 3.0,
+        },
+        Form::Cylinder {
+            cx: 0.0,
+            cy: 0.0,
+            r: 2.0,
+            z0: 0.0,
+            z1: 5.0,
+        },
+    ]);
+    let k: &dyn Kernel = &s.kernel;
+    // 球: 粗い網(16 分割)は 4π·3² より数 % 小さいが、形そのものの値が出る
+    let mesh = area_row(&s, 1, None).expect("網の面積");
+    assert_eq!(mesh.0, "面積(網で)");
+    let exact = area_row(&s, 1, Some(k)).expect("面積");
+    assert_eq!(exact, ("面積".into(), report::area(4.0 * PI * 9.0)));
+    assert_ne!(mesh.1, exact.1);
+    // 円柱: 網だけでは面積の行を出さず、形そのものの値がある時だけ出す
+    assert_eq!(area_row(&s, 2, None), None);
+    assert_eq!(
+        area_row(&s, 2, Some(k)),
+        Some(("面積".into(), report::area(2.0 * PI * 2.0 * 5.0)))
+    );
+    // 答えないカーネルは網のまま
+    assert_eq!(area_row(&s, 1, Some(&NullKernel)).unwrap().0, "面積(網で)");
 }

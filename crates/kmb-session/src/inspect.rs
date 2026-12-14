@@ -48,12 +48,10 @@ impl Headless {
                 .and_then(|(_, h)| {
                     let data = self.doc().data();
                     let root = kmb_core::body_root(data, &self.modules().registry, p.feature);
-                    kmb_measure::BodyFacts::of(
-                        self.modules().kernel.as_ref(),
-                        *h,
-                        body_material(data, root),
-                    )
-                    .ok()
+                    let kernel = self.modules().kernel.as_ref();
+                    kmb_measure::BodyFacts::of(kernel, *h, body_material(data, root))
+                        .ok()
+                        .map(|b| b.with_face_area(kernel, *h, &p.face))
                 }),
             _ => None,
         };
