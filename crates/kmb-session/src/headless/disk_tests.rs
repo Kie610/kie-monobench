@@ -145,7 +145,7 @@ fn a_save_is_written_on_another_thread_from_what_it_was_when_begun() {
     assert_eq!(names, ["w"], "書くのは保存を始めた時の中身");
     assert_eq!(crate::history::list(&file)[0].note, "裏で");
     // 書けない場所(フォルダの名前のファイル)は理由を返し、保存先を変えない
-    let bad = d.join("フォルダ");
+    let bad = d.join(format!("フォルダ.{}", kmb_core::DOCUMENT_EXTENSION));
     std::fs::create_dir_all(bad.join("x")).unwrap();
     let done = doc.begin_save(Some(&bad), None, "", false).unwrap().write();
     assert!(done.error().is_some());
