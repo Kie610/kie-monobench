@@ -797,6 +797,9 @@ impl Document {
         edits: Vec<crate::Edit>,
     ) -> Result<Vec<FeatureId>, TxError> {
         let mut added = Vec::new();
+        // 足す機能の名前は、文書とこの変更で先に足す機能の名前に重ねない(数で終わる名前は数を
+        // 増やす)。数で名前を付ける操作が、消した後に足して同じ名前を 2 つ並べないように
+        let mut names: Vec<String> = self.data.features.iter().map(|f| f.name.clone()).collect();
         // 部品の木を何度も変える時は、前の変更の後の木に重ねる
         let mut components = self.data.components.clone();
         let ops = edits
@@ -807,6 +810,8 @@ impl Document {
                     name,
                     mut data,
                 } => {
+                    let name = crate::numbered_name(&name, |n| names.iter().any(|x| x == n));
+                    names.push(name.clone());
                     let id = self.alloc_feature_id();
                     resolve_new(&mut data, &added, id);
                     added.push(id);

@@ -1,0 +1,22 @@
+# 円形パターンの軸の通る点: 欄「軸の通る点」で「クリックで選ぶ」を選ぶと、ボディの角・円の中心・スケッチの点などが
+# 候補に出る。押すと通る点がその点の参照になり、座標の欄は隠れる(寸法を変えた時に軸が付いて来ることは
+# kmb-solid の the_axis_follows_a_point_moved_by_a_parameter で確かめる)。
+#! sample part
+#! size 1280x800
+
+click "作成 ▾"
+click "パターン ▾"
+click "円形状パターン"
+select "種類" "ボディ"
+click "ボディを選ぶ"
+pick f8:end
+click "写しを別のボディにする"
+wait
+shot 軸の通る点の欄
+select "軸の通る点" "クリックで選ぶ"
+wait
+shot 軸の通る点の候補
+pick "候補:ボディ F15 の円の中心(面 f12:end・f12:side:e3)"
+wait
+expect "軸の通る点" = "円の中心"
+shot 円の中心を軸の通る点にした

@@ -60,7 +60,7 @@ pub use kernel::{
     natural_key, point_in_polygon,
 };
 pub use modules::{Module, Modules, registry_of};
-pub use names::unique_name;
+pub use names::{numbered_name, unique_name};
 pub use payload::{
     LINES_TYPE, Lines, PICTURE, POINTS_TYPE, Payload, Picture, PointId, Points, TOOL_PREVIEW,
     ToolOp, ToolPreview, WIRES_TYPE, Warnings, Wire, Wires,

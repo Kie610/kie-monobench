@@ -788,6 +788,8 @@ pub fn discard(r: &Recovery) {
 }
 
 #[cfg(test)]
+mod feature_name_tests;
+#[cfg(test)]
 mod large_document_tests;
 #[cfg(test)]
 mod tests;

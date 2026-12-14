@@ -37,6 +37,8 @@ pub const MIRROR_ON_FACE: &str = "cad.mirror_on_face";
 pub const PATTERN_AXIS: &str = "cad.pattern_axis";
 /// 直線のパターンの方向 2 を、原点の軸かスケッチの線のクリックで選ぶ操作。
 pub const PATTERN_AXIS2: &str = "cad.pattern_axis2";
+/// 円形パターンの軸の通る点を、ボディの角・円の中心・辺の中点・スケッチの点・作業点のクリックで選ぶ操作。
+pub const PATTERN_AXIS_POINT: &str = "cad.pattern_axis_point";
 /// ミラーの対称の平面を、原点の平面か平らな面のクリックで選ぶ操作。
 pub const MIRROR_PLANE: &str = "cad.mirror_plane";
 
@@ -679,6 +681,9 @@ fn symmetric_field(key: &str, label: &str) -> Field {
 
 /// 軸まわりに並べる。`angle` が 360° なら等分、それ未満なら両端を含めて等分。
 /// 軸の通る点 `origin` を省くと、機能の後のボディの外形の中心(板の中心で回すなど)。
+/// 通る点は `origin_ref` で点の参照(ボディの角・円の中心・辺の中点・スケッチの点・作業点)にもでき、
+/// 再計算のたびに位置を読み直す(寸法やパラメータを変えると軸も付いて来る。例:
+/// `"origin_ref": {"kind": "sketch", "sketch": 3, "point": 5}`。省くと `origin`)。
 /// 軸は `axis_ref` で原点の軸やスケッチの線にもできる(例: `"axis_ref": {"kind": "origin_z"}`。
 /// 省くと `origin` と `axis`)。
 /// 例: `{"feature": 4, "origin": [0,0,0], "axis": [0,0,1], "count": "6"}`
@@ -707,6 +712,9 @@ pub struct CircularPattern {
     pub body: Option<FeatureId>,
     #[serde(default, skip_serializing_if = "AxisRef::is_vector")]
     pub axis_ref: AxisRef,
+    /// 軸の通る点を点の参照で持つ(`axis_ref` が向きで指定の時)。座標(`origin`)に写さずに持つ
+    #[serde(default, skip_serializing_if = "EndPoint::is_at")]
+    pub origin_ref: EndPoint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<P3>,
     #[serde(default = "z_dir")]
@@ -725,6 +733,7 @@ impl Default for CircularPattern {
             separate: false,
             body: None,
             axis_ref: AxisRef::Vector,
+            origin_ref: EndPoint::At,
             origin: None,
             axis: z_dir(),
             count: "6".into(),
@@ -747,6 +756,9 @@ impl Feature for CircularPattern {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v = source_inputs(self.kind, &self.feature, &self.bodies, self.body)?;
         v.extend(self.axis_ref.inputs());
+        if self.axis_ref.is_vector() {
+            v.extend(self.origin_ref.input());
+        }
         v.extend(expr_refs(self)?);
         Ok(v)
     }
@@ -758,10 +770,7 @@ impl Feature for CircularPattern {
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         let (origin, axis) = match self.axis_ref.resolve(ctx)? {
             Some(a) => a,
-            None => (
-                origin_or_center(ctx, self.origin, self.center_of()?)?,
-                self.axis,
-            ),
+            None => (self.through(ctx)?, self.axis),
         };
         if k::dot(axis, axis) < 1e-18 {
             return Err(EvalError::InvalidData("軸の向きが 0 です".into()));
@@ -789,6 +798,14 @@ impl Feature for CircularPattern {
 }
 
 impl CircularPattern {
+    /// 軸の通る点(向きで指定の時)。点の参照なら今の位置、座標ならその座標、どちらも無ければ外形の中心。
+    fn through(&self, ctx: &EvalCtx<'_>) -> Result<P3, EvalError> {
+        match self.origin_ref {
+            EndPoint::At => origin_or_center(ctx, self.origin, self.center_of()?),
+            ref r => r.resolve(ctx, None, "軸の通る点"),
+        }
+    }
+
     /// 通る点を省いた時に中心を取るボディ(機能なら最後の機能の後、ボディなら選んだボディ)。
     fn center_of(&self) -> Result<FeatureId, EvalError> {
         center_of(self.kind, &self.feature, &self.bodies, self.body)
@@ -1083,10 +1100,17 @@ pub fn register(reg: &mut Registry) {
                 .hide_choice("segment"),
             )
             .field(
-                Field::vector("origin", "軸の通る点")
+                kmb_cad::point_end_field("origin_ref.kind", "軸の通る点")
+                    .pick_on("pick", PATTERN_AXIS_POINT)
+                    .help("クリックで選ぶと、寸法やパラメータを変えた時に軸も同じ点に付いて来る")
+                    .only("axis_ref.kind", "vector", "vector"),
+            )
+            .field(
+                Field::vector("origin", "軸の通る点の座標")
                     .length()
                     .help("空なら形の外形の中心")
-                    .only("axis_ref.kind", "vector", "vector"),
+                    .only("axis_ref.kind", "vector", "vector")
+                    .and_only("origin_ref.kind", "at", "at"),
             )
             .field(Field::vector("axis", "軸の向き").unitless().only(
                 "axis_ref.kind",
@@ -1175,6 +1199,42 @@ fn pattern_axis(cx: &Context<'_>, second: bool) -> Result<Outcome, kmb_core::Pro
             "パターンの軸を選ぶ"
         }
         .into(),
+        edits: vec![kmb_core::Edit::SetData { id, data }],
+    })
+}
+
+/// 選んでいる円形パターン(機能の番号とデータ)。
+fn selected_circular(cx: &Context<'_>) -> Option<(FeatureId, serde_json::Value)> {
+    let id = cx.selected?;
+    let entry = cx.data.feature(id)?;
+    (entry.type_id == CIRCULAR_PATTERN).then(|| (id, entry.data.clone()))
+}
+
+/// 円形パターンの軸の通る点を、手順で選んだ点の参照(`point`)にする。座標に写さず参照のまま持つ
+/// ので、寸法やパラメータを変えると軸も付いて来る。値はこのパターンより前にある点の候補
+/// ([`kmb_cad::point_choices`])のどれかでなければ誤り。
+fn pattern_axis_point(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
+    let (id, mut data) = selected_circular(cx).ok_or("円形パターンを選んでいません")?;
+    let v = cx.arg("point").filter(|v| !v.is_null()).ok_or(
+        "point に点({\"kind\": \"vertex\", \"feature\": ボディ, \"vertex\": 角の名前} など、手順の値)を指定します",
+    )?;
+    let point: PointRef = serde_json::from_value(v.clone())
+        .map_err(|e| format!("軸の通る点の参照を読めません: {e}"))?;
+    let ok = kmb_cad::point_choices(cx, Some(id))
+        .into_iter()
+        .filter_map(|c| serde_json::from_value::<PointRef>(c.value).ok())
+        .any(|c| c == point);
+    if !ok {
+        return Err(
+            "軸の通る点にした点が、このパターンより前の見えている形・スケッチ・作業点にありません"
+                .into(),
+        );
+    }
+    data["origin_ref"] = serde_json::to_value(EndPoint::Ref(point)).map_err(|e| e.to_string())?;
+    // 向きで指定の時だけ通る点を使う(原点の軸やスケッチの線なら、その線が通る点を決める)
+    data["axis_ref"] = json!({"kind": "vector"});
+    Ok(Outcome::Change {
+        label: "軸の通る点を選ぶ".into(),
         edits: vec![kmb_core::Edit::SetData { id, data }],
     })
 }
@@ -1319,6 +1379,7 @@ impl Extension for MirrorCommands {
         let face = cx.picked_plane().is_some();
         let pattern = selected_pattern(cx).is_some();
         let linear = selected_pattern(cx).is_some_and(|(_, _, k)| k == "direction_ref");
+        let circular = selected_circular(cx).is_some();
         let mirror = selected_mirror(cx).is_some();
         let body_pattern = selected_body_pattern(cx).is_some();
         let separate = selected_body_pattern(cx)
@@ -1365,6 +1426,21 @@ impl Extension for MirrorCommands {
                 .hint("選んでいる直線のパターンの方向 2(格子のもう 1 つの向き)を、原点の X・Y・Z 軸・スケッチの線・ボディの辺(円の辺はその円の軸)をクリックして決める")
                 .at(if linear { &[Place::FeatureMenu] } else { &[] })
                 .disabled_if((!linear).then_some("直線のパターンを選んでから使う")),
+            Action::new(PATTERN_AXIS_POINT, "軸の通る点を選ぶ", "cad")
+                .arg(
+                    kmb_core::Arg::value(
+                        "point",
+                        "点の参照({\"kind\": \"vertex\", \"feature\": ボディ, \"vertex\": 角の名前}・center・midpoint(faces に辺の両側の面)・sketch・datum。手順の値)",
+                    )
+                    .required(),
+                )
+                .menu("パターン")
+                .icon("circpat")
+                .aliases("ぱたーん じく 軸 とおる 通る てん 点 かど 角 ちゅうしん 中心 pattern axis point")
+                .hint("選んでいる円形パターンの軸の通る点を、ボディの角・円の中心・辺の中点・スケッチの点・作業点をクリックして決める。寸法やパラメータを変えても軸が同じ点に付いて来る")
+                .keep_edit()
+                .at(if circular { &[Place::FeatureMenu] } else { &[] })
+                .disabled_if((!circular).then_some("円形パターンを選んでから使う")),
             Action::new(SPLIT_COPIES, "写しを別のボディに分ける", "cad")
                 .menu("パターン")
                 .icon("linpat")
@@ -1399,6 +1475,7 @@ impl Extension for MirrorCommands {
             MIRROR_ON_FACE => mirror(cx),
             PATTERN_AXIS => pattern_axis(cx, false),
             PATTERN_AXIS2 => pattern_axis(cx, true),
+            PATTERN_AXIS_POINT => pattern_axis_point(cx),
             MIRROR_PLANE => mirror_plane(cx),
             SPLIT_COPIES => split_copies(cx),
             _ => return None,
@@ -1420,6 +1497,17 @@ impl Extension for MirrorCommands {
                 ..Handle::new(
                     "plane",
                     "対称の平面にする原点の平面(XY・YZ・ZX の四角)か作業平面か、ボディの平らな面をクリック",
+                    Gesture::Choice,
+                )
+            }]);
+        }
+        if id == PATTERN_AXIS_POINT {
+            let (pid, _) = selected_circular(cx)?;
+            return Some(vec![Handle {
+                choices: kmb_cad::point_choices(cx, Some(pid)),
+                ..Handle::new(
+                    "point",
+                    "軸の通る点にするボディの角・円の中心・辺の中点・スケッチの点・作業点をクリック",
                     Gesture::Choice,
                 )
             }]);
