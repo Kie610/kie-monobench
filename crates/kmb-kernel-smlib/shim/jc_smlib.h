@@ -205,6 +205,8 @@ int jc_set_face_tags(JcBrep* brep, const int64_t* tags, size_t count);
 /* 辺の一覧。*out は jc_free_buffer で消す。 */
 int jc_edges(const JcBrep* brep, JcEdge** out, size_t* count);
 void jc_free_buffer(void* p);
+/* 面 face(jc_faces の添字)の面積を、面の上の積分で相対 1e-8 まで求める(jc_faces の面積より細かい)。 */
+int jc_face_area(const JcBrep* brep, size_t face, double* out);
 /* 面 face(jc_faces の添字)の、点 p にいちばん近い所での外向きの法線と、p までの距離。 */
 int jc_face_normal(const JcBrep* brep, size_t face, const double p[3], double out[3]);
 int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double* out);

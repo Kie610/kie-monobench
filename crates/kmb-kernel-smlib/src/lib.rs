@@ -1615,6 +1615,23 @@ impl Kernel for SmlibKernel {
         Ok(self.lock().get(shape)?.names.clone())
     }
 
+    /// 面の上の積分で、面の一覧([`Kernel::faces`]。多くの面を速く求める)より細かく求める。
+    /// 読み込んだ網のボディは読んだカーネルに聞く(網なら断られる)。
+    fn face_area(&self, shape: ShapeHandle, face: &str) -> Result<f64, KernelError> {
+        if let Some((k, inner)) = self.imported(shape) {
+            return k.face_area(inner, face);
+        }
+        let _g = ffi::lock()?;
+        let s = self.lock();
+        let sh = s.get(shape)?;
+        let i = sh
+            .names
+            .iter()
+            .position(|n| n == face)
+            .ok_or_else(|| KernelError::Failed(format!("面 {face} がありません")))?;
+        sh.brep.face_area(i).map_err(failed("面の面積"))
+    }
+
     fn faces(&self, shape: ShapeHandle) -> Result<Vec<FaceInfo>, KernelError> {
         if let Some((k, inner)) = self.imported(shape) {
             return k.faces(inner);

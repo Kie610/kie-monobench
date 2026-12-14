@@ -803,6 +803,27 @@ fn the_shortest_distance_uses_the_true_shape_and_a_point_can_be_classified() {
     // 網から求め直した円柱では 1e-7 ほどずれる
     assert!((d - 8.0).abs() < 1e-9, "{d} {r}");
 
+    // 円柱の面(中央の穴の壁)を 1 つ測ると、面積は形そのものの値(回った角度·半径·長さ)。
+    // 網で数えると弦の分だけ小さい
+    let r = s.measure(&[face(cylinder(4.0))], None).unwrap();
+    let shape = &r["shapes"][0]["value"];
+    let want = shape["sweep"].as_f64().unwrap() * 4.0 * shape["length"].as_f64().unwrap();
+    let row = r["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == "面積")
+        .unwrap_or_else(|| panic!("面積の行が無い: {r}"));
+    let got: f64 = row["value"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((got - want).abs() < 2e-3, "{got} vs {want}: {r}");
+
     let mut side = |at: [f64; 3]| -> String {
         let r = s
             .run_action("inspect.point_side", None, None, &json!({"at": at}), None)
