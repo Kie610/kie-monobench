@@ -83,6 +83,15 @@ struct State {
     axes: Axes,
     status: Status,
     wake: Option<Wake>,
+    /// 作り物の止めた時計。`None` なら実時間(本物の機器)。作り物は [`Mouse3d::advance`] で
+    /// 進めた分だけ時が進むので、手を放した扱い([`report::RELEASE_AFTER`])が試験の混み具合に左右されない
+    clock: Option<Instant>,
+}
+
+impl State {
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
 }
 
 struct Shared {
@@ -112,7 +121,7 @@ impl std::fmt::Debug for Mouse3d {
 /// 3D マウスを探し始める。読める OS では裏のスレッドで探して読み、それ以外では
 /// [`Status::Unsupported`] のまま何もしない。
 pub fn open() -> Mouse3d {
-    let m = Mouse3d::with_status(Status::Searching);
+    let m = Mouse3d::with_status(Status::Searching, None);
     #[cfg(any(target_os = "linux", windows))]
     {
         let link = Link {
@@ -134,31 +143,44 @@ pub fn open() -> Mouse3d {
 }
 
 impl Mouse3d {
-    fn with_status(status: Status) -> Self {
+    fn with_status(status: Status, clock: Option<Instant>) -> Self {
         Mouse3d {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     axes: Axes::default(),
                     status,
                     wake: None,
+                    clock,
                 }),
                 stop: AtomicBool::new(false),
             }),
         }
     }
 
-    /// 試験用の作り物。機器は探さず、[`Mouse3d::feed`] で入れた報告だけを読む。
+    /// 試験用の作り物。機器は探さず、[`Mouse3d::feed`] で入れた報告だけを読む。時計は止まっていて、
+    /// [`Mouse3d::advance`] で進めた分だけ進む(入れた値は進めるまで手を放した扱いにならない)。
     pub fn fake() -> Self {
-        Mouse3d::with_status(Status::Connected {
-            name: "作り物の 3D マウス".into(),
-        })
+        Mouse3d::with_status(
+            Status::Connected {
+                name: "作り物の 3D マウス".into(),
+            },
+            Some(Instant::now()),
+        )
     }
 
     /// 作り物に報告を 1 つ入れる(頭の 1 バイトが報告の番号)。
     pub fn feed(&self, bytes: &[u8]) {
         let mut s = self.shared.lock();
         let r = report::parse(bytes, s.axes.rotate_seen);
-        s.axes.apply(&r, Instant::now());
+        let now = s.now();
+        s.axes.apply(&r, now);
+    }
+
+    /// 作り物の時計を `by` だけ進める。本物の機器(実時間)では何もしない。
+    pub fn advance(&self, by: Duration) {
+        if let Some(t) = &mut self.shared.lock().clock {
+            *t += by;
+        }
     }
 
     /// 手を放した時や機器が動き出した時に、描き直しを頼む関数を渡す(画面の Context が出来てから)。
@@ -174,8 +196,9 @@ impl Mouse3d {
     /// 今の値と、前に呼んだ時から押されたボタン。毎コマ 1 回呼ぶ。
     pub fn snapshot(&self) -> Snapshot {
         let mut s = self.shared.lock();
+        let now = s.now();
         Snapshot {
-            axes: s.axes.at(Instant::now()),
+            axes: s.axes.at(now),
             buttons_pressed: std::mem::take(&mut s.axes.pressed),
             status: s.status.clone(),
         }
@@ -324,8 +347,8 @@ impl<'a> Reader<'a> {
 
     /// 報告を 1 つ受ける(頭の 1 バイトが番号)。
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
-        let now = Instant::now();
         let mut s = self.link.shared.lock();
+        let now = s.now();
         let r = report::parse(bytes, s.axes.rotate_seen);
         let id = bytes.first().copied().unwrap_or(0);
         if self.count < DEBUG_REPORTS {
@@ -372,8 +395,8 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
-    /// 確かめること: 作り物に入れた報告が値とボタンになり、ボタンは 1 回だけ渡り、
-    /// 多軸の機器で会社の番号の合う物だけを読む。
+    /// 確かめること: 作り物に入れた報告が値とボタンになり、ボタンは 1 回だけ渡り、作り物の値は
+    /// 時計を進めた分で手を放した扱いになり、多軸の機器で会社の番号の合う物だけを読む。
     #[test]
     fn fake_and_wanted() {
         let m = Mouse3d::fake();
@@ -384,6 +407,12 @@ mod tests {
         assert_eq!(s.buttons_pressed, vec![1]);
         assert!(matches!(s.status, Status::Connected { .. }));
         assert!(m.snapshot().buttons_pressed.is_empty());
+
+        // 作り物の時計は止まっていて、進めた分だけ進む。手を放した扱いは進めた時刻で決まる
+        m.advance(report::RELEASE_AFTER - Duration::from_millis(1));
+        assert_eq!(m.snapshot().axes[0], 1.0);
+        m.advance(Duration::from_millis(1));
+        assert_eq!(m.snapshot().axes, [0.0; 6]);
 
         assert!(wanted(0x256F, 1, 8));
         assert!(wanted(0x046D, 1, 8));
