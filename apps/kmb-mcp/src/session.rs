@@ -136,6 +136,24 @@ impl Session {
         v
     }
 
+    /// 開いている文書のファイルが、開いた・保存した後にほかで(画面・CLI・人が)書き換えられていたら、
+    /// どの道具の答えにも添える知らせ(`changed_elsewhere` と読み直しの案内)。変わっていなければ `None`。
+    /// 読み直す(`open`)まで、上書きの保存は断る(`save` の overwrite を付けた時だけ通す)。
+    pub fn elsewhere_note(&self) -> Option<Json> {
+        if !self.work.changed_elsewhere() {
+            return None;
+        }
+        let path = self.work.path()?.display().to_string();
+        Some(json!({
+            "changed_elsewhere": true,
+            crate::server::ELSEWHERE_NOTE: format!(
+                "{path} は開いた後にほかで書き換えられました。open で同じファイルを読み直してから続けて\
+                 ください(読み直すまで、上書きの保存は断ります。ほかの変更を消してよい時だけ save の \
+                 overwrite を付けます)"
+            ),
+        }))
+    }
+
     pub fn open(&mut self, path: &str) -> Reply {
         let p = self.resolve(path)?;
         let opened = kmb_session::load_design(&p)?;

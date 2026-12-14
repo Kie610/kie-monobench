@@ -4,6 +4,7 @@
 # 名前を変えた・ほかのファイルへ移しただけ(同じ crate の中)なら、書かなくてよい。
 
 [removed]
+"kmb-mcp an_oversized_message_ends_the_connection_instead_of_eating_memory" = "2026-12-14 大きすぎる頼みは接続を終えず種類つきの誤りを答えるようにしたので、an_oversized_request_gets_a_typed_error_and_the_connection_goes_on に置き換えた(記憶に溜めないことと、上限より小さい送り物が通ることは保つ)"
 "kmb-io-stl test_exported_sample_has_valid_indexed_triangles" = "2026-10-27 CIで走るkmb-cliのobj_export_writes_indexed_triangles_without_a_material_fileへ移した。頂点・法線・面の番号、体積、材料ファイルなしの確認を保つ"
 "kmb-ui-sketch dragging_the_count_shows_the_result_before_release" = "2026-10-27 typing_a_count_expression_previews_then_commits_on_enter へ改名。式の入力中の見本と Enter 後の反映を確かめる本体は保持"
 # 2026-10-21 構造のレビュー 0a: 層の検査を xtask の点検(xtask/src/layers.rs)へ移した。毎回流れる

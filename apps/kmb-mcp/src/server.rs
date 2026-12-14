@@ -466,6 +466,45 @@ pub(crate) fn problem(e: impl Into<kmb_core::Problem>) -> CallToolResult {
     r
 }
 
+/// 答えに、開いている文書のファイルがほかで書き換えられたことの知らせ `note`(JSON の物。
+/// [`Session::elsewhere_note`])を添える。どの道具の答えにも同じ欄で添える。答えの中身が JSON の
+/// 物ならその欄に足し、一覧などならその後ろに別の文字として足す。誤りの答えは種類と並べて
+/// `structuredContent` に足し、文にも続ける。
+fn with_note(mut r: CallToolResult, note: Option<serde_json::Value>) -> CallToolResult {
+    let Some(serde_json::Value::Object(note)) = note else {
+        return r;
+    };
+    if r.is_error == Some(true) {
+        if let Some(serde_json::Value::Object(o)) = &mut r.structured_content {
+            o.extend(note.clone());
+        }
+        if let Some(t) = note.get(ELSEWHERE_NOTE).and_then(|v| v.as_str()) {
+            r.content.push(ContentBlock::text(t.to_string()));
+        }
+        return r;
+    }
+    let first = r
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t.text).ok());
+    match first {
+        Some(serde_json::Value::Object(mut o)) => {
+            o.extend(note);
+            r.content[0] = ContentBlock::text(
+                serde_json::to_string_pretty(&serde_json::Value::Object(o)).expect("JSON にできる"),
+            );
+        }
+        _ => r.content.push(ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::Value::Object(note)).expect("JSON にできる"),
+        )),
+    }
+    r
+}
+
+/// 知らせの文の欄の名前([`with_note`])。
+pub(crate) const ELSEWHERE_NOTE: &str = "changed_elsewhere_note";
+
 fn result(r: Reply) -> Result<CallToolResult, ErrorData> {
     Ok(match r {
         Ok(v) => CallToolResult::success(vec![ContentBlock::text(
@@ -559,19 +598,20 @@ impl Server {
         f: impl FnOnce(&mut Session) -> Result<(Vec<u8>, serde_json::Value), String> + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let session = self.session.clone();
-        let r = tokio::task::spawn_blocking(move || {
+        let (r, note) = tokio::task::spawn_blocking(move || {
             let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-            f(&mut s)
+            (f(&mut s), s.elsewhere_note())
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        Ok(match r {
+        let r = match r {
             Ok((png, info)) => CallToolResult::success(vec![
                 ContentBlock::text(serde_json::to_string_pretty(&info).expect("JSON にできる")),
                 ContentBlock::image(crate::session::base64(&png), "image/png"),
             ]),
             Err(e) => problem(e),
-        })
+        };
+        Ok(with_note(r, note))
     }
 
     /// 形状の計算は重いので、非同期の実行器を止めない所で動かす。
@@ -580,16 +620,16 @@ impl Server {
         f: impl FnOnce(&mut Session) -> Reply + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let session = self.session.clone();
-        let r = tokio::task::spawn_blocking(move || {
+        let (r, note) = tokio::task::spawn_blocking(move || {
             let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
             let r = f(&mut s);
             // クラッシュ報告に、最近の操作と文書を残す
             kmb_session::crash::note(s.document(), s.work.active_component());
-            r
+            (r, s.elsewhere_note())
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        result(r)
+        Ok(with_note(result(r)?, note))
     }
 }
 
@@ -780,6 +820,31 @@ tools! {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    /// 道具を呼ぶ。大きすぎて読み捨てた頼みの代わりの呼び出し([`crate::line_cap::TOO_LARGE_TOOL`])
+    /// には、入力の誤りを答える(道具の一覧には出さない)。
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if request.name == crate::line_cap::TOO_LARGE_TOOL {
+            let a = request.arguments.unwrap_or_default();
+            let n = |k: &str| a.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            return Ok(problem(kmb_core::Problem::new(
+                kmb_core::ProblemKind::Input,
+                format!(
+                    "頼みが大きすぎるので読まずに断りました({} バイト以上、上限 {} バイト)。\
+                     大きな中身はファイルに書いて、そのパスを渡してください",
+                    n("bytes"),
+                    n("max")
+                ),
+            ))
+            .into());
+        }
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(tcc).await
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(

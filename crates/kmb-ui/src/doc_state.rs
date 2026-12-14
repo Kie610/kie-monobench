@@ -33,6 +33,8 @@ pub(crate) struct DocState {
     pub(crate) modified: bool,
     /// 最後に開いた・保存した時の中身(取り消しで戻した時に「変更あり」を外すのに使う)
     pub(crate) saved: kmb_core::DocumentData,
+    /// 裏で書いている保存(files_ui の saving_tick が受け取る)
+    pub(crate) saving: Option<Saving>,
     /// 専用の編集器(スケッチ、工具ライブラリなど。実行ファイルが組み込む)
     pub(crate) editors: Vec<Box<dyn FeatureEditor>>,
     /// 前のコマに中央のビューを描いた編集器の扱う種類(終えた次のコマで、その視点を 3D のビューへ
@@ -334,6 +336,7 @@ impl DocState {
             props_tags: String::new(),
             versions: Default::default(),
             elsewhere: false,
+            saving: None,
             gallery: Default::default(),
             motion: Default::default(),
             looks: Default::default(),
@@ -394,4 +397,14 @@ impl DocState {
     pub(crate) fn autosave_wait(&self, now: std::time::SystemTime) -> Option<std::time::Duration> {
         self.autosave.as_ref()?.wait(now, self.modified)
     }
+}
+
+/// 裏で書いている保存。
+pub(crate) struct Saving {
+    /// 書き終えた保存を受け取る口
+    pub(crate) done: std::sync::mpsc::Receiver<kmb_session::SaveDone>,
+    /// 保存を始めた時の文書の中身(書き終えたら、これを保存した中身にする)
+    pub(crate) data: kmb_core::DocumentData,
+    /// 保存を頼んだ名前(文書の拡張子を足す前。足して保存したと知らせるのに使う)
+    pub(crate) asked: std::path::PathBuf,
 }

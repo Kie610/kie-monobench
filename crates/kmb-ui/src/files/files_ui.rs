@@ -413,12 +413,16 @@ impl Workspace {
 
     /// 未保存の変更があれば確かめる。続けてよければ真。
     pub fn confirm_discard(&mut self) -> bool {
+        // 裏で書いている保存は書き終えてから変更の有無を見る(書きかけのまま閉じない)
+        self.wait_saving();
         if !self.cur.modified {
             return true;
         }
         match self.win.dialogs.unsaved(&self.document_name()) {
             Unsaved::Save => {
                 self.save();
+                // 閉じる前なので、書き終えるまで待つ
+                self.wait_saving();
                 !self.cur.modified
             }
             Unsaved::Discard => {
@@ -721,36 +725,37 @@ impl Workspace {
     }
 
     /// 保存する。`asked` は名前を付けて保存で打った名前(文書の拡張子を足す前)。足して保存した時は
-    /// そう知らせる。
+    /// そう知らせる。書く中身はこの手番で作り、ファイルへは裏の糸で書く(大きな文書でも画面を
+    /// 止めない)。書き終えたら [`Self::saving_tick`] が受け取る。前の保存を書いている間に保存を
+    /// 頼まれたら、前の保存を書き終えるのを待ってから始める(書く順を入れ替えない)。
     fn save_checked_as(&mut self, note: &str, over: bool, asked: Option<PathBuf>) {
+        self.wait_saving();
         let Some(path) = self.cur.work.path().map(std::path::Path::to_path_buf) else {
             self.save_as();
             return;
         };
         let snap = self.snapshot();
-        match self.cur.work.save_to(None, Some(&snap), note, over) {
-            Ok(saved) => {
-                self.cur.elsewhere = false;
-                self.cur.modified = false;
-                self.cur.saved = self.cur.work.doc().data().clone();
-                if let Some(a) = &mut self.cur.autosave {
-                    a.clear();
+        match self.cur.work.begin_save(None, Some(&snap), note, over) {
+            Ok(job) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = job.path().to_path_buf();
+                let spawned = std::thread::Builder::new()
+                    .name("保存".into())
+                    .spawn(move || {
+                        // 受け手が先に無くなっても(画面を閉じた)、書くことは終える
+                        let _ = tx.send(job.write());
+                    });
+                if let Err(e) = spawned {
+                    self.win.fail(format!("保存できません: {e}"));
+                    return;
                 }
-                self.remember(&saved);
-                self.cur.versions.list = None;
-                // 別の形式の拡張子の名前だった時は、文書の拡張子を足して保存した(次に開けるように)
-                let asked = asked.unwrap_or(path);
-                let other = (saved != asked)
-                    .then(|| asked.extension().and_then(|e| e.to_str()))
-                    .flatten();
-                self.win.message = Some(match other {
-                    Some(e) => format!(
-                        "{} に設計の文書として保存しました(.{e} の形式が欲しい時は書き出しを\
-                         使ってください)",
-                        saved.display()
-                    ),
-                    None => format!("{} に保存しました", saved.display()),
+                log::debug!("裏で保存を始めた: {}", target.display());
+                self.cur.saving = Some(crate::doc_state::Saving {
+                    done: rx,
+                    data: self.cur.work.doc().data().clone(),
+                    asked: asked.unwrap_or(path),
                 });
+                self.win.message = Some(format!("{} に保存しています…", target.display()));
             }
             // 開いた後にほかで書き換えられていた: 書かずに、読み直すか上書きするかの札を出す
             Err(_) if !over && self.cur.work.changed_elsewhere() => {
@@ -760,6 +765,75 @@ impl Workspace {
                      読み直すか、このまま保存するかを選んでください",
                     path.display()
                 ));
+            }
+            Err(e) => self.win.fail(format!("保存できません: {e}")),
+        }
+    }
+
+    /// 裏で書いている今の文書の保存が終わっていれば受け取る(毎フレーム)。書いている間は、
+    /// 終わりに気付けるよう少し後にまた描く。
+    pub(crate) fn saving_tick(&mut self, ctx: &egui::Context) {
+        let Some(s) = &self.cur.saving else {
+            return;
+        };
+        match s.done.try_recv() {
+            Ok(done) => self.saved(done),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.cur.saving = None;
+                self.win
+                    .fail("保存できません: 書き込みが途中で止まりました".to_string());
+            }
+        }
+    }
+
+    /// 裏で書いている今の文書の保存を書き終えるまで待って受け取る(続けて保存する時・閉じる前)。
+    pub fn wait_saving(&mut self) {
+        let Some(s) = &self.cur.saving else {
+            return;
+        };
+        match s.done.recv() {
+            Ok(done) => self.saved(done),
+            Err(_) => {
+                self.cur.saving = None;
+                self.win
+                    .fail("保存できません: 書き込みが途中で止まりました".to_string());
+            }
+        }
+    }
+
+    /// 書き終えた保存を文書に戻す。変更の印は、保存を始めた時の中身と今の中身で決める(書いて
+    /// いる間に直した分は未保存のまま残す)。
+    fn saved(&mut self, done: kmb_session::SaveDone) {
+        let Some(s) = self.cur.saving.take() else {
+            return;
+        };
+        match self.cur.work.finish_save(done) {
+            Ok(saved) => {
+                self.cur.elsewhere = false;
+                self.cur.saved = s.data;
+                self.cur.modified = self.differs_from_saved();
+                if !self.cur.modified
+                    && let Some(a) = &mut self.cur.autosave
+                {
+                    a.clear();
+                }
+                self.remember(&saved);
+                self.cur.versions.list = None;
+                // 別の形式の拡張子の名前だった時は、文書の拡張子を足して保存した(次に開けるように)
+                let other = (saved != s.asked)
+                    .then(|| s.asked.extension().and_then(|e| e.to_str()))
+                    .flatten();
+                self.win.message = Some(match other {
+                    Some(e) => format!(
+                        "{} に設計の文書として保存しました(.{e} の形式が欲しい時は書き出しを\
+                         使ってください)",
+                        saved.display()
+                    ),
+                    None => format!("{} に保存しました", saved.display()),
+                });
             }
             Err(e) => self.win.fail(format!("保存できません: {e}")),
         }

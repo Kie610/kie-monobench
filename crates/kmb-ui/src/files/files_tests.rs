@@ -19,6 +19,7 @@ fn an_untitled_document_is_saved_with_a_name_and_remembered() {
         }))
         .with_data_dir(d.join("data"));
     ws.save();
+    ws.wait_saving();
     let saved = d.join(format!("板.{}", kmb_core::DOCUMENT_EXTENSION));
     assert_eq!(ws.path(), Some(saved.as_path()), "拡張子を足す");
     assert!(!ws.is_modified());
@@ -27,6 +28,48 @@ fn an_untitled_document_is_saved_with_a_name_and_remembered() {
     // 次に起動した時も最近使ったファイルに出る
     let again = Workspace::new(Document::new(), None, reg()).with_data_dir(d.join("data"));
     assert_eq!(again.recent_files(), ws.recent_files());
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 確かめること: 保存は書く中身を作るだけで戻り、ファイルへは裏で書く(画面を止めない)。書いている
+/// 間の直しは、書き終えた後も未保存として残る。書き終えは毎フレームの確かめ(saving_tick)で
+/// 受け取り、閉じる前の確かめは書き終えるまで待ってから変更の有無を見る。
+#[test]
+fn saving_writes_in_the_background_and_keeps_edits_made_meanwhile() {
+    let d = temp_dir("bg-save");
+    let file = d.join(format!("部品.{}", kmb_core::DOCUMENT_EXTENSION));
+    let mut ws = Workspace::new(sample_document(), None, reg())
+        .with_dialogs(Box::new(FakeDialogs {
+            open: None,
+            save: Some(file.clone()),
+            unsaved: Unsaved::Cancel,
+        }))
+        .with_data_dir(d.join("data"));
+    ws.save();
+    assert!(ws.cur.saving.is_some(), "書くのは裏に任せて戻る");
+    // 書いている間に直す
+    ws.add_param("extra", "1 mm");
+    let ctx = egui::Context::default();
+    while ws.cur.saving.is_some() {
+        ws.saving_tick(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(ws.path(), Some(file.as_path()));
+    assert!(ws.is_modified(), "書いている間の直しは未保存のまま");
+    let saved = kmb_session::load(&file).unwrap();
+    assert!(
+        saved.data().params.iter().all(|p| p.name != "extra"),
+        "書くのは保存を始めた時の中身"
+    );
+    // 直していなければ、書き終えると未保存の印が消える
+    ws.undo();
+    ws.save();
+    assert!(
+        ws.confirm_discard(),
+        "書き終えるまで待ち、変更が無ければ聞かない"
+    );
+    assert!(ws.cur.saving.is_none());
+    assert!(!ws.is_modified());
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -107,6 +150,7 @@ fn a_document_is_opened_from_the_start_screen_and_autosaved_until_saved() {
     ws.autosave_tick(later(10));
     assert_eq!(kmb_session::recoveries(&d.join("data")).len(), 1);
     ws.save();
+    ws.wait_saving();
     assert!(
         kmb_session::recoveries(&d.join("data")).is_empty(),
         "保存したら写しを消す"
@@ -515,6 +559,7 @@ fn a_dxf_opens_in_a_new_unsaved_tab_with_one_undo_step() {
     let source = std::fs::read(&file).unwrap();
     assert_eq!(ws.document_name(), "外の 図");
     ws.save();
+    ws.wait_saving();
     let saved = d.join(format!("保存した設計.{}", kmb_core::DOCUMENT_EXTENSION));
     assert_eq!(ws.path(), Some(saved.as_path()));
     assert!(!ws.is_modified());

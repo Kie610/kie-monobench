@@ -157,6 +157,7 @@ fn autosave_writes_every_unsaved_tab_not_only_the_front_one() {
     // 裏のタブを保存すれば、その写しだけを消す
     ws.switch_tab(0);
     ws.save();
+    ws.wait_saving();
     let r = written();
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].original.as_deref(), Some(b.as_path()));
@@ -338,8 +339,10 @@ fn saved_versions_open_in_a_tab_and_come_back_as_the_latest() {
     assert!(ws.open_in_tab(&file));
     ws.replace_document(reference_document(), Some(file.clone()));
     ws.save();
+    ws.wait_saving();
     ws.add_param("extra", "1 mm");
     ws.save();
+    ws.wait_saving();
     let v = ws.versions();
     assert_eq!(
         v.iter().map(|v| v.number).collect::<Vec<_>>(),

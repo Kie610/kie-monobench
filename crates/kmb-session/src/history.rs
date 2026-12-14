@@ -206,8 +206,19 @@ pub fn record(
     snap: &Snapshot,
     note: &str,
 ) -> Result<Option<Version>, String> {
-    let json = doc.to_json();
-    let id = fingerprint(&json);
+    record_json(path, &doc.to_json(), doc.data().features.len(), snap, note)
+}
+
+/// [`record`] の、文書を JSON にし終えた物(`json` は [`Document::to_json`] の形、`features` は機能の数)。
+/// 保存の書き込みは文書を持たずに裏で動くので、書いた中身をそのまま渡す。
+pub(crate) fn record_json(
+    path: &Path,
+    json: &str,
+    features: usize,
+    snap: &Snapshot,
+    note: &str,
+) -> Result<Option<Version>, String> {
+    let id = fingerprint(json);
     let d = dir(path);
     let mut ix = read_index(&d);
     if ix.versions.last().is_some_and(|v| v.id == id) {
@@ -234,7 +245,7 @@ pub fn record(
             note.trim().into()
         },
         milestone: String::new(),
-        features: doc.data().features.len(),
+        features,
         thumbnail: has_thumb,
         shape: snap.shape,
     };

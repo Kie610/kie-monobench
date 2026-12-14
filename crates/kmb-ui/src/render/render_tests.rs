@@ -348,6 +348,7 @@ fn stills_go_to_the_gallery_with_their_version() {
     small_scene(&mut ws);
     ws.cur.work.set_path(Some(d.join("台.json")));
     ws.save();
+    ws.wait_saving();
     ws.run_action_with("render.still", Some(d.join("1.png")));
     ws.wait_task();
     let g = ws.gallery();
