@@ -1,6 +1,7 @@
 //! 確かめること: 開始画面の「見本とはじめての手順」から見本「カム・自在継手・クラッチ・巻き掛け」を開くと、
-//! 再計算が誤り無く終わる。作業空間をアニメーションに替えて「再生」を押し、「止める」を押すと時刻が
-//! 進んで止まっている。カムが 1 回りする段の途中の時刻で、従節がカムの回った角の線図の値だけ上がっている。操作は MCP の ui_* の道具だけで行う。
+//! 再計算が誤り無く終わる。作業空間をアニメーションに替えて「再生」を押し、画面の時刻を進めて「止める」を
+//! 押すと、その分だけ時刻が進んで止まっている。止めた時刻(カムが 1 回りする段の途中)で、従節がカムの回った角の
+//! 線図の値だけ上がっている。操作は MCP の ui_* の道具だけで行う。
 
 use egui_kittest::Harness;
 use kmb_core::FeatureId;
@@ -103,20 +104,10 @@ fn the_mechanism_sample_plays_and_the_follower_rises_by_the_cam_diagram() {
     assert_eq!(h.state().report().error_count(), 0);
     let (cam, follower) = (feature(h.state(), "カム"), feature(h.state(), "従節"));
 
-    // アニメーションに替えて再生し、少し進めて止める
-    click(&mut h, &dir.0, "作業空間: 設計");
-    click(&mut h, &dir.0, "アニメーション");
-    click(&mut h, &dir.0, "再生");
-    assert!(h.state().is_animation_playing());
-    click(&mut h, &dir.0, "止める");
-    assert!(!h.state().is_animation_playing());
-    let played = h.state().animation_time();
-    assert!(played > 0.0, "再生で時刻が進む: {played} 秒");
-
-    // 止めた時刻は押す間に実際に過ぎた時間で決まり、実行機の混み具合で変わる(10〜20 秒だとカムは
-    // 1 段目の終わりの 360° にいて動きが無い)。置き方は、1 段目(カムの 1 回り)の途中の決めた時刻で確かめる
-    let data = h.state().document().data();
-    let steps = kmb_interchange::animation::steps(data);
+    // アニメーションに替えて再生し、決めた時刻だけ進めて止める。再生の時計は画面の時刻で進むので、
+    // 押す間は画面の時刻を止めておく(実行機が混んで押す間に段の合計を過ぎると、再生が終わって
+    // 「止める」の所が「再生」に替わり、押すと再生し直していた)。進める分は 1 段目(カムの 1 回り)の途中
+    let steps = kmb_interchange::animation::steps(h.state().document().data());
     assert!(
         matches!(
             steps.first().map(|s| &s.kind),
@@ -124,7 +115,24 @@ fn the_mechanism_sample_plays_and_the_follower_rises_by_the_cam_diagram() {
         ),
         "1 段目はカムの軸の動き"
     );
-    let t = steps[0].seconds * 0.3;
+    let forward = steps[0].seconds * 0.3;
+    click(&mut h, &dir.0, "作業空間: 設計");
+    click(&mut h, &dir.0, "アニメーション");
+    let now = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(now);
+    click(&mut h, &dir.0, "再生");
+    assert!(h.state().is_animation_playing());
+    let start = h.state().animation_time();
+    h.input_mut().time = Some(now + forward);
+    h.run_steps(2);
+    click(&mut h, &dir.0, "止める");
+    assert!(!h.state().is_animation_playing());
+    let t = h.state().animation_time();
+    assert!(
+        (t - (start + forward)).abs() < 1e-9 && t < steps[0].seconds,
+        "再生で画面の時刻の分だけ進み、1 段目の途中で止まる: {start} 秒から {t} 秒"
+    );
+    let data = h.state().document().data();
 
     // その時刻の置き方: 従節は +Y へ、カムの回った角の線図の値だけ上がっている
     let modules = kmb_bundle::modules();

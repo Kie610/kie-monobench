@@ -30,8 +30,9 @@ type PoseKey = (u64, Vec<Step>, Vec<(FeatureId, kmb_core::ShapeHandle)>);
 pub(crate) struct AnimState {
     /// 今の時刻(秒)
     pub(crate) time: f64,
-    /// 再生している時の、前のフレームの時刻
-    playing: Option<Instant>,
+    /// 再生している時の、前に時刻を進めた画面の時刻(egui の入力の時刻、秒)。押した時に画面の時刻を
+    /// 読めなければ、次のフレームの時刻から数える
+    playing: Option<Option<f64>>,
     /// 前に見た段の数(段を足したら、その段の終わりへ時刻を進める)。初めは `None`
     seen: Option<usize>,
     /// 値を引いている途中の段(離すと文書に入れる)
@@ -231,7 +232,9 @@ impl Workspace {
             self.cur.anim.time = 0.0;
         }
         log::info!("アニメーションを再生する({:.2} 秒から)", self.cur.anim.time);
-        self.cur.anim.playing = Some(Instant::now());
+        // 時刻は画面の時刻の差で進める(実行機の時計を直に読まない。試験は画面の時刻を決めて進められる)
+        let now = self.win.repaint.as_ref().map(|c| c.input(|i| i.time));
+        self.cur.anim.playing = Some(now);
     }
 
     /// 再生を `dt` 秒進める(試験と、画面のフレームごと)。終わりで止まる。
@@ -302,9 +305,9 @@ impl Workspace {
         }
         self.cur.anim.seen = Some(n);
         if let Some(prev) = self.cur.anim.playing {
-            let now = Instant::now();
-            self.cur.anim.playing = Some(now);
-            self.advance_animation((now - prev).as_secs_f64());
+            let now = ctx.input(|i| i.time);
+            self.cur.anim.playing = Some(Some(now));
+            self.advance_animation(prev.map_or(0.0, |p| (now - p).max(0.0)));
             ctx.request_repaint();
         }
         self.cur.anim.time = self.cur.anim.time.clamp(0.0, total);
