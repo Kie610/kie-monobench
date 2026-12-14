@@ -2183,7 +2183,7 @@
 # field-solid-thread-face = Cylindrical Face
 # field-solid-thread-hand = Direction
 # field-solid-thread-length = Length
-# field-solid-thread-length-help = Leave empty for the full face length. Modeled threads use the maximum length that leaves room at the ends, or the full length for a through thread.
+# field-solid-thread-length-help = Leave empty for the full face length. Modeled external threads run right up to a shoulder; modeled internal threads in a blind hole use the maximum length that leaves room at the bottom.
 # field-solid-thread-size = Nominal Size
 # field-solid-thread-size-help = Leave empty to prefer metric sizes. Inch and pipe sizes are selected only when the nominal diameter, or tap drill for an internal thread, differs from the face diameter by less than 0.001 mm. The list is ordered by distance from the face diameter.
 # field-solid-thread-target = Target

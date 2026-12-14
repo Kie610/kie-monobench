@@ -345,3 +345,126 @@ fn modeled_tapped_holes_cut_internal_crests_and_explain_blind_depth_limits() {
     assert_ok(&report);
     closed(&kernel, shape(&report, id));
 }
+
+/// 肩の付いた軸(頭 d12・厚み 4 を z ≤ 0、軸を z = 0 から `length`)と、肩に当てたナット(M6 のねじ穴、
+/// 厚み 3、z = 0 から 3)。ナットのねじ山がボルトの溝に入る位相になるよう、軸の長さは 0.5 mm 刻みで決める。
+fn shouldered_bolt_and_nut(shaft: f64, length: f64) -> (Document, FeatureId, FeatureId) {
+    let mut builder = DocBuilder::new();
+    let mut sketch = SketchBuilder::xy();
+    let center = sketch.fixed_point(0.0, 0.0);
+    sketch.circle(center, "12 mm", 6.0);
+    let profile = builder.sketch("頭の輪郭", sketch);
+    let head = builder.feature(
+        EXTRUDE,
+        "頭",
+        Extrude {
+            profile: Some(profile),
+            distance: "4 mm".into(),
+            direction: Direction::Reverse,
+            ..Default::default()
+        },
+    );
+    // 足す押し出しは頭の中へ少し延ばして足すので、肩の面は z = 0 のまま
+    let mut sketch = SketchBuilder::xy();
+    let center = sketch.fixed_point(0.0, 0.0);
+    sketch.circle(center, &format!("{shaft} mm"), shaft / 2.0);
+    let profile = builder.sketch("軸の輪郭", sketch);
+    let bolt = builder.feature(
+        EXTRUDE,
+        "軸",
+        Extrude {
+            profile: Some(profile),
+            distance: format!("{length} mm"),
+            operation: Operation::Join,
+            target: Some(head),
+            op_manual: true,
+            ..Default::default()
+        },
+    );
+    let mut sketch = SketchBuilder::xy();
+    let center = sketch.fixed_point(0.0, 0.0);
+    sketch.circle(center, "10 mm", 5.0);
+    let profile = builder.sketch("ナットの輪郭", sketch);
+    let disc = builder.feature(
+        EXTRUDE,
+        "ナット",
+        Extrude {
+            profile: Some(profile),
+            distance: "3 mm".into(),
+            op_manual: true,
+            ..Default::default()
+        },
+    );
+    let mut sketch = SketchBuilder::new(kmb_sketch::SketchPlane::face(
+        disc,
+        format!("f{}:end", disc.0),
+    ));
+    let center = sketch.fixed_point(0.0, 0.0);
+    let at = builder.sketch("ナットの穴の位置", sketch);
+    let nut = builder.feature(
+        HOLE,
+        "ナットのねじ穴",
+        Hole {
+            points: vec![kmb_core::PointId(center.0)],
+            tap: Tap::Tapped,
+            size: Some("M6".into()),
+            form: thread::Form::Modeled,
+            ..Hole::new(disc, at)
+        },
+    );
+    (builder.finish("肩付きのボルトとナット"), bolt, nut)
+}
+
+#[test]
+fn modeled_threads_run_to_the_shoulder_so_a_nut_seats_against_it() {
+    let kernel = TestKernel::new();
+    if kernel.is_truck() {
+        kmb_contract::skip!("truck はらせんの掃引に対応していない");
+    }
+    let (shaft, length, clearance) = (5.8, 8.5, 0.2);
+    let (mut doc, bolt, nut) = shouldered_bolt_and_nut(shaft, length);
+    let report = doc.recompute(&registry(), &*kernel);
+    assert_ok(&report);
+    let face = kernel
+        .arc_edges(shape(&report, bolt))
+        .unwrap()
+        .into_iter()
+        .find(|e| {
+            e.arc
+                .as_ref()
+                .is_some_and(|a| (a.radius - shaft / 2.0).abs() < 1e-6)
+        })
+        .map(|e| e.faces[1].clone())
+        .unwrap();
+    let id = doc
+        .apply_edits(
+            "ねじ",
+            vec![kmb_core::Edit::Insert {
+                type_id: THREAD.into(),
+                name: "ねじ".into(),
+                data: json!({"target":bolt.0,"face":face,"size":"M6","form":"modeled",
+                    "clearance":format!("{clearance} mm")}),
+            }],
+        )
+        .unwrap()[0];
+    let report = doc.recompute(&registry(), &*kernel);
+    assert_ok(&report);
+    let bolt = shape(&report, id);
+    closed(&kernel, bolt);
+    // 溝が肩の面まで全周で同じ深さなら、削った量は軸の全長に山を切った量と同じ
+    let expected = PI * 36.0 * 4.0 + PI * (shaft / 2.0).powi(2) * length
+        - outer_removed(shaft, 6.0, 1.0, length, clearance);
+    let volume = kernel.volume(bolt).unwrap();
+    // 肩に当てたナットのねじ山がボルトに食い込まない
+    let nut = shape(&report, nut);
+    let nut_volume = kernel.volume(nut).unwrap();
+    let rest = kernel
+        .boolean(kmb_core::kernel::BooleanOp::Subtract, nut, bolt)
+        .unwrap();
+    let overlap = nut_volume - kernel.volume(rest).unwrap();
+    assert!(
+        (volume - expected).abs() < expected * 0.0002,
+        "肩の手前に切れ残り: {volume} / {expected}(ナットとの重なり {overlap} mm³)"
+    );
+    assert!(overlap.abs() < 1e-3, "ナットとボルトの重なり {overlap} mm³");
+}
