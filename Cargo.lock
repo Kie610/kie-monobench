@@ -2346,6 +2346,7 @@ dependencies = [
  "kmb-cad",
  "kmb-contract",
  "kmb-core",
+ "kmb-format",
  "kmb-interchange",
  "kmb-look",
  "kmb-sketch-solver",

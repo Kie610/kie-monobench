@@ -13,6 +13,7 @@
 //! 書き出せるが、歯の数とピッチの項目名を Fusion の文書で確かめていないので、形だけを書き、読む時は飛ばす。
 
 use crate::{Cutting, Extra, Preset, Tool, ToolKind, ToolLibrary, material};
+use kmb_format::csv;
 use serde_json::{Map, Value as Json, json};
 
 /// 読み込んだ結果。
@@ -507,17 +508,10 @@ pub fn to_csv(lib: &ToolLibrary) -> String {
         "Stepdown (tool_stepdown)",
         "Stepover (tool_stepover)",
     ];
-    let field = |s: String| {
-        if s.contains([',', '"', '\n']) {
-            format!("\"{}\"", s.replace('"', "\"\""))
-        } else {
-            s
-        }
-    };
     let opt = |v: Option<f64>| v.map(|v| round(v).to_string()).unwrap_or_default();
     let mut out = HEAD
         .iter()
-        .map(|h| field((*h).to_string()))
+        .map(|h| csv::text(h))
         .collect::<Vec<_>>()
         .join(",");
     out.push('\n');
@@ -537,31 +531,33 @@ pub fn to_csv(lib: &ToolLibrary) -> String {
         };
         for p in &t.presets {
             let c = &p.cutting;
+            // 名前・種類・単位・材料が文字の欄。名前と材料は利用者が書いた文字なので、表計算ソフトが
+            // 式にしないよう頭の記号を守る
             let row = [
-                t.number.to_string(),
-                t.name.clone(),
-                fusion_type(t.kind).into(),
-                "millimeters".into(),
-                p.material.clone(),
-                round(t.diameter).to_string(),
-                round(t.flute_length).to_string(),
-                opt(t.overall_length),
-                opt(t.neck_length),
-                opt(t.stickout),
-                round(t.shank()).to_string(),
-                t.flutes.to_string(),
-                opt(corner),
-                opt(taper),
-                opt(tip_angle),
-                opt(t.tip_diameter),
-                round(c.rpm).to_string(),
-                round(c.feed).to_string(),
-                round(c.plunge).to_string(),
-                round(c.chip_load(t.flutes)).to_string(),
-                round(c.stepdown).to_string(),
-                round(c.stepover * t.diameter).to_string(),
+                csv::number(&t.number.to_string()),
+                csv::text(&t.name),
+                csv::text(fusion_type(t.kind)),
+                csv::text("millimeters"),
+                csv::text(&p.material),
+                csv::number(&round(t.diameter).to_string()),
+                csv::number(&round(t.flute_length).to_string()),
+                csv::number(&opt(t.overall_length)),
+                csv::number(&opt(t.neck_length)),
+                csv::number(&opt(t.stickout)),
+                csv::number(&round(t.shank()).to_string()),
+                csv::number(&t.flutes.to_string()),
+                csv::number(&opt(corner)),
+                csv::number(&opt(taper)),
+                csv::number(&opt(tip_angle)),
+                csv::number(&opt(t.tip_diameter)),
+                csv::number(&round(c.rpm).to_string()),
+                csv::number(&round(c.feed).to_string()),
+                csv::number(&round(c.plunge).to_string()),
+                csv::number(&round(c.chip_load(t.flutes)).to_string()),
+                csv::number(&round(c.stepdown).to_string()),
+                csv::number(&round(c.stepover * t.diameter).to_string()),
             ];
-            out.push_str(&row.map(field).join(","));
+            out.push_str(&row.join(","));
             out.push('\n');
         }
     }
@@ -788,6 +784,22 @@ mod tests {
         let rows: usize = lib.tools.iter().map(|t| t.presets.len()).sum();
         assert_eq!(csv.lines().count(), rows + 1);
         assert!(csv.starts_with("Number (tool_number),Description (tool_description)"));
+    }
+
+    /// 確かめること: 工具の名前と材料の頭が式の記号なら `'` が付き、数の欄は数のまま書く。
+    #[test]
+    fn csv_guards_leading_formula_marks() {
+        let mut lib = ToolLibrary::starter();
+        lib.tools.truncate(1);
+        lib.tools[0].name = "=cmd|' /C calc'!A0".into();
+        lib.tools[0].presets.truncate(1);
+        lib.tools[0].presets[0].material = "-アルミ".into();
+        let csv = to_csv(&lib);
+        let row = csv.lines().nth(1).unwrap();
+        let cells: Vec<&str> = row.split(',').collect();
+        assert_eq!(cells[1], "'=cmd|' /C calc'!A0");
+        assert_eq!(cells[4], "'-アルミ");
+        assert_eq!(cells[0], lib.tools[0].number.to_string());
     }
 
     #[test]
