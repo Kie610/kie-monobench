@@ -225,6 +225,8 @@ impl Workspace {
                 self.replace_document(doc, Some(path.clone()));
                 self.wait();
                 self.save_noted(&format!("版 {} に戻した", v.number));
+                // 戻すのは計算も待つ操作なので、書き終えてから戻したことを知らせる
+                self.wait_saving();
                 self.win.message = Some(format!(
                     "版 {} を最新として戻しました(戻す前の形も版の履歴に残っています)",
                     v.number

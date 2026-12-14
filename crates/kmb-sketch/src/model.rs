@@ -768,7 +768,7 @@ impl ProjectionSource {
 
 /// スケッチ。読む時は [`SketchFile`] を通して古い書き方を読み替える。
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, from = "SketchFile")]
+#[serde(deny_unknown_fields, try_from = "SketchFile")]
 pub struct Sketch {
     #[serde(default, skip_serializing_if = "SketchPlane::is_xy")]
     pub plane: SketchPlane,
@@ -801,6 +801,11 @@ pub struct Sketch {
     #[serde(default, skip_serializing_if = "NextIds::is_unset")]
     pub next_ids: NextIds,
 }
+
+/// 要素と拘束の番号の上限。保存したスケッチの番号(次に配る番号の控えは 1 つ先まで)がこれを超えていれば
+/// 読まない。上限の近くの番号から足していくと型の範囲を越え、ほかの要素と同じ番号になるため
+/// (上限から型の最大までは、足していく分の余り)。
+pub const ID_LIMIT: u32 = u32::MAX / 2;
 
 /// 次に配る要素・拘束の番号。消した番号を使い回さないために持つ。0 は控えが無い
 /// (古いスケッチ)で、今ある最大+1 から数える。
@@ -846,8 +851,27 @@ struct SketchFile {
     next_ids: NextIds,
 }
 
-impl From<SketchFile> for Sketch {
-    fn from(f: SketchFile) -> Self {
+impl TryFrom<SketchFile> for Sketch {
+    type Error = String;
+
+    fn try_from(f: SketchFile) -> Result<Self, String> {
+        let over = |what: &str, id: u32, limit: u32| {
+            (id > limit).then(|| format!("スケッチの{what} {id} が上限 {limit} を超えています"))
+        };
+        let found = f
+            .entities
+            .iter()
+            .find_map(|e| over("要素の番号", e.id().0, ID_LIMIT))
+            .or_else(|| {
+                f.constraints
+                    .iter()
+                    .find_map(|c| over("拘束の番号", c.id.0, ID_LIMIT))
+            })
+            .or_else(|| over("次の要素の番号", f.next_ids.entity, ID_LIMIT + 1))
+            .or_else(|| over("次の拘束の番号", f.next_ids.constraint, ID_LIMIT + 1));
+        if let Some(why) = found {
+            return Err(why);
+        }
         let mut s = Sketch {
             plane: f.plane,
             offset: f.offset,
@@ -861,7 +885,7 @@ impl From<SketchFile> for Sketch {
             next_ids: f.next_ids,
         };
         s.upgrade();
-        s
+        Ok(s)
     }
 }
 

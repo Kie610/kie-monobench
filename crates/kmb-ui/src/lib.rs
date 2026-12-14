@@ -787,6 +787,7 @@ impl Workspace {
             // 何もしない間も次の自動保存の時に起きる(常には回さない)
             ui.ctx().request_repaint_after(wait);
         }
+        self.saving_tick(ui.ctx());
         self.elsewhere_tick(ui.ctx());
         let pref = self.win.layout.brightness.preference();
         if ui.ctx().options(|o| o.theme_preference) != pref {

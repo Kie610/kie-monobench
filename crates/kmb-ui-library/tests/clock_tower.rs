@@ -1,6 +1,6 @@
 //! 確かめること: 開始画面の「見本とはじめての手順」から見本「時計塔の機械」を開くと、再計算が誤り無く
-//! 終わる。作業空間をアニメーションに替えて「再生」を押し、少し進めて「止める」を押すと、止めた時刻で
-//! 時の針が分の軸の 1/12 だけ逆の向きに回っている。操作は MCP の ui_* の道具だけで行う。
+//! 終わる。作業空間をアニメーションに替えて「再生」を押し、画面の時刻を進めて「止める」を押すと、その分だけ
+//! 進んだ時刻で止まり、時の針が分の軸の 1/12 だけ逆の向きに回っている。操作は MCP の ui_* の道具だけで行う。
 
 use egui_kittest::Harness;
 use kmb_core::FeatureId;
@@ -103,21 +103,29 @@ fn the_clock_tower_sample_plays_and_the_hour_hand_follows_one_twelfth() {
     assert_eq!(h.state().report().error_count(), 0);
     let (minute, hand) = (feature(h.state(), "分の車"), feature(h.state(), "時の針"));
 
-    // アニメーションに替えて再生し、少し進めて止める
+    // アニメーションに替えて再生し、決めた時刻だけ進めて止める。再生の時計は画面の時刻で進むので、
+    // 押す間は画面の時刻を止めておく(実行機が混んで押す間に段の合計を過ぎると、再生が終わって
+    // 「止める」の所が「再生」に替わり、押すと再生し直す)
+    let steps = kmb_interchange::animation::steps(h.state().document().data());
+    let total = kmb_interchange::animation::duration(&steps);
+    let forward = total * 0.3;
     click(&mut h, &dir.0, "作業空間: 設計");
     click(&mut h, &dir.0, "アニメーション");
+    let now = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(now);
     click(&mut h, &dir.0, "再生");
-    // 段は 20 秒なので、押してすぐ止めれば途中で止まる
     assert!(h.state().is_animation_playing());
+    let start = h.state().animation_time();
+    h.input_mut().time = Some(now + forward);
+    h.run_steps(2);
     click(&mut h, &dir.0, "止める");
     assert!(!h.state().is_animation_playing());
     let t = h.state().animation_time();
-    let data = h.state().document().data();
-    let steps = kmb_interchange::animation::steps(data);
     assert!(
-        t > 0.0 && t < kmb_interchange::animation::duration(&steps),
-        "途中で止まる: {t} 秒"
+        (t - (start + forward)).abs() < 1e-9 && t > 0.0 && t < total,
+        "再生で画面の時刻の分だけ進み、途中で止まる: {start} 秒から {t} 秒"
     );
+    let data = h.state().document().data();
 
     // 止めた時刻の置き方: 時の針は分の車の 1/12 だけ逆に回る
     let modules = kmb_bundle::modules();

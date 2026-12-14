@@ -11,7 +11,7 @@ mod flush;
 mod inspect;
 pub mod plane;
 mod point_ref;
-pub use point_ref::{PointRef, point_choices};
+pub use point_ref::{EndPoint, PointRef, point_choices, point_end_field};
 pub mod prism;
 pub mod regions;
 pub mod stop_at;

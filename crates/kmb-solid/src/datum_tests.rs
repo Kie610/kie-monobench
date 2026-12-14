@@ -781,3 +781,28 @@ fn an_extrude_stops_at_a_datum_plane_and_follows_its_distance() {
         status(&mut doc, &*k, post)
     );
 }
+
+/// 確かめること: 前の版で同じ名前の作業平面が 2 つ並んだ文書でも、スケッチは番号で結んだ方の平面に
+/// 載り、名前の並びで別の平面へ移らない(どちらの平面の距離を変えても、付いて来るのは結んだ方だけ)。
+#[test]
+fn planes_with_the_same_name_keep_their_own_sketches() {
+    let k = SmlibKernel::new();
+    let mut b = DocBuilder::new();
+    b.param("low", "10 mm");
+    b.param("high", "30 mm");
+    let first = b.feature(DATUM_PLANE, "作業平面1", offset(Base::Xy, "low"));
+    let second = b.feature(DATUM_PLANE, "作業平面1", offset(Base::Xy, "high"));
+    let on_second = sketch_on(&mut b, second);
+    let on_first = sketch_on(&mut b, first);
+    let mut doc = b.finish("同じ名前の作業平面");
+    let names: Vec<&str> = doc.data().features[..2]
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(names, ["作業平面1", "作業平面1"]);
+    assert!(near(point(&mut doc, &k, on_second), [5.0, 0.0, 30.0]));
+    assert!(near(point(&mut doc, &k, on_first), [5.0, 0.0, 10.0]));
+    set_param(&mut doc, "high", "40 mm");
+    assert!(near(point(&mut doc, &k, on_second), [5.0, 0.0, 40.0]));
+    assert!(near(point(&mut doc, &k, on_first), [5.0, 0.0, 10.0]));
+}

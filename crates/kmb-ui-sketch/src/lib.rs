@@ -1955,6 +1955,8 @@ mod cursor_readout_tests;
 #[cfg(test)]
 mod datum_axis_ui_tests;
 #[cfg(test)]
+mod fillet_3d_ui_tests;
+#[cfg(test)]
 mod freedom_ui_tests;
 #[cfg(test)]
 mod plane_frame_tests;

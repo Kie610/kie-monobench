@@ -1,5 +1,6 @@
 //! 確かめること: 形の上のいちばん近い点(面・ボディ全体・辺)が式の値に合い、点の内外が穴・角の
-//! 近く・面の上で正しく分かれる。面のボディの内外は断る。
+//! 近く・面の上で正しく分かれる。面のボディの内外は断る。面の面積(円柱・穴の開いた平面・球)は
+//! 形そのもので求めた値が式の値に合う。
 use kmb_contract::kernel::{plate_profile, rect_loop};
 use kmb_core::kernel::*;
 use kmb_kernel_smlib::*;
@@ -90,4 +91,53 @@ fn a_sheet_has_no_inside() {
         .closest_point(sheet, &ShapePart::Body, [1.0, 1.0, 1.0])
         .unwrap();
     assert!(near(c.point, [1.0, 1.0, 0.0]), "{c:?}");
+}
+
+#[test]
+fn the_area_of_a_face_is_measured_on_the_true_shape() {
+    use std::f64::consts::PI;
+    let k = SmlibKernel::new();
+    let h = plate(&k);
+    let close = |got: f64, want: f64| {
+        assert!((got - want).abs() < 1e-6 * want, "{got} vs {want}");
+    };
+    // 穴の壁(半径 4・高さ 10)と、穴の開いた上の面(60×40 − π·4²)
+    close(k.face_area(h, "f1:side:e9").unwrap(), 2.0 * PI * 4.0 * 10.0);
+    close(k.face_area(h, "f1:end").unwrap(), 2400.0 - PI * 16.0);
+    assert!(k.face_area(h, "f1:none").is_err());
+    // 半径 6 の球(半円を軸まわりに一周)
+    let half = Profile {
+        plane: Plane::XY,
+        regions: vec![Region {
+            outer: ProfileLoop {
+                edges: vec![
+                    ProfileEdge {
+                        curve: None,
+                        name: "e1".into(),
+                        segment: Segment::Arc {
+                            center: [0.0, 0.0],
+                            radius: 6.0,
+                            start: -PI / 2.0,
+                            end: PI / 2.0,
+                        },
+                        reversed: false,
+                    },
+                    ProfileEdge {
+                        curve: None,
+                        name: "e2".into(),
+                        segment: Segment::Line {
+                            a: [0.0, 6.0],
+                            b: [0.0, -6.0],
+                        },
+                        reversed: false,
+                    },
+                ],
+            },
+            holes: vec![],
+        }],
+    };
+    let s = k
+        .revolve(&half, [0.0; 3], [0.0, 1.0, 0.0], 2.0 * PI, "f2")
+        .unwrap();
+    close(k.face_area(s, "f2:side:e1").unwrap(), 4.0 * PI * 36.0);
 }

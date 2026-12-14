@@ -1,4 +1,4 @@
-//! `kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]...`。MCP クライアントの設定に、
+//! `kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]... [--max-request <MB>]`。MCP クライアントの設定に、
 //! このコマンドを登録して使う。AI が読み書きできるのは、作業フォルダと `--allow` のフォルダと、
 //! 人が画面で開いている文書のフォルダだけ。
 
@@ -13,6 +13,7 @@ async fn main() -> ExitCode {
     let mut args = kmb_session::startup::launch_args().into_iter();
     let mut root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut allow: Vec<PathBuf> = Vec::new();
+    let mut max_line = kmb_mcp::line_cap::MAX_LINE;
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--allow") => match args.next() {
@@ -29,9 +30,23 @@ async fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             },
+            // 1 つの頼みの大きさの上限(MB)。超えた頼みは読まずに入力の誤りを答える
+            Some("--max-request") => {
+                match args
+                    .next()
+                    .and_then(|v| v.to_str().and_then(|v| v.parse::<usize>().ok()))
+                    .filter(|mb| (1..=1024).contains(mb))
+                {
+                    Some(mb) => max_line = mb << 20,
+                    None => {
+                        eprintln!("--max-request の後に 1〜1024 の MB を書いてください");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             Some("--help" | "-h") => {
                 println!(
-                    "kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]...  標準入出力で MCP サーバとして動く"
+                    "kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]... [--max-request <MB>(既定 16)]  標準入出力で MCP サーバとして動く"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -48,7 +63,11 @@ async fn main() -> ExitCode {
     // ログとクラッシュ報告を手元に残す(送信しない)。残せなくても動く
     let data_dir = kmb_session::default_data_dir();
     kmb_session::logging::init(data_dir.as_deref(), "kmb-mcp");
-    log::info!("作業フォルダ {}、許すフォルダ {allow:?}", root.display());
+    log::info!(
+        "作業フォルダ {}、許すフォルダ {allow:?}、頼みの上限 {} MB",
+        root.display(),
+        max_line >> 20
+    );
     let _crash = data_dir.as_deref().and_then(|d| {
         kmb_session::crash::install(d, "kmb-mcp")
             .map_err(|e| eprintln!("クラッシュ報告を残せません: {e}"))
@@ -67,9 +86,9 @@ async fn main() -> ExitCode {
     kmb_session::apply_user_settings(session.modules());
     let server = kmb_mcp::Server::new(session);
     // 標準出力は MCP の通信に使うので、ログは標準エラーへ
-    // 改行の無い大きすぎる送り物で記憶を食い尽くさない(10-24 m3)
+    // 大きすぎる送り物で記憶を食い尽くさない。超えた頼みには入力の誤りを答える
     let (stdin, stdout) = rmcp::transport::stdio();
-    let stdin = kmb_mcp::line_cap::LineCap::new(stdin, kmb_mcp::line_cap::MAX_LINE);
+    let stdin = kmb_mcp::line_cap::LineCap::new(stdin, max_line);
     match server.serve((stdin, stdout)).await {
         Ok(running) => {
             if let Err(e) = running.waiting().await {

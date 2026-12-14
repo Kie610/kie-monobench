@@ -97,6 +97,7 @@ cad.move_points	kmb-cad-modify
 cad.move_to	kmb-cad-modify
 cad.pattern_axis	kmb-cad-pattern
 cad.pattern_axis2	kmb-cad-pattern
+cad.pattern_axis_point	kmb-cad-pattern
 cad.pattern_split_copies	kmb-cad-pattern
 cad.revolve	kmb-cad-revolve
 cad.revolve_axis	kmb-cad-revolve

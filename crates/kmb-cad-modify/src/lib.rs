@@ -10,9 +10,8 @@ pub mod split;
 pub use face_edit::{
     DELETE_FACES, DRAFT, DRAFT_PLANE, DeleteFaces, Draft, REPLACE_FACE, ReplaceFace,
 };
-pub use move_body::{
-    EndPoint, MOVE, MOVE_AXIS, MOVE_FROM, MOVE_POINTS, MOVE_TO, MoveBody, MoveMode,
-};
+pub use kmb_cad::EndPoint;
+pub use move_body::{MOVE, MOVE_AXIS, MOVE_FROM, MOVE_POINTS, MOVE_TO, MoveBody, MoveMode};
 pub use offset::{OFFSET_FACES, OffsetFaces};
 pub use scale::{SCALE, ScaleBody, ScaleMode};
 pub use split::{SPLIT, SPLIT_PART, SPLIT_PLANE, Split, SplitPart};

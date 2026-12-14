@@ -11,6 +11,10 @@ use crate::theme;
 impl Workspace {
     /// 今のタブの文書のファイルが、ほかで書き換えられたかを確かめ、札の出し入れを決める。
     pub(crate) fn check_elsewhere(&mut self) {
+        // 裏で保存を書いている間は、自分の書き込みをほかの書き換えと見違えるので確かめない
+        if self.cur.saving.is_some() {
+            return;
+        }
         let changed = self.cur.work.changed_elsewhere();
         if changed && !self.cur.elsewhere {
             log::info!(
