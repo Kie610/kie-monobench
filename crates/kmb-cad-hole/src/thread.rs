@@ -809,10 +809,13 @@ pub(crate) fn cut_modeled(
     let (vertices, half, run_radial) = groove(&c, size, clearance)?;
     let p = size.pitch;
     let run_length = if end == End::RunOut { p / 4.0 } else { 0.0 };
-    let maximum = if through {
+    // おねじの奥がへこんだ端(肩)なら、山を肩の面まで通せる。めねじの止まり穴は奥が穴の底なので通さない
+    let shoulder = !through && !c.internal;
+    let short_of_end = full - run_length - half;
+    let maximum = if through || shoulder {
         full
     } else {
-        full - run_length - half
+        short_of_end
     };
     let length = length.unwrap_or(maximum);
     if !length.is_finite() || length <= 0.0 || (!through && length > maximum + 1e-6) {
@@ -828,7 +831,16 @@ pub(crate) fn cut_modeled(
             num(full)
         )));
     }
-    let distance = if escape { full + p } else { length };
+    // 肩の手前で止めると溝の幅が肩に掛かる長さなら、肩の面まで全周で同じ深さに切る(切れ残りを作らず、
+    // ナットが肩まで入る)。溝は肩の先まで回し、肩の面で切りそろえる
+    let to_shoulder = shoulder && length > short_of_end + 1e-6;
+    let distance = if escape {
+        full + p
+    } else if to_shoulder {
+        full + p + half
+    } else {
+        length
+    };
     let turns = (distance + p) / p;
     let radial = k::normalize(k::cross(
         axis,
@@ -868,14 +880,50 @@ pub(crate) fn cut_modeled(
         left: hand == Hand::Left,
         spans: vec![k::HelixSpan { turns, pitch: p }],
         blend: 0.0,
-        run_out: (end == End::RunOut && !escape).then_some(k::HelixRun {
+        run_out: (end == End::RunOut && !escape && !to_shoulder).then_some(k::HelixRun {
             turns: 0.25,
             radial: if c.internal { -run_radial } else { run_radial },
         }),
     };
-    let tool = kernel
+    let mut tool = kernel
         .helical_sweep(&profile, &helix, tag)
         .map_err(kernel_err)?;
+    if to_shoulder {
+        // 肩の面から始まりの側へ、溝の道具をすべて含む円柱で切りそろえる
+        let face = k::Plane {
+            origin: k::add(start, k::scale(axis, full)),
+            x_axis: radial,
+            y_axis: k::cross(axis, radial),
+        };
+        let reach = vertices.iter().map(|v| v[0]).fold(0.0, f64::max) + p;
+        let keep = kernel
+            .extrude(
+                &k::Profile {
+                    plane: face,
+                    regions: vec![k::Region {
+                        outer: k::ProfileLoop {
+                            edges: vec![k::ProfileEdge {
+                                curve: None,
+                                name: "shoulder".into(),
+                                segment: k::Segment::Circle {
+                                    center: [0.0, 0.0],
+                                    radius: reach,
+                                },
+                                reversed: false,
+                            }],
+                        },
+                        holes: vec![],
+                    }],
+                },
+                -(full + 2.0 * p + half),
+                0.0,
+                &format!("{tag}:shoulder"),
+            )
+            .map_err(kernel_err)?;
+        tool = kernel
+            .boolean(k::BooleanOp::Intersect, tool, keep)
+            .map_err(kernel_err)?;
+    }
     let result = kernel
         .boolean(k::BooleanOp::Subtract, body, tool)
         .map_err(kernel_err)?;
@@ -1074,7 +1122,7 @@ pub fn register(reg: &mut Registry) {
                     .help("空ならメートルの呼びを優先。インチ・管用は呼び径(めねじは下穴も)と面の径の差が 0.001 mm 未満の時だけ選ぶ。一覧は面の径に近い順")
                     .suggest_own("sizes"),
             )
-            .field(Field::opt_expr("length", "長さ").length().help("空なら面の全長。形を作る時は端の余裕を残した最大長さ(突き抜ける時は全長)"))
+            .field(Field::opt_expr("length", "長さ").length().help("空なら面の全長。形を作る時、おねじは肩の面まで山を切り、止まり穴のめねじは奥の余裕を残した最大長さ"))
             .field(Field::choice(
                 "hand",
                 "方向",
