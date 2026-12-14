@@ -3,7 +3,7 @@
 use crate::{body_of, kernel_err, output};
 use kmb_core::kernel::{self as k, P3};
 use kmb_core::{
-    Context, EvalCtx, EvalError, FeatureId, HandleChoice, InputRef, Payload, PointId, Points,
+    Context, EvalCtx, EvalError, FeatureId, Field, HandleChoice, InputRef, Payload, PointId, Points,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -120,6 +120,73 @@ impl PointRef {
             Self::Datum { .. } | Self::Sketch { .. } => None,
         }
     }
+}
+
+/// 座標か点の参照で決める点(移動の点から点の端、円形パターンの軸の通る点)。`At` は座標の欄で決める
+/// (前から保存していた文書の形。鍵が無ければこれ)。`Pick` は欄で「クリックで選ぶ」を選んだだけで、
+/// まだ点が無い。ほかは点の参照で、再計算のたびに位置を読み直す(寸法を変えると付いて来る)。参照が
+/// 切れたら座標へ戻さず誤りにする。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EndPoint {
+    #[default]
+    At,
+    Pick,
+    #[serde(untagged)]
+    Ref(PointRef),
+}
+
+impl EndPoint {
+    pub fn is_at(&self) -> bool {
+        *self == EndPoint::At
+    }
+
+    /// 点の参照なら、その位置を読む出力。
+    pub fn input(&self) -> Option<InputRef> {
+        match self {
+            EndPoint::Ref(r) => Some(r.input()),
+            _ => None,
+        }
+    }
+
+    /// 点の位置。`coords` は座標の欄、`what` は点の説明(「元の点」「軸の通る点」など。右クリックの
+    /// 「{what}を選ぶ」で選び直せる)。
+    pub fn resolve(
+        &self,
+        ctx: &EvalCtx<'_>,
+        coords: Option<P3>,
+        what: &str,
+    ) -> Result<P3, EvalError> {
+        match self {
+            EndPoint::At => coords
+                .ok_or_else(|| EvalError::InvalidData(format!("{what}の座標を入れてください"))),
+            EndPoint::Pick => Err(EvalError::InvalidData(format!(
+                "{what}をまだ選んでいません。右クリックの「{what}を選ぶ」で、ボディの角・円の中心・辺の中点・スケッチの点・作業点をクリックしてください"
+            ))),
+            EndPoint::Ref(r) => r.resolve(ctx),
+        }
+    }
+}
+
+/// [`EndPoint`] を選ぶ欄(`key` は `…_ref.kind`)。参照の種類はクリックで選んだ時だけ入るので、欄では隠す。
+pub fn point_end_field(key: &str, label: &str) -> Field {
+    let mut f = Field::choice(
+        key,
+        label,
+        &[
+            ("at", "座標で指定"),
+            ("pick", "クリックで選ぶ"),
+            ("vertex", "ボディの角"),
+            ("center", "円の中心"),
+            ("midpoint", "辺の中点"),
+            ("sketch", "スケッチの点"),
+            ("datum", "作業点"),
+        ],
+    );
+    for hidden in ["vertex", "center", "midpoint", "sketch", "datum"] {
+        f = f.hide_choice(hidden);
+    }
+    f
 }
 
 fn same(f: &[String; 2], faces: &[String; 2]) -> bool {

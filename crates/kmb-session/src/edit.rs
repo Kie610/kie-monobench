@@ -375,15 +375,24 @@ pub fn set_field(
     ))
 }
 
-/// 機能の名前を変える。
-pub fn rename_feature(data: &DocumentData, id: FeatureId, name: &str) -> Transaction {
-    Transaction::new(
+/// 機能の名前を変える。別の機能と同じ名前なら断る(名前で機能を見分ける人が取り違えないように)。
+pub fn rename_feature(
+    data: &DocumentData,
+    id: FeatureId,
+    name: &str,
+) -> Result<Transaction, String> {
+    if data.features.iter().any(|f| f.id != id && f.name == name) {
+        return Err(format!(
+            "同じ名前の機能「{name}」が既にあります(別の名前にしてください)"
+        ));
+    }
+    Ok(Transaction::new(
         format!("{}の名前を {name} に変更", feature_name(data, id)),
         vec![Op::RenameFeature {
             id,
             name: name.into(),
         }],
-    )
+    ))
 }
 
 /// ボディ(最初に作った機能 `root`)の名前を変える。空なら「ボディN」に戻す。

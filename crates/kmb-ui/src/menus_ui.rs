@@ -339,8 +339,13 @@ impl Workspace {
             return false;
         }
         log::info!("機能の名前を変える: {} → {name}", f.name);
-        let tx = edit::rename_feature(self.cur.work.doc().data(), id, name);
-        self.apply(tx)
+        match edit::rename_feature(self.cur.work.doc().data(), id, name) {
+            Ok(tx) => self.apply(tx),
+            Err(e) => {
+                self.win.message = Some(e);
+                false
+            }
+        }
     }
 
     /// 機能の名前を変える窓を開く(右クリックの「名前変更」)。

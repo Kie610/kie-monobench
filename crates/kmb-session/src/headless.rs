@@ -850,6 +850,14 @@ impl Headless {
             d.fill_create_defaults(&mut data);
         }
         self.check_data(type_id, &data)?;
+        // 指定した名前が別の機能と重なれば断る(名前で機能を見分ける人が取り違えないように)
+        if let Some(n) = name
+            && self.doc.data().features.iter().any(|f| f.name == n)
+        {
+            return Err(format!(
+                "同じ名前の機能「{n}」が既にあります(別の名前にしてください)"
+            ));
+        }
         let name = name.map_or_else(|| self.new_feature_name(type_id), String::from);
         // 続けて足す種類(ボディの分割の残りの側など)があれば、同じ取り消し単位で足す
         let companion = self
@@ -890,7 +898,8 @@ impl Headless {
     }
 
     /// 種類 `type_id` の機能を足す時の名前(画面と同じく「押し出し3」のように、種類の名前に
-    /// その種類の数 + 1 を付ける。種類の名前が無ければ種類の ID)。
+    /// その種類の数 + 1 を付ける。種類の名前が無ければ種類の ID)。その名前の機能が既にあれば
+    /// (前の物を消した後など)、数を空くまで増やす([`kmb_core::numbered_name`])。
     pub fn new_feature_name(&self, type_id: &str) -> String {
         let label = self
             .modules
@@ -904,7 +913,10 @@ impl Headless {
             .iter()
             .filter(|f| f.type_id == type_id)
             .count();
-        format!("{label}{}", n + 1)
+        let features = &self.doc.data().features;
+        kmb_core::numbered_name(&format!("{label}{}", n + 1), |t| {
+            features.iter().any(|f| f.name == t)
+        })
     }
 
     /// 機能 `ids` を名前 `name` のグループにする(続いていなければ理由を返す)。

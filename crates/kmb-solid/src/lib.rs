@@ -102,6 +102,7 @@ mod moved_reference_tests;
 mod multi_pick_tests;
 mod occurrence_tests;
 mod origin_tests;
+mod pattern_axis_point_tests;
 mod pattern_tests;
 mod point_loft_tests;
 mod segment_tests;

@@ -20,37 +20,6 @@ pub const MOVE_FROM: &str = "cad.move_from";
 /// 点から点の先の点を、同じくクリックで選ぶ操作。
 pub const MOVE_TO: &str = "cad.move_to";
 
-/// 点から点の端の点(`from_ref`・`to_ref`)。`At` は座標の欄(`from_point`・`to_point`)で決める
-/// (前から保存していた文書の形。鍵が無ければこれ)。`Pick` は欄で「クリックで選ぶ」を選んだだけで、
-/// まだ点が無い。ほかは点の参照で、参照が切れたら座標へ戻さず誤りにする。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum EndPoint {
-    #[default]
-    At,
-    Pick,
-    #[serde(untagged)]
-    Ref(PointRef),
-}
-
-impl EndPoint {
-    pub fn is_at(&self) -> bool {
-        *self == EndPoint::At
-    }
-
-    /// 端の点の位置。`coords` は座標の欄、`what` は「元の点」か「先の点」。
-    fn resolve(&self, ctx: &EvalCtx<'_>, coords: Option<P3>, what: &str) -> Result<P3, EvalError> {
-        match self {
-            EndPoint::At => coords
-                .ok_or_else(|| EvalError::InvalidData(format!("{what}の座標を入れてください"))),
-            EndPoint::Pick => Err(EvalError::InvalidData(format!(
-                "{what}をまだ選んでいません。右クリックの「{what}を選ぶ」で、ボディの角・円の中心・辺の中点・スケッチの点・作業点をクリックしてください"
-            ))),
-            EndPoint::Ref(r) => r.resolve(ctx),
-        }
-    }
-}
-
 /// 動かし方。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -249,26 +218,9 @@ impl Feature for MoveBody {
     }
 }
 
-/// 端の点の欄。参照の種類はクリックで選んだ時だけ入るので、欄では隠す。
+/// 端の点の欄(点から点の時だけ使う)。
 fn end_choice(key: &str, label: &str) -> Field {
-    let mut f = Field::choice(
-        key,
-        label,
-        &[
-            ("at", "座標で指定"),
-            ("pick", "クリックで選ぶ"),
-            ("vertex", "ボディの角"),
-            ("center", "円の中心"),
-            ("midpoint", "辺の中点"),
-            ("sketch", "スケッチの点"),
-            ("datum", "作業点"),
-        ],
-    )
-    .only("mode", "point_to_point", "translate");
-    for hidden in ["vertex", "center", "midpoint", "sketch", "datum"] {
-        f = f.hide_choice(hidden);
-    }
-    f
+    kmb_cad::point_end_field(key, label).only("mode", "point_to_point", "translate")
 }
 
 pub fn register(reg: &mut Registry) {

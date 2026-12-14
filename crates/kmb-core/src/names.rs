@@ -22,9 +22,38 @@ pub fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("どこかで空く")
 }
 
+/// 機能の名前の付け方。`name` が空いていればそのまま。使っていて、名前が「作業平面2」のように数で
+/// 終わるなら、その数を空くまで増やす(消した後に足しても「作業平面2」を 2 つ並べない)。数で終わらな
+/// ければ [`unique_name`] と同じく `名前 (2)` … にする。`taken` は名前が使われているか。
+pub fn numbered_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(name) {
+        return name.to_string();
+    }
+    let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (base, n) = name.split_at(name.len() - digits);
+    match n.parse::<u64>() {
+        Ok(n) if !base.is_empty() => (n + 1..)
+            .map(|k| format!("{base}{k}"))
+            .find(|c| !taken(c))
+            .expect("どこかで空く"),
+        _ => unique_name(name, taken),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::unique_name;
+    use super::{numbered_name, unique_name};
+
+    #[test]
+    fn feature_names_bump_the_trailing_number() {
+        let taken = ["作業平面1", "作業平面2", "作業平面3", "ボディ"];
+        let used = |n: &str| taken.contains(&n);
+        assert_eq!(numbered_name("作業平面4", used), "作業平面4");
+        assert_eq!(numbered_name("作業平面2", used), "作業平面4");
+        assert_eq!(numbered_name("ボディ", used), "ボディ (2)");
+        // 数だけの名前は数を名前の一部と見る
+        assert_eq!(numbered_name("7", |n| n == "7"), "7 (2)");
+    }
 
     #[test]
     fn numbers_follow_the_base_name() {
