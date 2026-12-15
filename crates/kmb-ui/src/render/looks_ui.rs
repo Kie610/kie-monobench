@@ -425,7 +425,8 @@ impl Workspace {
                 .flat_map(|m| m.face_names.iter())
                 .collect();
             for (face, a) in m {
-                if !names.contains(&face) {
+                // 割った機能が無くなった切れ端も、描かないので見つからない面に数える
+                if !names.contains(&face) || !all.face_live(data, *root, face) {
                     *out.entry(a.clone()).or_default() += 1;
                 }
             }

@@ -6,6 +6,8 @@
 //! (`render.appearances`。レンダリングのモジュール kmb-io-render が名乗る)に入る。
 //! 面の外観は、ボディ(最初に作った機能)と面の名前の組に付ける。面の名前は形を作り直しても
 //! 同じなので、寸法を変えても付いたまま。面が無くなっても別の面に付け替えない(見つからない面として残す)。
+//! 割れた面の切れ端(`元#番号`)の番号は割れ方で振り直されるので、切れ端には割った機能も覚え
+//! ([`Appearances::split_by`])、その機能を消す・止めた間は同じ名前の別の切れ端を塗らない。
 //! 塗る順は、面の外観、ボディの外観、部品の外観、物理材料の色。
 
 use crate::material::{self, Finish, Grain};
@@ -47,6 +49,12 @@ pub struct Appearances {
     /// 面の外観。鍵はボディ(最初に作った機能)、その中は面の名前 → 外観の名前
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub faces: BTreeMap<FeatureId, BTreeMap<String, String>>,
+    /// 面の切れ端に外観を付けた時の、その切れ端を割った機能。鍵はボディ(最初に作った機能)、その中は
+    /// 面の名前 → 機能。切れ端の名前(`元#番号`)は割れ方で振り直されるので、割った機能を消す・止めると
+    /// 同じ名前が別の切れ端に付く。その間は色を描かない(文書には残し、機能を戻せば色も戻る)。
+    /// 前の版の文書の面には無い(前と同じく名前だけで引く)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub split_by: BTreeMap<FeatureId, BTreeMap<String, FeatureId>>,
     /// ボディの外観。鍵はボディ(最初に作った機能)。無いボディは部品の外観、無ければ材料の色
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bodies: BTreeMap<FeatureId, String>,
@@ -70,6 +78,7 @@ impl SectionType for Appearances {
     fn is_empty(&self) -> bool {
         self.defs.is_empty()
             && self.faces.is_empty()
+            && self.split_by.is_empty()
             && self.bodies.is_empty()
             && self.components.is_empty()
             && self.rest.is_empty()
@@ -239,6 +248,83 @@ impl Appearances {
         self.faces.get(&root)?.get(face).map(String::as_str)
     }
 
+    /// ボディ `root` の面 `face` の外観を今描くか。切れ端を割った機能([`Self::split_by`])が文書から
+    /// 消えたか止めてあれば描かない(同じ名前の切れ端は別の機能が割った別の面)。
+    pub fn face_live(&self, data: &DocumentData, root: FeatureId, face: &str) -> bool {
+        match self.split_by.get(&root).and_then(|m| m.get(face)) {
+            Some(by) => data.feature(*by).is_some_and(|f| !f.suppressed),
+            None => true,
+        }
+    }
+
+    /// ボディ `root` の面の外観のうち、今描く物(面の名前、外観の名前。[`Self::face_live`])。
+    pub fn live_faces<'a>(
+        &'a self,
+        data: &'a DocumentData,
+        root: FeatureId,
+    ) -> impl Iterator<Item = (&'a String, &'a String)> + 'a {
+        self.faces
+            .get(&root)
+            .into_iter()
+            .flatten()
+            .filter(move |(f, _)| self.face_live(data, root, f))
+    }
+
+    /// ボディ `root` の面 `face` の外観を `name` にする。`None` なら外す。`by` は面が切れ端の時に
+    /// それを割った機能([`Self::split_by`])。
+    pub fn set_face(
+        &mut self,
+        root: FeatureId,
+        face: &str,
+        name: Option<&str>,
+        by: Option<FeatureId>,
+    ) {
+        match name {
+            Some(n) => {
+                self.faces
+                    .entry(root)
+                    .or_default()
+                    .insert(face.to_string(), n.to_string());
+                match by {
+                    Some(by) => {
+                        self.split_by
+                            .entry(root)
+                            .or_default()
+                            .insert(face.to_string(), by);
+                    }
+                    None => self.forget_split(root, face),
+                }
+            }
+            None => {
+                if let Some(m) = self.faces.get_mut(&root) {
+                    m.remove(face);
+                    if m.is_empty() {
+                        self.faces.remove(&root);
+                    }
+                }
+                self.forget_split(root, face);
+            }
+        }
+    }
+
+    fn forget_split(&mut self, root: FeatureId, face: &str) {
+        if let Some(m) = self.split_by.get_mut(&root) {
+            m.remove(face);
+            if m.is_empty() {
+                self.split_by.remove(&root);
+            }
+        }
+    }
+
+    /// 面の外観の無くなった面の [`Self::split_by`] を捨てる(外観を消した後に呼ぶ)。
+    pub fn tidy_split_by(&mut self) {
+        let faces = &self.faces;
+        self.split_by.retain(|root, m| {
+            m.retain(|f, _| faces.get(root).is_some_and(|n| n.contains_key(f)));
+            !m.is_empty()
+        });
+    }
+
     /// `base` を元にした、まだ使われていない名前(「アルミ (2)」のように番号を付ける。決まりは [`kmb_core::unique_name`])。
     pub fn free_name(&self, base: &str) -> String {
         let taken = |n: &str| self.def(n).is_some() || material::library_look(n).is_some();
@@ -320,6 +406,36 @@ mod tests {
         a.defs.push(d);
         assert!(a.resolve("板 (2)").unwrap().finish.grain.is_some());
         assert_eq!(a.free_name("板"), "板 (3)");
+    }
+
+    #[test]
+    fn a_piece_is_kept_but_not_drawn_while_its_splitter_is_gone() {
+        let mut data = DocumentData::default();
+        let mut a = Appearances::default();
+        let (root, by) = (FeatureId(1), FeatureId(5));
+        a.set_face(root, "f1:start#1", Some("赤"), Some(by));
+        a.set_face(root, "f1:end", Some("青"), None);
+        // 割った機能 5 が文書に無い: 切れ端は描かず、ほかの面は描く
+        assert!(!a.face_live(&data, root, "f1:start#1"));
+        let live: Vec<_> = a.live_faces(&data, root).map(|(f, _)| f.as_str()).collect();
+        assert_eq!(live, vec!["f1:end"]);
+        // 割った機能がある間は描く。止めると描かない
+        data.features.push(
+            serde_json::from_value(
+                serde_json::json!({"id": by.0, "type_id": "x", "name": "溝", "data": null}),
+            )
+            .unwrap(),
+        );
+        assert!(a.face_live(&data, root, "f1:start#1"));
+        data.features[0].suppressed = true;
+        assert!(!a.face_live(&data, root, "f1:start#1"));
+        // 外すと覚えた機能も捨てる。外観を消した後の片付けも同じ
+        a.set_face(root, "f1:start#1", None, None);
+        assert!(a.split_by.is_empty());
+        a.set_face(root, "f1:start#1", Some("赤"), Some(by));
+        a.faces.get_mut(&root).unwrap().remove("f1:start#1");
+        a.tidy_split_by();
+        assert!(a.split_by.is_empty());
     }
 
     #[test]

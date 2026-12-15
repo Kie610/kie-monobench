@@ -124,22 +124,8 @@ fn apply(cx: &Context<'_>, name: Option<&str>) -> Result<Outcome, kmb_core::Prob
         let before = looks::of(cx.data);
         let mut all = before.clone();
         for (root, f) in &faces {
-            match &name {
-                Some(n) => {
-                    all.faces
-                        .entry(*root)
-                        .or_default()
-                        .insert(f.clone(), n.clone());
-                }
-                None => {
-                    if let Some(m) = all.faces.get_mut(root) {
-                        m.remove(f);
-                        if m.is_empty() {
-                            all.faces.remove(root);
-                        }
-                    }
-                }
-            }
+            let by = name.as_ref().and_then(|_| split_by(cx, *root, f));
+            all.set_face(*root, f, name.as_deref(), by);
         }
         if all == before {
             return Err("外観の付いた面がありません".into());
@@ -256,6 +242,30 @@ fn picked_faces(cx: &Context<'_>) -> Result<Vec<(FeatureId, String)>, String> {
         }
     }
     Ok(out)
+}
+
+/// 面 `face` が割れた面の切れ端(名前が `#番号` で終わる)なら、ボディ `root` の中でその名前の面を
+/// 最初に作った機能(切れ端に割った機能。[`Appearances::split_by`])。切れ端の番号は割れ方で振り
+/// 直されるので、割った機能を消した後に同じ名前の別の切れ端へ色を移さないために覚えておく。
+fn split_by(cx: &Context<'_>, root: FeatureId, face: &str) -> Option<FeatureId> {
+    let (_, tail) = face.rsplit_once('#')?;
+    if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    cx.report.features.iter().find_map(|r| {
+        let kmb_core::FeatureStatus::Ok { outputs, .. } = &r.status else {
+            return None;
+        };
+        let Some(kmb_core::Value::Shape(h)) = outputs.get("body") else {
+            return None;
+        };
+        (body_root(cx.data, cx.registry, r.id) == root
+            && cx
+                .kernel
+                .faces(*h)
+                .is_ok_and(|fs| fs.iter().any(|f| f.name == face)))
+        .then_some(r.id)
+    })
 }
 
 /// 色の文字(`#c86440` か `200,100,64`)。
@@ -407,6 +417,7 @@ fn delete(cx: &Context<'_>, name: &str) -> Result<Outcome, kmb_core::Problem> {
         m.retain(|_, a| a != name);
     }
     all.faces.retain(|_, m| !m.is_empty());
+    all.tidy_split_by();
     all.bodies.retain(|_, a| a != name);
     all.components.retain(|_, a| a != name);
     if !had && bodies.is_empty() && comps.is_empty() && faces.is_empty() {
@@ -438,9 +449,13 @@ pub fn missing_faces(cx: &Context<'_>) -> BTreeMap<String, usize> {
         }
     }
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
-    for (root, m) in &looks::of(cx.data).faces {
+    let all = looks::of(cx.data);
+    for (root, m) in &all.faces {
         for (face, a) in m {
-            if !names.get(root).is_some_and(|n| n.contains(face)) {
+            // 割った機能が無くなった切れ端も、描かないので見つからない面に数える
+            if !names.get(root).is_some_and(|n| n.contains(face))
+                || !all.face_live(cx.data, *root, face)
+            {
                 *out.entry(a.clone()).or_default() += 1;
             }
         }

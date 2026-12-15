@@ -454,10 +454,7 @@ impl Workspace {
             .filter_map(|&(last, root)| {
                 let mut looks: std::collections::BTreeMap<String, kmb_render::Look> = body
                     .looks
-                    .faces
-                    .get(&root)
-                    .into_iter()
-                    .flatten()
+                    .live_faces(data, root)
                     .filter_map(|(face, n)| {
                         let r = body.looks.resolve(n)?;
                         Some((face.clone(), kmb_render::Look::resolved(&r)))

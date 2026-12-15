@@ -354,10 +354,7 @@ fn face_colors(
     let root = kmb_core::body_root(cx.data, cx.registry, id);
     let looks = kmb_look::appearance::of(cx.data);
     looks
-        .faces
-        .get(&root)
-        .into_iter()
-        .flatten()
+        .live_faces(cx.data, root)
         .filter_map(|(face, n)| {
             let a = looks.resolve(n)?;
             Some((face.clone(), (a.name, a.color)))
