@@ -34,7 +34,8 @@ pub const EXTRUDE_SKETCH: &str = "cad.extrude";
 /// 押し出す物 `"source": "faces"` は、スケッチの代わりにボディの平らな面 `faces` の縁を輪郭にする
 /// (例: `{"source": "faces", "faces": {"kind": "face", "feature": 3, "face": "f3:end"}, "distance": "5 mm",
 /// "operation": "join", "target": 3}`)。面はどれも同じボディの面にする。平面の違う面は、
-/// 平面ごとにそれぞれの外向きの法線へ押し出す。
+/// 平面ごとにそれぞれの外向きの法線へ押し出す。押し出す物で使わない方(スケッチの時の `faces`、
+/// 面の時の `profile`・`regions`)に値があれば、片方を捨てずに誤りにする。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Extrude {
@@ -604,6 +605,23 @@ struct Built {
 }
 
 impl Extrude {
+    /// 押し出す物の切替で使わない方(面かスケッチ)に値があれば誤り。黙って捨てると、渡した側が
+    /// 思った物と違う形になるため(AI・台本・手で書いた文書。画面は切替で使わない欄を消す)。
+    fn check_source(&self) -> Result<(), EvalError> {
+        let unused = match self.source {
+            Source::Sketch if !self.faces.is_empty() => {
+                "押し出す物がスケッチなのに、平らな面(faces)もあります"
+            }
+            Source::Faces if self.profile.is_some() || !self.regions.is_empty() => {
+                "押し出す物が平らな面なのに、スケッチ(profile・regions)もあります"
+            }
+            _ => return Ok(()),
+        };
+        Err(EvalError::InvalidData(format!(
+            "{unused}。押し出す物はどちらか 1 つにしてください(source で選び、使わない方を外す)"
+        )))
+    }
+
     /// 押し出す物が平らな面の時の、面を持つボディの機能と面の名前(どれも同じボディの面)。
     fn face_source(&self) -> Result<(FeatureId, Vec<String>), EvalError> {
         let bad = |m: &str| EvalError::InvalidData(m.into());
@@ -928,6 +946,7 @@ impl Extrude {
 
 impl Feature for Extrude {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
+        self.check_source()?;
         let mut v = match self.source {
             Source::Sketch if self.thin_from_curves() => vec![output(self.sketch()?, "curves")],
             Source::Sketch => vec![output(self.sketch()?, "profile")],
@@ -959,6 +978,7 @@ impl Feature for Extrude {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        self.check_source()?;
         let plans = self.tool_plans(ctx)?;
         let taper = self.taper(ctx)?;
         let mut warnings: Vec<String> = Vec::new();
@@ -1357,12 +1377,20 @@ fn add_extrude(
 /// 平らな面を押し出す時の面と、その縁の輪郭(平面の違う面があれば、最初の面の平面の輪郭)。
 /// 選んでいる面(CLI・MCP は引数 `faces`、参照の 1 つか並び)が、1 つのボディの平らな面の時だけ。スケッチを選んでいる時、
 /// スケッチや領域を指定した時、画面で選んだ面に平らな面が 1 つも無い時は無し(スケッチの押し出しにする)。
-/// 面を一緒に押し出せない時(平らでない、別のボディ)は、黙ってスケッチへ移らず理由を返す。
+/// 面を一緒に押し出せない時(平らでない、別のボディ)と、引数で面とスケッチを両方渡した時は、
+/// 黙って片方へ移らず理由を返す。
 fn chosen_faces(
     cx: &Context<'_>,
 ) -> Option<Result<(Vec<kmb_core::Ref>, kmb_core::Profile), String>> {
-    if selected_profile(cx).is_some() || cx.arg("profile").is_some() || cx.arg("regions").is_some()
-    {
+    let sketch_args = cx.arg("profile").is_some() || cx.arg("regions").is_some();
+    // 面とスケッチを両方渡されたら、片方を黙って捨てずに断る(選んでいる物でなく引数どうし)
+    if sketch_args && cx.arg("faces").is_some() {
+        return Some(Err(
+            "押し出す平らな面(faces)とスケッチ(profile・regions)を両方渡しています。どちらか 1 つにしてください"
+                .into(),
+        ));
+    }
+    if selected_profile(cx).is_some() || sketch_args {
         return None;
     }
     let refs: Vec<kmb_core::Ref> = match cx.arg("faces") {
