@@ -171,6 +171,12 @@ fn planar(
     Ok((p, f.name.clone(), note))
 }
 
+/// 名前が分かれた面の切れ端(末尾が `#数`。[`kmb_core::kernel::dedupe_names`])か。
+fn is_piece(face: &str) -> bool {
+    face.rsplit_once('#')
+        .is_some_and(|(_, k)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// 新しく面にスケッチを作る時の原点(面の左下の角。角が無ければ円の中心、それも無ければ世界の
 /// 原点を写した点)。
 pub fn default_origin(kernel: &dyn Kernel, shape: ShapeHandle, face: &str) -> FaceOrigin {
@@ -204,6 +210,14 @@ pub fn face_plane(
         FaceOrigin::Center { faces } => format!("面 {} の円の中心", faces.join("・")),
         FaceOrigin::World => unreachable!(),
     };
+    // 分かれた面の切れ端は位置の順の番号で名前が付くので、前の変更で切れ端の数が変わると、同じ番号が
+    // 別の切れ端を指す。原点の角(まわりの面の名前で指す)が見つからない切れ端は、同じ切れ端だと
+    // 確かめられないので、別の切れ端の角へ黙って移さずに止める
+    if is_piece(&face) {
+        return Err(format!(
+            "面 {face} は分かれた面の切れ端で、スケッチの原点({what})が見つかりません。前の変更で切れ端の数が変わり、別の切れ端を指しているかもしれないので止めました。スケッチを置く面を選び直してください"
+        ));
+    }
     let (plane, lost) = match corner_spot(&spots, &base, Corner::LowerLeft) {
         Some(s) => (
             moved_to(base, s.at),

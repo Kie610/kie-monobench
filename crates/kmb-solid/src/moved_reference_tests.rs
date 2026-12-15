@@ -1,6 +1,8 @@
 //! 部品を動かした後と、分かれた面が 1 枚に戻った後も、付けた物が付いて来る。
 //! - 部品の中の作業平面・作業軸は、部品を動かすと一緒に動く(動かした後に置いたスケッチ・回転も)
 //! - 溝で 2 つに分かれた面の片方に置いたスケッチは、溝を消すと戻った 1 枚の面に残る
+//! - 面に置いたスケッチは、前の変更で面が動くと一緒に動き、注意で知らせる
+//! - 切れ端の番号が詰まって原点の角が見つからない時は、別の切れ端へ移らずに止める
 
 use super::*;
 use kmb_asm::{AsmCommands, MOVE_PART, Position};
@@ -815,4 +817,175 @@ fn an_extrude_up_to_another_body_moves_with_its_part_without_stretching() {
     );
     let (plo, _) = t.bounds(plate);
     assert!(near(plo, [-10.0, -10.0, 20.0]), "板は動かない {plo:?}");
+}
+
+/// スケッチ `id` の注意。
+fn sketch_warnings(t: &Bench, id: FeatureId) -> Vec<String> {
+    kmb_core::warnings_of(t.outputs(id))
+}
+
+/// 箱(高さ `h`)の上面に置いたスケッチは、箱を高くすると一緒に上がる。誤りにはせず、置いた面が
+/// 動いたことと動いた量を注意で知らせる。置いた時は知らせない。スケッチより後ろだけを変えた時は
+/// 前の結果のまま知らせも残り、スケッチ自身を直すと消える。
+#[test]
+fn a_sketch_tells_that_its_face_moved_when_an_earlier_size_changes() {
+    let mut b = DocBuilder::new();
+    let e = tall_box(&mut b);
+    let mut t = Bench::new(b.finish("箱"));
+    let top = face_toward(&t, e, [0.0, 0.0, 1.0], |_| true);
+    let s = t.insert(
+        kmb_sketch::SKETCH,
+        rect(
+            SketchPlane::Face {
+                feature: e,
+                face: top,
+                origin: kmb_sketch::FaceOrigin::World,
+            },
+            [5.0, 5.0, 4.0, 4.0],
+        ),
+    );
+    let up = t.insert(EXTRUDE, join(s, e, "3 mm", Direction::Normal));
+    let moved = |w: &[String]| w.iter().any(|w| w.contains("動き"));
+    assert!(!moved(&sketch_warnings(&t, s)), "置いただけで知らせた");
+
+    set_param(&mut t, "h", "12 mm");
+    let w = sketch_warnings(&t, s);
+    assert!(
+        w.iter().any(|w| w.contains("2.00 mm 動き")),
+        "上面が 2 mm 上がったのに知らせない: {w:?}"
+    );
+    let (_, hi) = t.bounds(up);
+    assert!(
+        (hi[2] - 15.0).abs() < 1e-3,
+        "スケッチが上面に付いて行かない {hi:?}"
+    );
+
+    let mut data = t.doc.data().feature(up).unwrap().data.clone();
+    data["distance"] = json!("4 mm");
+    t.doc
+        .apply(Transaction::new(
+            "距離",
+            vec![Op::SetFeatureData { id: up, data }],
+        ))
+        .unwrap();
+    t.recompute();
+    assert!(moved(&sketch_warnings(&t, s)));
+
+    let data = t.doc.data().feature(s).unwrap().data.clone();
+    let mut sk: kmb_sketch::Sketch = serde_json::from_value(data).unwrap();
+    sk.entities.push(kmb_sketch::Entity::Point {
+        id: kmb_sketch::EntityId(900),
+        x: 1.0,
+        y: 1.0,
+    });
+    t.doc
+        .apply(Transaction::new(
+            "点",
+            vec![Op::SetFeatureData {
+                id: s,
+                data: serde_json::to_value(sk).unwrap(),
+            }],
+        ))
+        .unwrap();
+    t.recompute();
+    let w = sketch_warnings(&t, s);
+    assert!(!moved(&w), "スケッチを直しても知らせが残った: {w:?}");
+}
+
+/// 上面を 2 本の溝(手前は y = `gy` から幅 2、奥は y 14〜16)で 3 つに分け、まん中の切れ端に左下の角を
+/// 原点にしたスケッチを置いて押し出す。寸法 `gy` を変えて手前の溝を板の外へ出すと、上面は 2 つに
+/// なり、切れ端の番号が詰まる。スケッチは奥の切れ端へ移らず、原点の角が見つからない理由を出して止まる。
+#[test]
+fn a_sketch_on_a_split_face_does_not_move_to_another_piece_when_a_size_changes() {
+    let mut b = DocBuilder::new();
+    b.param("gy", "4 mm");
+    let plate = boxed(&mut b);
+    let mut g = SketchBuilder::new(SketchPlane::Xy);
+    let o = g.fixed_point(-2.0, 0.0);
+    let c = g.point_from(o, "1 mm", "gy", [-1.0, 4.0]);
+    g.rectangle(c, "32 mm", "2 mm", [-1.0, 4.0, 32.0, 2.0]);
+    let c2 = g.fixed_point(-1.0, 14.0);
+    g.rectangle(c2, "32 mm", "2 mm", [-1.0, 14.0, 32.0, 2.0]);
+    let groove_sk = b.feature(kmb_sketch::SKETCH, "溝の形", g.build());
+    let groove = b.feature(
+        EXTRUDE,
+        "溝",
+        Extrude {
+            profile: Some(groove_sk),
+            distance: "10 mm".into(),
+            start: Start::Offset,
+            start_offset: Some("5 mm".into()),
+            operation: Operation::Cut,
+            target: Some(plate),
+            ..Default::default()
+        },
+    );
+    let mut t = Bench::new(b.finish("板"));
+    let h = match t.outputs(groove)["body"] {
+        kmb_core::Value::Shape(h) => h,
+        _ => unreachable!(),
+    };
+    // まん中の切れ端(y 6〜14)の名前(辺の端が y 6〜14 にある方)
+    let edges = t.k.edges(h).unwrap();
+    let middle = ["#0", "#1", "#2"]
+        .map(|k| format!("f{}:end{k}", plate.0))
+        .into_iter()
+        .find(|n| {
+            edges
+                .iter()
+                .filter(|e| e.faces.contains(n))
+                .all(|e| (5.9..14.1).contains(&e.a[1]) && (5.9..14.1).contains(&e.b[1]))
+        })
+        .expect("まん中の切れ端");
+    let origin = kmb_sketch::default_origin(&*t.k, h, &middle);
+    let s = t.insert(
+        kmb_sketch::SKETCH,
+        rect(
+            SketchPlane::Face {
+                feature: groove,
+                face: middle.clone(),
+                origin,
+            },
+            [2.0, 2.0, 4.0, 4.0],
+        ),
+    );
+    t.insert(EXTRUDE, join(s, groove, "3 mm", Direction::Normal));
+    // 描いた四角(スケッチの座標で 2〜6)の世界の y の範囲
+    let drawn_y = |t: &Bench| {
+        let p = kmb_sketch::profile_value(&t.outputs(s)["profile"])
+            .unwrap()
+            .plane;
+        let (a, b) = (p.to_world([2.0, 2.0])[1], p.to_world([6.0, 6.0])[1]);
+        (a.min(b), a.max(b))
+    };
+    let before = drawn_y(&t);
+    assert!(
+        before.0 > 6.0 - 1e-6 && before.1 < 14.0 + 1e-6,
+        "まん中の切れ端に無い {before:?}"
+    );
+
+    let id = t.doc.data().param_by_name("gy").unwrap().id;
+    t.doc
+        .apply(Transaction::new(
+            "gy",
+            vec![Op::SetParamExpr {
+                id,
+                expr: "30 mm".into(),
+            }],
+        ))
+        .unwrap();
+    t.report = t.doc.recompute(&t.reg, &*t.k);
+    match t.report.feature(s) {
+        Some(FeatureStatus::Error { message }) => {
+            assert!(message.contains("切れ端"), "{message}");
+        }
+        Some(FeatureStatus::Ok { .. }) => {
+            let after = drawn_y(&t);
+            panic!(
+                "スケッチが止まらずに {after:?} へ移った 注意: {:?}",
+                sketch_warnings(&t, s)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
