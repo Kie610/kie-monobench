@@ -1025,3 +1025,99 @@ fn picking_flat_faces_of_two_bodies_stops_but_different_planes_extrude() {
         assert!(why.contains(word), "{why}");
     }
 }
+
+/// 平らな面とスケッチの輪郭を両方渡すと、片方を黙って捨てずに断る(どちらか 1 つにさせる)。
+/// - 機能のデータ: 押し出す物が面なのにスケッチ(profile・regions)がある、スケッチなのに面がある
+/// - 操作の引数: faces と profile か regions を一緒に渡す(入力の誤り)
+#[test]
+fn faces_and_a_sketch_together_are_refused_not_one_dropped() {
+    use kmb_core::{Context, Extension, ProblemKind};
+    let k: std::sync::Arc<dyn Kernel> = std::sync::Arc::new(SmlibKernel::new());
+    let reg = registry();
+    let (b, p) = plate(None);
+    let mut doc = b.finish("両方");
+    let sketch = serde_json::from_value::<Extrude>(doc.data().feature(p).unwrap().data.clone())
+        .unwrap()
+        .profile
+        .unwrap();
+    let top = face(p, &format!("f{}:end", p.0));
+    let both = [
+        Extrude {
+            source: Source::Faces,
+            faces: vec![top.clone()],
+            profile: Some(sketch),
+            ..Default::default()
+        },
+        Extrude {
+            source: Source::Faces,
+            faces: vec![top.clone()],
+            regions: vec!["e0".into()],
+            ..Default::default()
+        },
+        Extrude {
+            profile: Some(sketch),
+            faces: vec![top.clone()],
+            ..Default::default()
+        },
+    ];
+    for e in both {
+        let id = push(
+            &mut doc,
+            EXTRUDE,
+            serde_json::to_value(Extrude {
+                distance: "1 mm".into(),
+                operation: Operation::Join,
+                target: Some(p),
+                ..e
+            })
+            .unwrap(),
+        );
+        match status_of(&mut doc, k.as_ref(), id) {
+            FeatureStatus::Error { message } => {
+                assert!(message.contains("どちらか 1 つ"), "{message}")
+            }
+            FeatureStatus::Ok { .. } => panic!("両方あるのに片方で作った"),
+            s => panic!("{s:?}"),
+        }
+        // 断るのはその押し出しだけ(前の板はそのまま)
+        assert!(matches!(
+            status_of(&mut doc, k.as_ref(), p),
+            FeatureStatus::Ok { .. }
+        ));
+        doc.apply(kmb_core::Transaction::new(
+            "戻す",
+            vec![kmb_core::Op::RemoveFeature { id }],
+        ))
+        .unwrap();
+    }
+
+    let report = doc.recompute(&reg, k.as_ref());
+    let face_arg = serde_json::to_value(&top).unwrap();
+    for args in [
+        serde_json::json!({"faces": face_arg, "profile": sketch.0, "distance": 2.0}),
+        serde_json::json!({"faces": face_arg, "regions": [], "distance": 2.0}),
+    ] {
+        let cx = Context {
+            args: &args,
+            ..Context::new(doc.data(), &report, &reg, &k)
+        };
+        match ExtrudeCommands.run(EXTRUDE_SKETCH, &cx) {
+            Some(Err(e)) => {
+                assert_eq!(e.kind, ProblemKind::Input, "{e:?}");
+                assert!(e.message.contains("どちらか 1 つ"), "{e:?}");
+            }
+            Some(Ok(_)) => panic!("両方渡したのに片方で作った({args})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // 片方だけなら今までどおり作れる
+    let args = serde_json::json!({"faces": face_arg, "distance": 2.0});
+    let cx = Context {
+        args: &args,
+        ..Context::new(doc.data(), &report, &reg, &k)
+    };
+    assert!(matches!(
+        ExtrudeCommands.run(EXTRUDE_SKETCH, &cx),
+        Some(Ok(_))
+    ));
+}
