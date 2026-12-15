@@ -540,6 +540,45 @@ fn row_selection(row: &impl EdgeRow) -> Result<EdgeSelection, EvalError> {
     Ok(sel)
 }
 
+/// 行の参照のうち、対象 `target` と別のボディを指す物があれば、そのボディと辺・面の名前を挙げて断る。
+/// 辺は対象のボディの面の名前で探すので、別のボディの参照を残すと、見つからないか、同じ名前を持つ
+/// 対象の辺(写したボディは元と同じ面の名前を持つ)を代わりに丸めてしまう。1 つの機能が丸めるのは
+/// 1 つのボディだけ(出力のボディは 1 つ)なので、両方は丸めない。`what` は機能の名前。
+fn refuse_other_bodies<R: EdgeRow>(
+    ctx: &EvalCtx<'_>,
+    target: FeatureId,
+    rows: &[R],
+    what: &str,
+) -> Result<(), EvalError> {
+    let mut bodies: Vec<FeatureId> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for r in rows.iter().flat_map(|row| row.refs()) {
+        let f = r.feature();
+        if f == target || ctx.same_body(f, target) != Some(false) {
+            continue;
+        }
+        let name = match r {
+            Ref::Edge { faces, .. } => format!("面 {} と {} の間の辺", faces[0], faces[1]),
+            Ref::Face { face, .. } => format!("面 {face}"),
+            Ref::Vertex { .. } | Ref::Body(_) => continue,
+        };
+        names.push(name);
+        if !bodies.contains(&f) {
+            bodies.push(f);
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let others: Vec<String> = bodies.iter().map(|b| ctx.body_label(*b)).collect();
+    Err(EvalError::InvalidData(format!(
+        "{}は、対象のボディ「{}」でなく別のボディ「{}」にあります。1 つの{what}は 1 つのボディの辺だけを扱います。別のボディの辺は、そのボディを対象にした別の{what}で選んでください",
+        names.join("、"),
+        ctx.body_label(target),
+        others.join("」「"),
+    )))
+}
+
 /// 前の 1 組だけの形のデータを、行の並びの形にする(画面の欄が読めるように)。
 fn upgrade<T: Serialize + for<'de> Deserialize<'de>>(data: &mut serde_json::Value) {
     if data.get("rows").is_some() {
@@ -1529,6 +1568,7 @@ impl Feature for Fillet {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        refuse_other_bodies(ctx, self.target, &self.rows, "フィレット")?;
         let n = self.rows.len();
         let rows = self
             .rows
@@ -1644,6 +1684,7 @@ impl Feature for Chamfer {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        refuse_other_bodies(ctx, self.target, &self.rows, "面取り")?;
         let n = self.rows.len();
         let rows = self
             .rows

@@ -379,6 +379,8 @@ pub struct EvalCtx<'a> {
     pub(crate) outputs: &'a HashMap<FeatureId, Outputs>,
     /// 読むボディの付け替え(データの形 → 読む形。[`crate::BodyTable::redirects`])
     pub(crate) redirect: &'a BTreeMap<crate::BodyState, crate::BodyState>,
+    /// ボディの移り変わりの表([`EvalCtx::same_body`])
+    pub(crate) bodies: &'a crate::BodyTable,
     /// 出現の置き直し(読む形 → 渡す値。[`crate::Feature::instance_of`])
     pub(crate) placed: &'a BTreeMap<crate::BodyState, Value>,
     pub(crate) kernel: &'a dyn Kernel,
@@ -534,6 +536,25 @@ impl EvalCtx<'_> {
         crate::body_labels(self.data, self.registry, &[body])
             .pop()
             .unwrap_or_default()
+    }
+
+    /// 機能 `a` と `b`(選ぶ欄の参照の機能のように「そのボディ」を指す印)が、この機能の手前で同じ
+    /// ボディを指すか。足されたボディは足された先と同じと見る。どちらかがこの機能の手前でボディを
+    /// 出していない機能(無い番号・後ろの機能・スケッチなど)なら `None`(分からない)。
+    ///
+    /// 面の名前はボディをまたいで重なることがある(写して動かしたボディは元と同じ名前を持つ)ので、
+    /// 名前だけで探す機能が、別のボディの参照を自分のボディの物と取り違えないよう確かめるのに使う。
+    pub fn same_body(&self, a: FeatureId, b: FeatureId) -> Option<bool> {
+        let tip = |f: FeatureId| match self.bodies.body_of(f) {
+            Some(body) => self.bodies.tip_before(body, self.id),
+            // まだどの機能も読んでいないボディは表に無い。出したボディがあれば、それ自身が最新の形
+            None => matches!(
+                self.outputs.get(&f).and_then(|o| o.get("body")),
+                Some(Value::Shape(_))
+            )
+            .then(|| (f, "body".to_string())),
+        };
+        Some(tip(a)? == tip(b)?)
     }
 
     /// ボディ `body` が入っている部品(すぐ外側の物)の名前。部品に入っていなければ無し。
