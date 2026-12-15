@@ -18,6 +18,8 @@
 //! 原点と軸は、選んだ面・辺の手がかり([`Anchor`]: 生成履歴による面の名前と取り方の鍵)でも持ち、
 //! 計算のたびに同じ面から引き直す([`Joint::resolved`])。リンクした部品を元で直して最新にしても、
 //! 同じ面に付いたまま動く。面や辺が無くなった時は別の面に付け替えず、そのジョイントだけを誤りにする。
+//! 合わせるジョイントの原点にスケッチの点を選んだ時は、スケッチと点の番号で持ち、スケッチや寸法を
+//! 直すと付いて行く。点が無くなった時は、そのジョイントだけを誤りにする。
 //! 手がかりの無い古いジョイントは、持っている座標のまま動く。
 
 use crate::part::Part;
@@ -989,8 +991,14 @@ impl Joint {
             ))),
         };
         let frame = |a: &Anchor, what: &str| {
-            crate::snap::resolve(ctx.kernel(), shape(a)?, &a.face, &a.key)
-                .map_err(|e| EvalError::InvalidData(format!("{what}{e}")))
+            match a.point {
+                // スケッチの点は番号で引き直す(スケッチや寸法を直すと付いて来る)
+                Some(p) => {
+                    crate::snap::resolve_point(ctx.output(a.feature, "points").ok(), a.feature, p)
+                }
+                None => crate::snap::resolve(ctx.kernel(), shape(a)?, &a.face, &a.key),
+            }
+            .map_err(|e| EvalError::InvalidData(format!("{what}{e}")))
         };
         // 動かす部品も土台と一緒に前のジョイントで動いてここへ来る(`follows`)ので、どちらの形も
         // 土台を動かす前の座標に戻す
@@ -1267,7 +1275,7 @@ impl Feature for Joint {
         let mut v: Vec<InputRef> = self.bodies.iter().map(|b| output(*b, "body")).collect();
         v.extend(attached_inputs(&self.attached));
         for a in self.anchors() {
-            let i = output(a.feature, "body");
+            let i = output(a.feature, a.slot());
             if !v.contains(&i) {
                 v.push(i);
             }

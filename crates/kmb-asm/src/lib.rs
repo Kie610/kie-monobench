@@ -362,6 +362,7 @@ fn origin_choices(cx: &Context<'_>) -> Vec<HandleChoice> {
                 feature: p.feature,
                 face: String::new(),
                 key,
+                point: None,
             }),
         };
         let (label, outline) = match arc {
@@ -409,14 +410,20 @@ fn joint_handles(cx: &Context<'_>) -> Vec<Handle> {
 
 /// 合わせるジョイントの手順: 部品 1 の面 → その面の原点 → 部品 2 の面 → その面の原点。
 fn snap_joint_handles(cx: &Context<'_>) -> Vec<Handle> {
-    let label = "原点をクリック(面の中心・円の中心・頂点・辺の中点・2 面の間・2 辺の交点)";
+    let label = "原点をクリック(面の中心・円の中心・頂点・辺の中点・2 面の間・2 辺の交点・部品のスケッチの点)";
     let mut from = Handle::new("from", &format!("部品 1 の{label}"), Gesture::Choice);
     let mut to = Handle::new("to", &format!("部品 2 の{label}"), Gesture::Choice);
+    // 面の上の取り方と、その部品のスケッチの点(スケッチを直すと付いて来る)
+    let on = |p: &kmb_core::FacePick| {
+        let mut c = snap::choices(cx, p);
+        c.extend(snap::sketch_choices(cx, p.feature));
+        c
+    };
     if let Some(p) = cx.picked {
         if cx.arg("base").is_some() {
-            to.choices = snap::choices(cx, p);
+            to.choices = on(p);
         } else if cx.arg("moving").is_some() {
-            from.choices = snap::choices(cx, p);
+            from.choices = on(p);
         }
     }
     vec![

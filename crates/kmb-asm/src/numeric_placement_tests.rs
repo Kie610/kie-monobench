@@ -790,3 +790,94 @@ fn link_update_keeps_the_as_built_axis_on_the_same_edge() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 部品 2 の手順の候補のうち、スケッチの点の物(手順に出る値そのもの)。
+fn sketch_point_pick(b: &Bench, base: FeatureId, face: &str) -> serde_json::Value {
+    let at = kmb_core::FacePick {
+        feature: base,
+        face: face.into(),
+    };
+    let args = json!({"moving": "f", "from": {}, "base": face});
+    let cx = Context {
+        args: &args,
+        picked: Some(&at),
+        ..b.cx()
+    };
+    crate::snap_joint_handles(&cx)
+        .into_iter()
+        .find(|h| h.key == "to")
+        .unwrap()
+        .choices
+        .into_iter()
+        .find(|c| c.label.contains("スケッチ"))
+        .expect("部品 2 の原点にスケッチの点を選べる")
+        .value
+}
+
+/// 確かめること: ジョイントの原点を土台のスケッチの点に合わせた後、スケッチの点を動かすとジョイント
+/// (動かした部品)も付いて来る。点を消すと、元の座標に残さず、そのジョイントだけを誤りにする。
+#[test]
+fn snap_joint_follows_the_sketch_point_and_stops_when_the_point_is_gone() {
+    let mut b = Bench::new();
+    let base = b.add_box([20.0, 0.0, 0.0], [10.0, 10.0, 1.0]);
+    let body = b.add_box([0.0; 3], [8.0, 4.0, 2.0]);
+    let top = face_toward(&b, base, [0.0, 0.0, 1.0]);
+    let sketch = |x: f64, y: f64| {
+        json!({"plane": {"kind": "face", "feature": base.0, "face": top},
+            "entities": [{"type": "point", "id": 1, "x": x, "y": y}]})
+    };
+    let sk = b.insert("cad.sketch@1", sketch(25.0, 5.0));
+    let to = sketch_point_pick(&b, base, &top);
+    let from = snap_pick(
+        &b,
+        body,
+        &face_toward(&b, body, [0.0, 0.0, -1.0]),
+        "面の中心",
+    );
+    let j = b
+        .run(NEW_SNAP_JOINT, json!({"from": from, "to": to}))
+        .unwrap()[0];
+    let point = |b: &Bench| {
+        let p = <kmb_core::Points as kmb_core::Payload>::from_value(
+            b.cx().output(sk, "points").unwrap(),
+        )
+        .unwrap();
+        p.plane.to_world(p.points[&kmb_core::PointId(1)])
+    };
+    // 外形の箱は形の許容差ぶん広い
+    let close = |a: k::P3, p: k::P3| (0..3).all(|i| (a[i] - p[i]).abs() < 1e-3);
+    let foot = |b: &Bench| {
+        let (lo, hi) = b.bounds(body);
+        [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]]
+    };
+    assert!(close(foot(&b), point(&b)), "{:?} {:?}", foot(&b), point(&b));
+    // スケッチの点を動かす: 部品は点に付いたまま動く
+    b.set(sk, sketch(27.0, 6.0));
+    assert!(
+        close(foot(&b), point(&b)),
+        "点に付いて来る: {:?} {:?}",
+        foot(&b),
+        point(&b)
+    );
+    // 点を消す: 元の座標に残さず、ジョイントだけを誤りにする
+    b.lenient = true;
+    b.set(
+        sk,
+        json!({"plane": {"kind": "face", "feature": base.0, "face": top},
+            "entities": [{"type": "point", "id": 2, "x": 22.0, "y": 2.0}]}),
+    );
+    let status = |id: FeatureId| {
+        b.report
+            .features
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.status.clone())
+            .unwrap()
+    };
+    let FeatureStatus::Error { message } = status(j) else {
+        panic!("点が無いジョイントは誤り: {:?}", status(j))
+    };
+    assert!(message.contains("点 1"), "消えた点を知らせる: {message}");
+    assert!(matches!(status(sk), FeatureStatus::Ok { .. }));
+    assert!(matches!(status(base), FeatureStatus::Ok { .. }));
+}
