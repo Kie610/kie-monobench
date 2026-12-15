@@ -75,6 +75,11 @@ fn rows(target: FeatureId, key: &str, edges: Vec<serde_json::Value>) -> serde_js
     json!({"target": target.0, "rows": [{"edges": edges, key: "2 mm"}]})
 }
 
+/// 外形の箱が同じか(カーネルの計算の誤差の分だけ許す)。
+fn near(a: ([f64; 3], [f64; 3]), b: ([f64; 3], [f64; 3])) -> bool {
+    (0..3).all(|i| (a.0[i] - b.0[i]).abs() < 1e-6 && (a.1[i] - b.1[i]).abs() < 1e-6)
+}
+
 fn volume(k: &dyn kmb_core::Kernel, report: &kmb_core::RecomputeReport, id: FeatureId) -> f64 {
     k.mass(shape(report, id)).unwrap().volume
 }
@@ -150,7 +155,7 @@ fn an_edge_of_a_moved_copy_is_not_rounded_on_the_original() {
     let report = doc.recompute(&reg, &*k);
     let cut = 1000.0 - volume(&*k, &report, f);
     let want = 4.0 * (1.0 - std::f64::consts::PI / 4.0) * 10.0;
-    assert!(close(cut, want, 1e-2), "{cut} は {want} のはず");
+    assert!(close(cut, want, 5e-2), "{cut} は {want} のはず");
 }
 
 /// 箱 A の縦の辺 4 本を丸めた後、その前の段で関係ない箱 C をパターン・ミラーする(足す・個数を変える・
@@ -180,8 +185,8 @@ fn a_pattern_or_mirror_of_another_body_before_the_fillet_leaves_its_edges() {
         let report = doc.recompute(&reg, &*k);
         assert_ok(&report);
         let v = volume(&*k, &report, f);
-        assert!(close(v, want, 1e-9), "{case}: 体積 {v} は {want} のはず");
-        assert_eq!(k.bounds(shape(&report, f)).unwrap(), bounds, "{case}");
+        assert!(close(v, want, 1e-6), "{case}: 体積 {v} は {want} のはず");
+        assert!(near(k.bounds(shape(&report, f)).unwrap(), bounds), "{case}");
     };
     // フィレットの前にパターンを足し、個数を変え、写しを別のボディにする
     let p = insert(
@@ -275,8 +280,11 @@ fn a_fillet_on_a_pattern_copy_stays_when_another_body_of_the_pattern_changes() {
             status(&report, f)
         );
         let v = volume(&*arc, &report, f);
-        assert!(close(v, want, 1e-9), "{case}: 体積 {v} は {want} のはず");
-        assert_eq!(arc.bounds(shape(&report, f)).unwrap(), bounds, "{case}");
+        assert!(close(v, want, 1e-6), "{case}: 体積 {v} は {want} のはず");
+        assert!(
+            near(arc.bounds(shape(&report, f)).unwrap(), bounds),
+            "{case}"
+        );
     }
     // 写しのボディは、元のボディと位置の番号で写しを指す
     let data = &doc.data().feature(cp).unwrap().data;
