@@ -1949,6 +1949,8 @@ mod sketch_aids_tests;
 mod space_view_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_enter_tests;
 
 #[cfg(test)]
 mod cursor_readout_tests;
