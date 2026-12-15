@@ -25,6 +25,7 @@ pub mod gear_mesh;
 pub mod inspect;
 pub mod joint;
 pub mod link;
+mod link_users;
 pub mod mass;
 pub mod mech_link;
 pub mod motion;

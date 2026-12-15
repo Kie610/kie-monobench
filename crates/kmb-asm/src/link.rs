@@ -216,16 +216,39 @@ pub fn bodies_of(data: &kmb_core::DocumentData, link: FeatureId) -> Vec<(Feature
 /// 計算する(作った形は、文書の次の再計算が捨てる)。
 fn copy_bodies(doc: &serde_json::Value, cx: &Context<'_>) -> Result<Vec<(u64, String)>, String> {
     let d = Document::from_json(&doc.to_string()).map_err(|e| e.to_string())?;
-    copy_bodies_in(d.data(), cx.registry, cx.kernel.as_ref(), None)
+    copy_bodies_in(d.data(), cx.registry, cx.kernel.as_ref(), None, None)
+}
+
+/// 写しのボディごと(元の最初の機能の番号)の面の名前。
+type CopyFaces = HashMap<u64, Vec<String>>;
+
+/// [`copy_bodies`] に加えて、ボディごと(元の最初の機能の番号)の面の名前も返す(差し替えた後に
+/// 使う側の面の参照が残るかを確かめるため)。
+fn copy_bodies_and_faces(
+    doc: &serde_json::Value,
+    cx: &Context<'_>,
+) -> Result<(Vec<(u64, String)>, CopyFaces), String> {
+    let d = Document::from_json(&doc.to_string()).map_err(|e| e.to_string())?;
+    let mut faces = HashMap::new();
+    let bodies = copy_bodies_in(
+        d.data(),
+        cx.registry,
+        cx.kernel.as_ref(),
+        None,
+        Some(&mut faces),
+    )?;
+    Ok((bodies, faces))
 }
 
 /// 写しの文書 `data` を計算して、見えているボディを数える([`copy_bodies`])。`watch` があれば、
-/// やめる印を見ながら計算を終えた機能の数を数える(挿入の仕事の進み具合と中止)。
+/// やめる印を見ながら計算を終えた機能の数を数える(挿入の仕事の進み具合と中止)。`faces` があれば、
+/// ボディごとの面の名前を入れる。
 fn copy_bodies_in(
     data: &kmb_core::DocumentData,
     registry: &Registry,
     kernel: &dyn kmb_core::Kernel,
     watch: Option<(&AtomicBool, &AtomicUsize)>,
+    faces: Option<&mut CopyFaces>,
 ) -> Result<Vec<(u64, String)>, String> {
     let report = match watch {
         Some((cancel, done)) => {
@@ -234,10 +257,17 @@ fn copy_bodies_in(
         None => kmb_core::recompute_nested(data, registry, kernel),
     }
     .map_err(|e| e.to_string())?;
-    let ids: Vec<FeatureId> = visible_bodies(data, registry, &report)
-        .iter()
-        .map(|b| b.0)
-        .collect();
+    let visible = visible_bodies(data, registry, &report);
+    if let Some(faces) = faces {
+        for (id, h) in &visible {
+            let names = kernel.faces(*h).unwrap_or_default();
+            faces.insert(
+                body_root(data, registry, *id).0,
+                names.into_iter().map(|f| f.name).collect(),
+            );
+        }
+    }
+    let ids: Vec<FeatureId> = visible.iter().map(|b| b.0).collect();
     let names = body_labels(data, registry, &ids);
     let mut out: Vec<(u64, String)> = ids
         .iter()
@@ -424,7 +454,13 @@ fn watched_bodies(
     let me = std::thread::current();
     let bodies = std::thread::scope(|s| {
         let work = s.spawn(|| {
-            let r = copy_bodies_in(data, registry, kernel, Some((ctl.cancel_flag(), &done)));
+            let r = copy_bodies_in(
+                data,
+                registry,
+                kernel,
+                Some((ctl.cancel_flag(), &done)),
+                None,
+            );
             me.unpark();
             r
         });
@@ -516,7 +552,14 @@ fn update(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         .file
         .map_or_else(|| PathBuf::from(&link.path), Path::to_path_buf);
     let name = stem(&path);
-    replace(cx, id, link, &path, format!("「{name}」を最新にする"))
+    replace(
+        cx,
+        id,
+        link,
+        &path,
+        format!("「{name}」を最新にする"),
+        false,
+    )
 }
 
 /// 元のファイルを選び直す: 選んだファイル(`cx.file`)を新しい元にして写しを差し替える。
@@ -528,7 +571,14 @@ fn relink(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     }
     let path = cx.file.ok_or("元にするファイルを選んでいません")?;
     let name = stem(path);
-    replace(cx, id, link, path, format!("「{name}」の元を選び直す"))
+    replace(
+        cx,
+        id,
+        link,
+        path,
+        format!("「{name}」の元を選び直す"),
+        true,
+    )
 }
 
 /// 写しを `path` の今の中身に差し替える(`label` は変更の名前)。ボディは、番号(元の最初の機能)と
@@ -536,15 +586,18 @@ fn relink(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
 /// 番号が同じ物(元で名前を変えた)の順に対応させる。それでも無いボディの機能は残し、計算の誤りで知らせ、
 /// 名前を変更の名前に並べる(後の機能やジョイントの参照を黙って消さない)。
 /// 新しく増えたボディはボディの機能を足して同じ部品に入れる。
+/// 差し替えで作れなくなる使う側(パターン・ミラーなど)も変更の名前に並べる。`relinking`(選び直し)
+/// なら使う側を種類ごとの数でも挙げる([`crate::link_users`])。
 fn replace(
     cx: &Context<'_>,
     id: FeatureId,
     link: Link,
     path: &Path,
     mut label: String,
+    relinking: bool,
 ) -> Result<Outcome, kmb_core::Problem> {
     let (doc, abs) = read_source(path, cx)?;
-    let bodies = copy_bodies(&doc, cx)?;
+    let (bodies, new_faces) = copy_bodies_and_faces(&doc, cx)?;
     if bodies.is_empty() {
         return Err(format!("{} にはボディがありません", path.display()).into());
     }
@@ -662,6 +715,25 @@ fn replace(
     );
     if !gone.is_empty() {
         label.push_str(&format!("(元に見つからないボディ: {})", gone.join("、")));
+    }
+    let swaps: Vec<crate::link_users::Swap> = have
+        .iter()
+        .zip(&to)
+        .map(|((body, _, m), t)| crate::link_users::Swap {
+            body: *body,
+            old_faces: crate::link_users::faces_now(cx, *body),
+            new_faces: t.map(|p| {
+                new_faces
+                    .get(&p)
+                    .map(|f| f.iter().cloned().collect())
+                    .unwrap_or_default()
+            }),
+            name: m.clone(),
+        })
+        .collect();
+    for note in crate::link_users::notes(cx, id, &swaps, relinking, !same) {
+        log::info!("{label}: {note}");
+        label.push_str(&format!("({note})"));
     }
     Ok(Outcome::Change { label, edits })
 }

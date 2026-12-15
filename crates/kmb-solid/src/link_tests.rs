@@ -474,3 +474,134 @@ fn a_sketch_on_a_linked_part_follows_the_update_and_a_joint() {
         "スケッチが板と一緒に回らない {n:?}"
     );
 }
+
+/// 確かめること: 元を選び直す・最新にする時、リンクしたボディを使うパターン・ミラーを知らせ、
+/// 黙って崩さない(使う側の知らせ)。
+/// - 選び直すと、変更の名前に使う側を種類ごとの数で挙げる
+/// - 新しい元に無いボディを写すパターンと、無い面を対称の平面にしたミラーは「作れなくなる使う側」に
+///   理由つきで並び、計算ではその 2 つだけが止まる(リンクの残りのボディは計算できる)
+/// - 別のファイルに同じ名前の面があってミラーが作れる時も、選んだ面か確かめるよう挙げる
+/// - 同じファイルを最新にする時は、使う側の数は挙げず、作れなくなる物だけを挙げる
+#[test]
+fn relink_lists_patterns_and_mirrors_that_use_the_linked_bodies() {
+    let dir = scratch("users");
+    let old_path = dir.join("蓋.json");
+    let lid = |plate_w: f64, knob: bool| {
+        let mut b = DocBuilder::new();
+        let plate = block(&mut b, "板", [0.0, 0.0, plate_w, 20.0], 2.0);
+        let mut n = vec![(plate, "板")];
+        if knob {
+            n.push((
+                block(&mut b, "つまみ", [13.0, 8.0, 4.0, 4.0], 3.0),
+                "つまみ",
+            ));
+        }
+        named(b.finish("蓋"), &n)
+    };
+    std::fs::write(&old_path, lid(30.0, true)).unwrap();
+    let mut b = DocBuilder::new();
+    block(&mut b, "箱", [40.0, 0.0, 30.0, 20.0], 10.0);
+    let mut t = Bench::new(b.finish("箱"));
+    let added = t.run(LINK_INSERT, None, Some(&old_path)).unwrap();
+    let (plate, knob) = (added[1], added[2]);
+    // 板の +X の側面を対称の平面にしたミラーと、つまみを Y に並べるパターン
+    let kmb_core::FeatureStatus::Ok { outputs, .. } = t.report.feature(plate).unwrap() else {
+        panic!("板");
+    };
+    let kmb_core::Value::Shape(h) = outputs["body"] else {
+        panic!("板のボディ");
+    };
+    let side =
+        t.k.faces(h)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.planar.as_ref().is_some_and(|p| p.normal[0] > 0.99))
+            .expect("板の +X の側面")
+            .name;
+    let users = t
+        .doc
+        .apply_edits(
+            "使う側",
+            vec![
+                kmb_core::Edit::Insert {
+                    type_id: LINEAR_PATTERN.into(),
+                    name: "並び".into(),
+                    data: serde_json::json!({"kind": "bodies", "bodies": [knob],
+                        "direction": [0.0, 1.0, 0.0], "spacing": "5 mm", "count": "3"}),
+                },
+                kmb_core::Edit::Insert {
+                    type_id: MIRROR.into(),
+                    name: "鏡".into(),
+                    data: serde_json::json!({"kind": "bodies", "bodies": [plate], "separate": true,
+                        "plane_ref": {"kind": "face", "feature": plate, "face": side}}),
+                },
+            ],
+        )
+        .unwrap();
+    t.recompute();
+    let (row, mirror) = (users[0], users[1]);
+    let ok = |t: &Bench, id: FeatureId| {
+        matches!(
+            t.report.feature(id),
+            Some(kmb_core::FeatureStatus::Ok { .. })
+        )
+    };
+
+    // 別のファイル: 脚を先に作るので板の面の名前が変わり、つまみは無い
+    let other = dir.join("脚つきの蓋.json");
+    let mut b = DocBuilder::new();
+    let leg = block(&mut b, "脚", [0.0, 0.0, 2.0, 2.0], 1.0);
+    let plate2 = block(&mut b, "板", [0.0, 0.0, 30.0, 20.0], 5.0);
+    std::fs::write(
+        &other,
+        named(b.finish("蓋"), &[(leg, "脚"), (plate2, "板")]),
+    )
+    .unwrap();
+    let label = t.run_label(LINK_RELINK, plate, &other).unwrap();
+    assert!(
+        label.contains("使う側: ミラー 1・矩形状パターン 1"),
+        "{label}"
+    );
+    assert!(
+        label.contains("矩形状パターン「並び」(ボディ「つまみ」が新しい元に無い)"),
+        "{label}"
+    );
+    assert!(
+        label.contains(&format!(
+            "ミラー「鏡」(面 {side} が新しい元のボディ「板」に無い)"
+        )),
+        "{label}"
+    );
+    assert!(
+        !ok(&t, row) && !ok(&t, mirror),
+        "作れなくなった 2 つは止まる"
+    );
+    assert!(ok(&t, plate), "板は名前で付いて来て計算できる");
+    assert!(t.doc.undo());
+    t.recompute();
+
+    // 別のファイルでも同じ番号で作った板: 同じ名前の面があるのでミラーは作れるが、確かめるよう挙げる
+    let same_ids = dir.join("広い蓋.json");
+    std::fs::write(&same_ids, lid(50.0, false)).unwrap();
+    let label = t.run_label(LINK_RELINK, plate, &same_ids).unwrap();
+    assert!(ok(&t, mirror), "{label}");
+    assert!(
+        label.contains("選んだ面か確かめてください): ミラー「鏡」"),
+        "{label}"
+    );
+    assert!(!label.contains("ミラー「鏡」("), "ミラーは作れる: {label}");
+    assert!(t.doc.undo());
+    t.recompute();
+
+    // 同じファイルを最新にする: 使う側の数は挙げず、無くなったつまみのパターンだけを挙げる
+    std::fs::write(&old_path, lid(30.0, false)).unwrap();
+    let label = t.run_label(LINK_UPDATE, plate, &old_path).unwrap();
+    assert!(!label.contains("(使う側:"), "{label}");
+    assert!(
+        label.contains("作れなくなる使う側: 矩形状パターン「並び」"),
+        "{label}"
+    );
+    assert!(!label.contains("確かめてください"), "{label}");
+    assert!(ok(&t, mirror), "同じファイルの同じ面に付いたまま");
+    let _ = std::fs::remove_dir_all(&dir);
+}
