@@ -13,10 +13,15 @@
 //! 選んだ候補は [`Anchor`](面のボディ・生成履歴による面の名前・面の上の取り方の鍵)でも持つ。
 //! ジョイントは計算のたびに同じ面の同じ取り方から原点を引き直す([`resolve`])ので、リンクした部品を
 //! 元で直して最新にしても、同じ面に付いたまま動く。面が無くなった時は別の面に付け替えず誤りにする。
+//!
+//! クリックした面の部品のスケッチ(部品のボディの面や作業平面の上に描いた物)の点も候補に出す
+//! ([`sketch_choices`])。原点はスケッチの平面の上の点で、Z はスケッチの平面の表の向き、X は平面の X。
+//! スケッチの点は番号で持ち([`Anchor::point`])、スケッチや寸法を直すとジョイントも付いて行く。点が
+//! 無くなった時は、別の点に付け替えず誤りにする。
 
 use crate::joint::{Frame, perpendicular};
 use kmb_core::kernel::{self as k, EdgeInfo, Kernel, P3, ShapeHandle};
-use kmb_core::{Context, FacePick, FeatureId, HandleChoice, Value};
+use kmb_core::{Context, FacePick, FeatureId, HandleChoice, Payload, PointId, Points, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -34,30 +39,67 @@ pub struct SnapPick {
     /// 面の上の取り方の鍵([`Anchor::key`])
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
+    /// スケッチの点を選んだ時の、スケッチと点の番号(`feature` はクリックした面のボディのまま。部品を
+    /// 決めるのに使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch: Option<SketchPoint>,
+}
+
+/// スケッチの点(スケッチの機能と点の番号)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SketchPoint {
+    pub sketch: FeatureId,
+    pub point: PointId,
 }
 
 impl SnapPick {
-    /// 原点を引き直す手がかり(面の名前と鍵が無い時は無し)。
+    /// 原点を引き直す手がかり(スケッチの点か、面の名前と鍵。どれも無い時は無し)。
     pub fn anchor(&self) -> Option<Anchor> {
+        if let Some(s) = self.sketch {
+            return Some(Anchor {
+                feature: s.sketch,
+                face: String::new(),
+                key: String::new(),
+                point: Some(s.point),
+            });
+        }
         (!self.face.is_empty() && !self.key.is_empty()).then(|| Anchor {
             feature: self.feature,
             face: self.face.clone(),
             key: self.key.clone(),
+            point: None,
         })
     }
 }
 
 /// ジョイントの原点を引き直す手がかり: 面のボディ、生成履歴による面の名前、面の上の取り方の鍵。
 /// 鍵は取り方と、使った辺(両側の面の名前と、同じ組の何番目か)・面の名前で決まり、座標を含まない。
-/// 位置のままのジョイントの軸(ボディの辺)では `face` を空にする。
+/// 位置のままのジョイントの軸(ボディの辺)では `face` を空にする。スケッチの点では `point` に点の番号を
+/// 持ち、`feature` はスケッチ(`face`・`key` は空)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Anchor {
-    /// 面のボディ(最後の機能)
+    /// 面のボディ(最後の機能)。`point` があればスケッチの機能
     pub feature: FeatureId,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub face: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
+    /// スケッチ `feature` の点の番号(出力 `points` から引き直す)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<PointId>,
+}
+
+impl Anchor {
+    /// 引き直すのに読む出力の名前(スケッチの点は `points`、面と辺は `body`)。
+    pub fn slot(&self) -> &'static str {
+        if self.point.is_some() {
+            "points"
+        } else {
+            "body"
+        }
+    }
 }
 
 struct Found {
@@ -116,6 +158,7 @@ pub fn choices(cx: &Context<'_>, at: &FacePick) -> Vec<HandleChoice> {
                 label: f.label.clone(),
                 face: at.face.clone(),
                 key: f.key,
+                sketch: None,
             };
             HandleChoice {
                 value: json!(pick),
@@ -127,6 +170,94 @@ pub fn choices(cx: &Context<'_>, at: &FacePick) -> Vec<HandleChoice> {
             }
         })
         .collect()
+}
+
+/// スケッチの点 `p` の原点(点の位置、Z はスケッチの平面の表の向き、X は平面の X)。
+fn point_frame(points: &Points, p: [f64; 2]) -> Frame {
+    let plane = &points.plane;
+    Frame {
+        origin: plane.to_world(p),
+        z: k::normalize(k::cross(plane.x_axis, plane.y_axis)),
+        x: k::normalize(plane.x_axis),
+    }
+}
+
+/// スケッチ `sketch` の点 `point` の原点を、スケッチの出力 `points`(`v`)から引き直す。スケッチや点が
+/// 無い時は理由(別の点には付け替えない)。
+pub fn resolve_point(
+    v: Option<&Value>,
+    sketch: FeatureId,
+    point: PointId,
+) -> Result<Frame, String> {
+    let Some(points) = v.and_then(Points::from_value) else {
+        return Err(format!(
+            "スケッチ(機能 {})の点が読めません。原点を選び直してください",
+            sketch.0
+        ));
+    };
+    points
+        .points
+        .get(&point)
+        .map(|p| point_frame(&points, *p))
+        .ok_or_else(|| {
+            format!(
+                "スケッチ(機能 {})の点 {} が見つかりません(スケッチで消した)。別の点には付け替えません。原点を選び直してください",
+                sketch.0, point.0
+            )
+        })
+}
+
+/// 面のボディ `body` の部品のスケッチ(部品のボディから作った物)の点の候補。値は [`SnapPick`]
+/// (`feature` は `body`、`sketch` にスケッチと点の番号)。同じスケッチで同じ所にある点は 1 つだけ出す。
+pub fn sketch_choices(cx: &Context<'_>, body: FeatureId) -> Vec<HandleChoice> {
+    let r = match cx.output(body, "body") {
+        Some(Value::Shape(h)) => cx.kernel.bounds(*h).map_or(1.0, |(lo, hi)| {
+            (k::dot(k::sub(hi, lo), k::sub(hi, lo)).sqrt() * 0.03).clamp(0.3, 2.0)
+        }),
+        _ => 1.0,
+    };
+    let mut out = Vec::new();
+    for a in crate::part::attached_to(cx.data, cx.registry, cx.report, &[body]) {
+        if !a.slots.iter().any(|s| s == "points") {
+            continue;
+        }
+        let Some(points) = cx.output(a.feature, "points").and_then(Points::from_value) else {
+            continue;
+        };
+        let name = cx
+            .data
+            .feature(a.feature)
+            .map_or_else(|| format!("機能 {}", a.feature.0), |f| f.name.clone());
+        let mut seen: Vec<P3> = Vec::new();
+        for (id, p) in &points.points {
+            let frame = point_frame(&points, *p);
+            if seen.iter().any(|q| near(*q, frame.origin)) {
+                continue;
+            }
+            seen.push(frame.origin);
+            let label = format!("スケッチ「{name}」の点 {}", id.0);
+            let pick = SnapPick {
+                feature: body,
+                frame,
+                label: label.clone(),
+                face: String::new(),
+                key: String::new(),
+                sketch: Some(SketchPoint {
+                    sketch: a.feature,
+                    point: *id,
+                }),
+            };
+            out.push(HandleChoice {
+                value: json!(pick),
+                label,
+                outline: marker(frame.origin, frame.z, frame.x, r),
+                group: 0,
+                sized: false,
+                color: None,
+            });
+        }
+    }
+    out
 }
 
 /// 形 `h` の面 `face` の上で、鍵 `key` の取り方の原点を引き直す。面か取り方が無い時は理由。
