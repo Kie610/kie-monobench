@@ -99,8 +99,13 @@ pub(crate) fn aimed(editor: &Editor, w: [f64; 2]) -> [f64; 2] {
     let s = start.pos;
     let (dx, dy) = (w[0] - s[0], w[1] - s[1]);
     let d = dx.hypot(dy);
+    // 向きはカーソルの側。カーソルが始点の上にあって向きが無い時(点を押した所から動かさずに
+    // 値を打った時)は、つなげて描く線分なら前の線分をまっすぐ延ばす向き(前の線分の上へ
+    // 折り返して重ねない)、それ以外は X 軸の向き
     let u = if d > 1e-9 {
         [dx / d, dy / d]
+    } else if let Some(b) = editor.line_base {
+        [-b.cos(), -b.sin()]
     } else {
         [1.0, 0.0]
     };
