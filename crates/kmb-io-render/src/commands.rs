@@ -140,6 +140,7 @@ pub fn face_looks(
         .map(|f| {
             looks
                 .face(root, f)
+                .filter(|_| looks.face_live(data, root, f))
                 .and_then(|n| looks.resolve(n))
                 .map(|r| Look::resolved(&r))
         })
