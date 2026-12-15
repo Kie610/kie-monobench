@@ -250,6 +250,11 @@ impl Cache {
         Some((&list[0].1, list[0].2, &list[0].3))
     }
 
+    /// 機能 `id` のいちばん最近使った結果([`EvalCtx::previous`])。
+    fn latest(&self, id: FeatureId) -> Option<&Outputs> {
+        self.entries.get(&id)?.first().map(|(_, out, ..)| out)
+    }
+
     fn insert(&mut self, id: FeatureId, key: u64, out: Outputs, ms: f64, aliases: Aliases) {
         let list = self.entries.entry(id).or_default();
         list.retain(|(k, ..)| *k != key);
@@ -730,6 +735,7 @@ pub(crate) fn run(
                     params: &ok_params,
                     texts: &ok_texts,
                     outputs: &outputs,
+                    previous: cache.latest(entry.id),
                     redirect: bodies.redirects(entry.id),
                     placed: &placed,
                     kernel,
@@ -740,10 +746,11 @@ pub(crate) fn run(
                 };
                 evaluated += 1;
                 let result = feature.evaluate(&mut ctx);
+                let stopped = ctx.saw_stop.get();
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 times.insert(entry.id, ms);
                 // 計算の途中で印を見てやめた: 途中で返した結果かもしれないので残さない
-                if ctx.saw_stop.get() {
+                if stopped {
                     return FeatureStatus::Stopped;
                 }
                 match result {
@@ -1023,6 +1030,7 @@ fn run_jobs(
     }
     let jobs = std::mem::take(pending);
     let ready: &HashMap<FeatureId, Outputs> = outputs;
+    let before: &Cache = cache;
     // 誤りは、その機能の状態(誤りか、印を見てやめた)
     let one = |job: &Job| -> (Result<Outputs, FeatureStatus>, f64) {
         let t = Instant::now();
@@ -1042,6 +1050,7 @@ fn run_jobs(
                 params,
                 texts,
                 outputs: ready,
+                previous: before.latest(job.id),
                 redirect: bodies.redirects(job.id),
                 placed: &Default::default(),
                 kernel,

@@ -186,6 +186,52 @@ pub fn resolve_plane_noting(
     })
 }
 
+/// 面に置いたスケッチを計算した時の置き場(`placed` の出力)。次の計算で前の結果
+/// ([`kmb_core::EvalCtx::previous`])と比べ、置いた面が動いたことを知らせるためだけに持つ派生物で、
+/// 文書には保存しない。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Placed {
+    /// スケッチが指している面の名前(文書に書いた名前)
+    face: String,
+    origin: FaceOrigin,
+    /// 面から求めた平面(スケッチ自身のオフセットを足す前)
+    plane: Plane,
+}
+
+impl Payload for Placed {
+    const TYPE: &'static str = "sketch.placed@1";
+}
+
+/// 置いた面が前の計算から動いた・向きが変わった時の知らせ。面と原点の指し方が前と同じ時だけ比べる
+/// (スケッチ自身で面や原点を選び直した時は知らせない)。面が見つからない時は誤りで止めるので、
+/// ここに来るのは面が見つかって位置だけが変わった時。誤りにはせず、描いた線の位置を確かめるよう促す。
+fn moved_face_note(now: &Placed, before: Option<&Value>) -> Option<String> {
+    let before = Placed::from_value(before?)?;
+    if before.face != now.face || before.origin != now.origin {
+        return None;
+    }
+    let (a, b) = (before.plane, now.plane);
+    let moved = (0..3)
+        .map(|i| (b.origin[i] - a.origin[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let turned = dot(a.x_axis, b.x_axis) < 1.0 - 1e-9 || dot(a.y_axis, b.y_axis) < 1.0 - 1e-9;
+    if turned {
+        Some(format!(
+            "置いた面 {} の向きが前の変更で変わり、スケッチも一緒に向きを変えました。描いた線の位置を確かめてください",
+            now.face
+        ))
+    } else if moved > 1e-6 {
+        Some(format!(
+            "置いた面 {} が前の変更で {moved:.2} mm 動き、スケッチも一緒に動きました。描いた線の位置を確かめてください",
+            now.face
+        ))
+    } else {
+        None
+    }
+}
+
 /// 補助線も含めた線分・円弧・円と要素の番号(`paths` の出力)。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -304,6 +350,14 @@ impl Feature for Sketch {
         let values =
             dimension_values(self, &|n| ctx.param(n).ok()).map_err(EvalError::InvalidData)?;
         let (base, noted) = resolve_plane_noting(&self.plane, ctx)?;
+        let placed = match &self.plane {
+            SketchPlane::Face { face, origin, .. } => Some(Placed {
+                face: face.clone(),
+                origin: origin.clone(),
+                plane: base,
+            }),
+            _ => None,
+        };
         let plane = match &self.offset {
             Some(src) => base.offset(
                 offset_value(src, &|s| ctx.expr(s).map_err(|e| e.to_string()))
@@ -314,6 +368,11 @@ impl Feature for Sketch {
         // 写した要素の位置を元の形から取り直す(元の寸法を変えると、描いた形がついてくる)
         let mut sketch = self.clone();
         let mut warnings: Vec<String> = noted.into_iter().collect();
+        warnings.extend(
+            placed
+                .as_ref()
+                .and_then(|p| moved_face_note(p, ctx.previous("placed"))),
+        );
         if !sketch.projections.is_empty() {
             let mut refs = vec![origin_ref(&plane)];
             let mut bodies: Vec<kmb_core::FeatureId> = sketch
@@ -425,6 +484,9 @@ impl Feature for Sketch {
         .into();
         if let Some(reason) = inconsistency_reason(sketch, &solution) {
             out.insert("diagnosis".into(), SolveDiagnosis(reason).to_value());
+        }
+        if let Some(p) = placed {
+            out.insert("placed".into(), p.to_value());
         }
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)

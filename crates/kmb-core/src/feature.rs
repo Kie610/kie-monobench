@@ -377,6 +377,8 @@ pub struct EvalCtx<'a> {
     /// 計算できた文字のパラメータ(名前 → 文字)
     pub(crate) texts: &'a HashMap<String, String>,
     pub(crate) outputs: &'a HashMap<FeatureId, Outputs>,
+    /// この機能が前に計算した出力(再計算の控え。[`EvalCtx::previous`])
+    pub(crate) previous: Option<&'a Outputs>,
     /// 読むボディの付け替え(データの形 → 読む形。[`crate::BodyTable::redirects`])
     pub(crate) redirect: &'a BTreeMap<crate::BodyState, crate::BodyState>,
     /// 出現の置き直し(読む形 → 渡す値。[`crate::Feature::instance_of`])
@@ -400,6 +402,13 @@ impl EvalCtx<'_> {
     /// 評価している機能の ID。面の名前の接頭辞に使う。
     pub fn feature_id(&self) -> FeatureId {
         self.id
+    }
+
+    /// この機能が前に計算した時の出力 `slot`(入力が変わる前の結果)。前の結果と比べて、入力の
+    /// 変化で起きたことを知らせるのに使う。再計算の控えから読むので文書には残らず、開いた直後や
+    /// 前の結果が無い時は `None`。形や値は前の結果で変えず、知らせだけに使う。
+    pub fn previous(&self, slot: &str) -> Option<&Value> {
+        self.previous?.get(slot)
     }
 
     fn is_param_declared(&self, name: &str) -> bool {
