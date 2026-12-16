@@ -1,9 +1,31 @@
 //! パターンの式。寸法と同じ名前の解決を通り、形は評価した数値から作る。
 
 use crate::names::DimExpr;
-use crate::{ConstraintId, PatternAxis, PatternDef, Sketch};
+use crate::{ConstraintId, EntityId, ID_LIMIT, PatternAxis, PatternDef, PatternId, Sketch};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// 式の値で足した(保存していない)写しの要素の番号の始まり。ここから [`ID_LIMIT`] までは、
+/// 写しのパターン・番号・写しの中の並びだけから決める([`copy_id`])。次に配る番号の控えから
+/// 数えると、ほかのパターンの数を変えたり線を足したりした時に、同じ番号が別の写しへ移り、
+/// 領域を名前で選んだ押し出しが黙って別の円を使っていた。配る番号はこの手前で止まる
+/// ([`Sketch::next_entity_id`] はこの範囲を数えない)。
+pub const COPY_ID_BASE: u32 = ID_LIMIT / 2 + 1;
+
+/// 写しの要素の番号(パターン `pattern` の写し `index` の `at` 番目の要素)。重なれば次を使う。
+fn copy_id(pattern: PatternId, index: [i32; 2], at: usize) -> u32 {
+    // splitmix64 で混ぜる(同じ入力なら、どのスケッチでも同じ番号)
+    let mut x = (u64::from(pattern.0) << 32)
+        ^ (u64::from(index[0] as u32) << 16)
+        ^ u64::from(index[1] as u32).rotate_left(40)
+        ^ (at as u64).rotate_left(56);
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    let span = u64::from(ID_LIMIT - COPY_ID_BASE) + 1;
+    COPY_ID_BASE + (x % span) as u32
+}
 
 /// 矩形の 1 方向の式。向きが線なら angle は持たない。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,13 +202,47 @@ impl Sketch {
             s.centerlines.retain(|e| !gone.contains(e));
             s.patterns[at].copies.retain(|c| live.contains(&c.index));
             let existing = s.patterns[at].copies.iter().map(|c| c.index).collect();
-            let added = s
+            let next = s.next_ids;
+            let mut added = s
                 .generate_missing(&def, &existing)
                 .ok_or("パターンの元の図形が見つかりません")?;
+            s.give_copy_ids(s.patterns[at].id, &mut added);
+            s.next_ids = next;
             s.patterns[at].def = def;
             s.patterns[at].copies.extend(added);
             s.patterns[at].copies.sort_by_key(|c| c.index);
         }
         Ok(s)
+    }
+
+    /// 式の値で足した写し `added` の要素を、[`copy_id`] の番号に付け替える。
+    fn give_copy_ids(&mut self, pattern: PatternId, added: &mut [crate::PatternCopy]) {
+        let fresh: BTreeSet<EntityId> = added
+            .iter()
+            .flat_map(|c| c.entities.iter().copied())
+            .collect();
+        let mut used: BTreeSet<u32> = self
+            .entities
+            .iter()
+            .map(|e| e.id())
+            .filter(|id| !fresh.contains(id))
+            .map(|id| id.0)
+            .collect();
+        let mut m: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+        for c in added.iter_mut() {
+            for (at, e) in c.entities.iter_mut().enumerate() {
+                let mut id = copy_id(pattern, c.index, at);
+                while !used.insert(id) {
+                    id = if id >= ID_LIMIT { COPY_ID_BASE } else { id + 1 };
+                }
+                m.insert(*e, EntityId(id));
+                *e = EntityId(id);
+            }
+        }
+        for e in &mut self.entities {
+            if m.contains_key(&e.id()) {
+                *e = e.with_points(m[&e.id()], &|p| m.get(&p).copied().unwrap_or(p));
+            }
+        }
     }
 }

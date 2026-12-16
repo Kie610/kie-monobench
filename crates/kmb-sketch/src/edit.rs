@@ -19,9 +19,16 @@ impl Sketch {
     }
 
     /// 次の要素の番号。消した要素の番号は使い回さない(拘束や機能の参照が黙って別の要素に
-    /// 付き替わらない)。控えの無い古いスケッチは今ある最大+1 から数える。
+    /// 付き替わらない)。控えの無い古いスケッチは今ある最大+1 から数える。式の値で足した写しの
+    /// 番号([`crate::COPY_ID_BASE`] から)は数えない。
     pub(crate) fn next_entity_id(&mut self) -> EntityId {
-        let max = self.entities.iter().map(|e| e.id().0).max().unwrap_or(0);
+        let max = self
+            .entities
+            .iter()
+            .map(|e| e.id().0)
+            .filter(|id| *id < crate::COPY_ID_BASE)
+            .max()
+            .unwrap_or(0);
         let id = self.next_ids.entity.max(max + 1);
         self.next_ids.entity = id + 1;
         EntityId(id)

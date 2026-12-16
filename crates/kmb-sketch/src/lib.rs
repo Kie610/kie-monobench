@@ -84,7 +84,7 @@ pub use pattern::{
     AngularSpacing, CircularPattern, DistanceType, Pattern, PatternAxis, PatternCenter,
     PatternCopy, PatternDef, PatternDirection, PatternId, RectangularPattern,
 };
-pub use pattern_expr::{DirectionExpressions, PatternExpressions};
+pub use pattern_expr::{COPY_ID_BASE, DirectionExpressions, PatternExpressions};
 pub use profile::{
     curves_of, entity_segments, faces_of, open_ends_of, profile_of, regions_of_segments,
 };
