@@ -1282,6 +1282,63 @@ fn a_batch_refuses_bad_steps_rolls_back_on_failure_and_undoes_as_one() {
     assert_ne!(p(&s, "height"), "45 mm");
 }
 
+// 手が全部通っても、計算で失敗した機能が残れば、答えに数・名前・種類を添えて成功と見分けられる。
+// batch の前から失敗していた機能は new が偽になる
+#[test]
+fn a_batch_that_leaves_a_failed_feature_says_so() {
+    let mut s = Session::new(temp_root("batch-failed"));
+    s.sample(true, false, false).unwrap();
+    // 失敗の無い batch には添えない
+    let steps = serde_json::from_value(json!([
+        {"tool": "set_param", "args": {"name": "width", "expr": "70 mm"}},
+    ]))
+    .unwrap();
+    let r = s.batch(steps).unwrap();
+    assert!(r.get("failed_features").is_none(), "{r}");
+    // 切り取りを止めると、加工のポケットが参照を失って計算で失敗する
+    let cut = s.status()["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "solid.extrude@1" && f["name"] == "ポケット")
+        .map(|f| f["id"].clone())
+        .unwrap();
+    let steps = serde_json::from_value(json!([
+        {"tool": "suppress", "args": {"id": cut, "suppressed": true}},
+        {"tool": "set_param", "args": {"name": "width", "expr": "75 mm"}},
+    ]))
+    .unwrap();
+    let r = s.batch(steps).unwrap();
+    assert_eq!(r["ok"], true, "手は通る");
+    let f = &r["failed_features"];
+    assert!(f["count"].as_u64().unwrap() >= 1, "{r}");
+    assert_eq!(f["kind"], "compute", "{f}");
+    let pocket = f["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "ポケット" && x["status"] == "error")
+        .unwrap_or_else(|| panic!("失敗したポケットが無い: {f}"));
+    assert_eq!(pocket["new"], true, "{f}");
+    assert!(
+        pocket["reason"].as_str().unwrap().contains("参照が切れた"),
+        "{f}"
+    );
+    assert!(f["message"].as_str().unwrap().contains("ポケット"), "{f}");
+    // 前から失敗していた機能は、次の batch では new が偽
+    let steps = serde_json::from_value(json!([
+        {"tool": "set_param", "args": {"name": "width", "expr": "70 mm"}},
+    ]))
+    .unwrap();
+    let r = s.batch(steps).unwrap();
+    let all_old = r["failed_features"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["new"] == false);
+    assert!(all_old, "{r}");
+}
+
 // 寸法や値をいくつも直す batch は、形の作り直しを最後の 1 回にまとめる(10-20 s18)。
 // ほかの道具の前では作り直してから動かすので、質量は直した後の形で測る
 #[test]

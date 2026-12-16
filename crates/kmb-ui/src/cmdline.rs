@@ -569,6 +569,24 @@ impl Workspace {
         Some(self.cmdline.done.remove(i).1)
     }
 
+    /// 流している途中のスクリプト `batch` を止める(残りの行は流さず、結果も残さない)。
+    pub(crate) fn cancel_script(&mut self, batch: u64) {
+        self.cmdline.queue.retain(|j| j.batch != batch);
+        if self
+            .cmdline
+            .running
+            .as_ref()
+            .is_some_and(|r| r.job.batch == batch)
+        {
+            self.cmdline.running = None;
+        }
+        self.cmdline.batches.retain(|(b, _)| *b != batch);
+        self.cmdline.done.retain(|(b, _)| *b != batch);
+        self.cmdline
+            .log
+            .push((Kind::Err, "スクリプトを途中でやめました".into()));
+    }
+
     /// コマンドを流している途中か。
     pub fn script_running(&self) -> bool {
         self.cmdline.running.is_some() || !self.cmdline.queue.is_empty()

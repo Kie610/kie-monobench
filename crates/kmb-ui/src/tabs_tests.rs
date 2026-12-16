@@ -586,6 +586,48 @@ fn claude_reads_and_changes_the_open_document_through_the_live_link() {
 
 /// AI が文書を変えると、再計算の後に変えた機能とそのボディを光らせ、下の帯に道具の名前を出す。
 /// 読むだけの要求と、文書の変わらない要求では光らせない。
+/// AI が台本を流している途中にタブを閉じると、閉じずに札で聞く。「やめる」なら何も変えず、
+/// 「閉じる」なら AI の途中の作業をやめ(AI には理由を返す)、タブを閉じる。
+#[test]
+fn closing_a_tab_while_claude_is_working_asks_first() {
+    let d = temp_dir("live_close");
+    let data = d.join("data");
+    let mut ws = Workspace::new(reference_document(), None, reg()).with_data_dir(data.clone());
+    ws.win.layout.ai_live = true;
+    ws.live_tick();
+    ws.new_tab();
+    assert_eq!(ws.win.doc_tabs.len(), 2);
+    // 終わらない台本を AI から流す
+    let dir = data.clone();
+    let worker = std::thread::spawn(move || {
+        kmb_session::live::call(&dir, "script", serde_json::json!({"text": "wait 1000000"}))
+    });
+    for _ in 0..2000 {
+        ws.live_tick();
+        if ws.ai_working() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(ws.ai_working(), "台本を流している途中");
+    // 閉じずに聞く。やめれば何も変わらない
+    assert!(!ws.close_tab(1), "AI の作業中は黙って閉じない");
+    assert_eq!(ws.win.doc_tabs.len(), 2);
+    assert!(ws.live.close_ask.is_some());
+    assert!(!ws.answer_ai_close(false));
+    assert_eq!(ws.win.doc_tabs.len(), 2);
+    assert!(ws.ai_working(), "やめたら AI の作業は続く");
+    // 閉じると答えると、AI の作業をやめて閉じる
+    assert!(!ws.close_tab(1));
+    assert!(ws.answer_ai_close(true));
+    assert_eq!(ws.win.doc_tabs.len(), 1);
+    assert!(!ws.ai_working());
+    assert!(!ws.script_running(), "台本の残りは流さない");
+    let e = worker.join().unwrap().unwrap_err();
+    assert!(e.contains("やめ"), "{e}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn claude_changes_light_up_the_changed_features_and_bodies() {
     let d = temp_dir("live_mark");

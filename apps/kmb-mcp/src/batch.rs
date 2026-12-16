@@ -5,6 +5,8 @@
 //! 文書を入れ替える・保存する・取り消す・設定を変える道具は入れられない(戻せないか、戻し方と
 //! ぶつかるため)。書き出したファイルは戻さない。
 //! `screenshot` の絵は結果に入れない(説明だけ。絵は `out` で書き出す)。
+//! 手が全部通っても、終わりに計算で失敗した機能が残っていれば、答えに `failed_features`(数・種類・
+//! 名前と理由)を添えて、失敗の無い成功と見分けられるようにする(`ok` は手が通ったことを言う)。
 
 use crate::server::{batch_call, batch_refusal};
 use crate::session::{Reply, Session};
@@ -124,6 +126,7 @@ impl Session {
         let n = calls.len();
         let mark = self.mark();
         let start = self.recomputes();
+        let failing_before = failing_ids(&self.status());
         log::info!("まとめて実行: {n} 手");
         let mut results = Vec::with_capacity(n);
         for (i, (tool, call)) in calls.into_iter().enumerate() {
@@ -149,8 +152,59 @@ impl Session {
         self.hold_recompute(false);
         log::info!("まとめて実行の作り直し: {} 回", self.recomputes() - start);
         let changed = self.squash_since(mark, &format!("まとめて実行({n} 手)"));
-        Ok(json!({"ok": true, "steps": results, "changes": changed, "status": self.status()}))
+        let status = self.status();
+        let mut out = json!({"ok": true, "steps": results, "changes": changed});
+        // 手は全部通っても、計算で失敗した機能が残れば「成功」と見分けられるように添える
+        if let Some(f) = failed_features(&status, &failing_before) {
+            log::warn!("まとめて実行の後に計算で失敗した機能: {}", f["count"]);
+            out["failed_features"] = f;
+        }
+        out["status"] = status;
+        Ok(out)
     }
+}
+
+/// 計算で失敗した(誤り・上の機能が使えず止まった)機能の ID。
+fn failing_ids(status: &Json) -> Vec<Json> {
+    failing(status).map(|f| f["id"].clone()).collect()
+}
+
+fn failing(status: &Json) -> impl Iterator<Item = &Json> {
+    status["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| matches!(f["status"].as_str(), Some("error" | "blocked")))
+}
+
+/// まとめて実行の後に計算で失敗している機能の知らせ(無ければ `None`)。数・種類(`kind` は計算)・
+/// 機能ごとの ID・名前・状態・理由と、この batch の前から失敗していたか(`new` が偽)を入れる。
+fn failed_features(status: &Json, before: &[Json]) -> Option<Json> {
+    let list: Vec<Json> = failing(status)
+        .map(|f| {
+            json!({
+                "id": f["id"],
+                "name": f["name"],
+                "status": f["status"],
+                "reason": f["reason"],
+                "new": !before.contains(&f["id"]),
+            })
+        })
+        .collect();
+    if list.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = list.iter().filter_map(|f| f["name"].as_str()).collect();
+    Some(json!({
+        "count": list.len(),
+        "kind": kmb_core::ProblemKind::Compute,
+        "message": format!(
+            "手は全部通りましたが、計算で失敗した機能が {} 個残っています: {}",
+            list.len(),
+            names.join("・")
+        ),
+        "features": list,
+    }))
 }
 
 /// 失敗の知らせ(文は JSON)。`index` は 0 から、`step` は 1 から数える。種類は失敗した手の種類。
