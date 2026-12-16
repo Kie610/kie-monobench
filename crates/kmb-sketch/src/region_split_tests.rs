@@ -178,3 +178,163 @@ fn a_region_whose_lines_are_gone_is_an_error_not_another_region() {
     let e = volume(&mut doc, &modules, extrude).unwrap_err();
     assert!(e.contains("選び直してください"), "{e}");
 }
+
+/// x 方向に 20 mm おきに並べる、半径 3 mm の円の直線のパターン。数は式 `count`。
+fn circle_row(sketch: &mut Sketch, at: [f64; 2], count: &str) {
+    let c = sketch.add_point(at[0], at[1]);
+    sketch.add_constraint(ConstraintKind::Fix { point: c });
+    let circle = sketch.add_circle(c, 3.0);
+    let row = |axis, count| PatternDirection {
+        axis: PatternAxis::Angle(axis),
+        count,
+        distance: 20.0,
+        distance_type: DistanceType::Spacing,
+        symmetric: false,
+    };
+    sketch
+        .add_rectangular_pattern(RectangularPattern {
+            entities: vec![circle],
+            suppressed: vec![],
+            directions: [row(0.0, 1), row(std::f64::consts::FRAC_PI_2, 1)],
+        })
+        .unwrap();
+    let p = sketch.patterns.last_mut().unwrap();
+    let Some(PatternExpressions::Rectangular { directions }) = &mut p.expressions else {
+        panic!("{:?}", p.expressions)
+    };
+    directions[0].count = count.into();
+}
+
+fn set_param(doc: &mut Document, name: &str, expr: &str) {
+    let id = doc.data().param_by_name(name).unwrap().id;
+    doc.apply(Transaction::new(
+        "数",
+        vec![Op::SetParamExpr {
+            id,
+            expr: expr.into(),
+        }],
+    ))
+    .unwrap();
+}
+
+/// 再計算して、中心 `at`・半径 3 mm の円の領域の名前を返す。
+fn circle_key(doc: &mut Document, modules: &Modules, sketch: FeatureId, at: [f64; 2]) -> String {
+    let report = doc.recompute(&modules.registry, modules.kernel.as_ref());
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(sketch) else {
+        panic!("{report:?}")
+    };
+    let faces = ProfileFaces::from_value(&outputs["faces"]).unwrap();
+    let on: Vec<_> = faces
+        .faces
+        .iter()
+        .filter(|f| {
+            f.region.outer.edges.iter().all(|e| {
+                let p = e.from_point();
+                ((p[0] - at[0]).hypot(p[1] - at[1]) - 3.0).abs() < 1e-6
+            })
+        })
+        .collect();
+    assert_eq!(
+        on.len(),
+        1,
+        "{:?}",
+        faces.faces.iter().map(|f| &f.key).collect::<Vec<_>>()
+    );
+    on[0].key.clone()
+}
+
+/// 押し出しの重心(x, y)。失敗した時は誤りの文。
+fn centroid(doc: &mut Document, modules: &Modules, extrude: FeatureId) -> Result<[f64; 2], String> {
+    let report = doc.recompute(&modules.registry, modules.kernel.as_ref());
+    match report.feature(extrude) {
+        Some(FeatureStatus::Ok { outputs, .. }) => {
+            let Value::Shape(body) = outputs["body"] else {
+                panic!("{outputs:?}")
+            };
+            let c = modules.kernel.mass(body).unwrap().centroid.expect("重心");
+            Ok([c[0], c[1]])
+        }
+        other => Err(format!("{other:?}")),
+    }
+}
+
+#[test]
+fn changing_another_patterns_count_keeps_the_picked_copy() {
+    // 円を x 方向に並べるパターンを 2 列(下の列の数は a、上の列の数は b)。保存した写しは無く、
+    // 写しは式の値から作る。上の列の右端の写しを押し出し、下の列の数を増やしても同じ円のまま
+    let mut s = Sketch::default();
+    circle_row(&mut s, [0.0, 0.0], "a");
+    circle_row(&mut s, [0.0, 50.0], "b");
+    let modules = kmb_bundle::modules();
+    let mut doc = Document::new();
+    let (pa, pb) = (doc.alloc_param_id(), doc.alloc_param_id());
+    doc.apply(Transaction::new(
+        "数",
+        vec![
+            Op::AddParam {
+                index: None,
+                param: kmb_core::Param::new(pa, "a", "2"),
+            },
+            Op::AddParam {
+                index: None,
+                param: kmb_core::Param::new(pb, "b", "3"),
+            },
+        ],
+    ))
+    .unwrap();
+    let sketch = insert(&mut doc, SKETCH, serde_json::to_value(&s).unwrap());
+    let key = circle_key(&mut doc, &modules, sketch, [40.0, 50.0]);
+    let extrude = insert(
+        &mut doc,
+        EXTRUDE,
+        json!({"profile": sketch.0, "regions": [key], "distance": "5 mm"}),
+    );
+    let at = centroid(&mut doc, &modules, extrude).unwrap();
+    assert!(
+        (at[0] - 40.0).abs() < 1e-3 && (at[1] - 50.0).abs() < 1e-3,
+        "{at:?}"
+    );
+    for a in ["3", "1", "5"] {
+        set_param(&mut doc, "a", a);
+        let at = centroid(&mut doc, &modules, extrude)
+            .unwrap_or_else(|e| panic!("a = {a} の後の押し出し({key}): {e}"));
+        assert!(
+            (at[0] - 40.0).abs() < 1e-3 && (at[1] - 50.0).abs() < 1e-3,
+            "a = {a} で押し出した円が ({}, {}) に替わった",
+            at[0],
+            at[1]
+        );
+    }
+}
+
+#[test]
+fn removing_the_picked_copy_is_an_error_not_another_copy() {
+    // 列の数を減らして選んだ写しが消えたら、残った円へ付け替えずに誤りにする。数を戻せば元の円に戻る
+    let mut s = Sketch::default();
+    circle_row(&mut s, [0.0, 0.0], "n");
+    let modules = kmb_bundle::modules();
+    let mut doc = Document::new();
+    let p = doc.alloc_param_id();
+    doc.apply(Transaction::new(
+        "数",
+        vec![Op::AddParam {
+            index: None,
+            param: kmb_core::Param::new(p, "n", "3"),
+        }],
+    ))
+    .unwrap();
+    let sketch = insert(&mut doc, SKETCH, serde_json::to_value(&s).unwrap());
+    let key = circle_key(&mut doc, &modules, sketch, [40.0, 0.0]);
+    let extrude = insert(
+        &mut doc,
+        EXTRUDE,
+        json!({"profile": sketch.0, "regions": [key], "distance": "5 mm"}),
+    );
+    assert!(centroid(&mut doc, &modules, extrude).is_ok());
+    set_param(&mut doc, "n", "2");
+    let e = centroid(&mut doc, &modules, extrude).unwrap_err();
+    assert!(e.contains("選び直してください"), "{e}");
+    set_param(&mut doc, "n", "4");
+    let at = centroid(&mut doc, &modules, extrude).unwrap();
+    assert!((at[0] - 40.0).abs() < 1e-3 && at[1].abs() < 1e-3, "{at:?}");
+}

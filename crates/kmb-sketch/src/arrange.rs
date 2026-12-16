@@ -173,7 +173,7 @@ impl Sketch {
         let m: BTreeMap<EntityId, EntityId> = ids
             .into_iter()
             .map(|id| {
-                if id.0 <= entity_after {
+                if id.0 <= entity_after || id.0 >= crate::COPY_ID_BASE {
                     return (id, id);
                 }
                 next += 1;
@@ -217,8 +217,15 @@ impl Sketch {
     }
 
     /// 配った要素と拘束の番号の最後(消した物も含む。控えの無い古いスケッチは今ある最大)。
+    /// 式の値で足した写しの番号([`crate::COPY_ID_BASE`] から)は配った物に数えない。
     pub fn last_ids(&self) -> (u32, u32) {
-        let e = self.entities.iter().map(|e| e.id().0).max().unwrap_or(0);
+        let e = self
+            .entities
+            .iter()
+            .map(|e| e.id().0)
+            .filter(|id| *id < crate::COPY_ID_BASE)
+            .max()
+            .unwrap_or(0);
         let c = self.constraints.iter().map(|c| c.id.0).max().unwrap_or(0);
         (
             e.max(self.next_ids.entity.saturating_sub(1)),

@@ -331,3 +331,48 @@ fn pattern_field_labels_do_not_shadow_document_parameter_names() {
     };
     assert_eq!(pattern.directions[0].distance, 4.0);
 }
+
+/// 写しの番号から、その写しの要素(番号の順)。
+fn copy_entities(s: &Sketch) -> std::collections::BTreeMap<[i32; 2], Vec<EntityId>> {
+    s.patterns[0]
+        .copies
+        .iter()
+        .map(|c| (c.index, c.entities.clone()))
+        .collect()
+}
+
+#[test]
+fn copies_added_by_values_keep_their_ids_when_the_other_direction_or_the_sketch_changes() {
+    // 2 方向とも式で数を決める矩形のパターン。保存した写しは 1 方向の 3 つだけ
+    let mut s = rectangular("a");
+    if let Some(PatternExpressions::Rectangular { directions }) = &mut s.patterns[0].expressions {
+        directions[1].count = "b".into();
+    }
+    let count = |a: f64, b: f64| {
+        move |n: &str| match n {
+            "a" => Some(kmb_core::Quantity::scalar(a)),
+            "b" => Some(kmb_core::Quantity::scalar(b)),
+            _ => None,
+        }
+    };
+    let (first, _) = resolved(&s, &count(4.0, 1.0));
+    let before = copy_entities(&first);
+    // もう 1 方向の数を増やすと、写しの作り直す順が変わる。同じ番号の写しは同じ要素のまま
+    let (second, _) = resolved(&s, &count(4.0, 2.0));
+    let after = copy_entities(&second);
+    for (index, ids) in &before {
+        assert_eq!(after.get(index), Some(ids), "写し {index:?}");
+    }
+    // 保存したスケッチに線を足しても、式の値で足した写しの番号は変わらない
+    let mut edited = s.clone();
+    let (p, q) = (edited.add_point(0.0, 30.0), edited.add_point(10.0, 30.0));
+    let line = edited.add_line(p, q);
+    assert!(line.0 < crate::COPY_ID_BASE);
+    let (third, _) = resolved(&edited, &count(4.0, 2.0));
+    assert_eq!(copy_entities(&third), after);
+    // 写しを持つスケッチ(画面で編集して残した物)に足す要素は、写しの番号の範囲へ入らない
+    let mut kept = third.clone();
+    let p = kept.add_point(5.0, 5.0);
+    assert!(p.0 < crate::COPY_ID_BASE && p.0 > line.0, "{p:?}");
+    assert!(kept.last_ids().0 < crate::COPY_ID_BASE);
+}
