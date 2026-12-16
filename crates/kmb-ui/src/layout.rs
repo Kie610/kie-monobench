@@ -408,6 +408,10 @@ pub struct Layout {
     pub table_columns: BTreeMap<String, Vec<String>>,
     /// 外観の窓の「お気に入り」(外観の名前。足した順)
     pub favorite_looks: Vec<String>,
+    /// 読めなかった欄の元の値(欄の名前 → 元の JSON)。読めない欄だけ既定にし、ほかの欄は残す。
+    /// 利用者がその欄を既定から変えるまでは、書き戻す時に元の値のまま残す(Claude 080)。
+    #[serde(skip)]
+    pub unread: BTreeMap<String, serde_json::Value>,
 }
 
 /// 写実の見た目(表示の「効果」)。
@@ -477,11 +481,16 @@ impl Default for Layout {
             outer: std::collections::BTreeMap::new(),
             table_columns: BTreeMap::new(),
             favorite_looks: Vec::new(),
+            unread: BTreeMap::new(),
         }
     }
 }
 
 const FILE: &str = "layout.json";
+/// 読めない所があった時に元の設定を残す退避(上書きは次に読めなかった時だけ)。
+const BACKUP: &str = "layout.json.bak";
+/// 前の版の欄の名前と今の名前(serde の alias)。
+const OLD_KEYS: &[(&str, &str)] = &[("perspective", "projection")];
 
 /// 前の名前と今の名前(まとまり・タブ・拘束の名前)。docs/用語表.md。
 const RENAMED_WORDS: &[(&str, &str)] = &[
@@ -498,13 +507,62 @@ const RENAMED_WORDS: &[(&str, &str)] = &[
 ];
 
 impl Layout {
-    /// データフォルダから読む。なければ・読めなければ既定の配置。
+    /// データフォルダから読む。なければ既定の配置。読めない欄があれば、その欄だけ既定にして
+    /// ほかの欄は残す(元のファイルは退避し、ログに出す)。
     pub fn load(dir: &Path) -> Layout {
-        let mut l: Layout = std::fs::read_to_string(dir.join(FILE))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let path = dir.join(FILE);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Layout::default();
+        };
+        let mut l = match serde_json::from_str::<Layout>(&text) {
+            Ok(l) => l,
+            Err(e) => {
+                log::warn!(
+                    "画面の並びの設定 {} に読めない所があります: {e}",
+                    path.display()
+                );
+                if let Err(e) = kmb_session::write_atomic(&dir.join(BACKUP), &text, false) {
+                    log::warn!("画面の並びの設定を退避できません: {e}");
+                }
+                Layout::read_each(&text)
+            }
+        };
         l.rename_words();
+        l
+    }
+
+    /// 欄を 1 つずつ読む。読めない欄は既定のままにし、元の値を [`Layout::unread`] に控える。
+    /// 全体が JSON の形になっていなければ既定の配置。
+    fn read_each(text: &str) -> Layout {
+        let Ok(serde_json::Value::Object(file)) = serde_json::from_str(text) else {
+            log::warn!("画面の並びの設定は JSON の形になっていないため、既定の配置で始めます");
+            return Layout::default();
+        };
+        let serde_json::Value::Object(mut ok) =
+            serde_json::to_value(Layout::default()).expect("JSON にできる")
+        else {
+            unreachable!("Layout は JSON の object になる")
+        };
+        let mut unread = BTreeMap::new();
+        for (key, value) in file {
+            let mut trial = ok.clone();
+            // 前の版の名前(別名)で書かれた欄は、今の名前の欄と重ならないように外して試す
+            if let Some((_, now)) = OLD_KEYS.iter().find(|(old, _)| *old == key) {
+                trial.remove(*now);
+            }
+            trial.insert(key.clone(), value.clone());
+            if serde_json::from_value::<Layout>(serde_json::Value::Object(trial.clone())).is_ok() {
+                ok = trial;
+            } else {
+                log::warn!(
+                    "画面の並びの設定の欄 {key} は読めないため既定にします(元の値は残します)"
+                );
+                unread.insert(key, value);
+            }
+        }
+        let mut l: Layout =
+            serde_json::from_value(serde_json::Value::Object(ok)).expect("1 つずつ確かめた");
+        l.unread = unread;
         l
     }
 
@@ -536,7 +594,26 @@ impl Layout {
     /// 書き込みは kmb-session の置き換え書き(途中で落ちても前の配置が残る)。
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
-        let s = serde_json::to_string_pretty(self).expect("JSON にできる");
+        let mut value = serde_json::to_value(self).expect("JSON にできる");
+        if !self.unread.is_empty() {
+            let default = serde_json::to_value(Layout::default()).expect("JSON にできる");
+            if let serde_json::Value::Object(map) = &mut value {
+                for (key, raw) in &self.unread {
+                    // 利用者が既定から変えていなければ、読めなかった元の値を書き戻す
+                    let now = OLD_KEYS
+                        .iter()
+                        .find(|(old, _)| old == key)
+                        .map_or(key.as_str(), |(_, now)| now);
+                    if map.get(now) == default.get(now) {
+                        if now != key {
+                            map.remove(now);
+                        }
+                        map.insert(key.clone(), raw.clone());
+                    }
+                }
+            }
+        }
+        let s = serde_json::to_string_pretty(&value).expect("JSON にできる");
         kmb_session::write_atomic(&dir.join(FILE), &s, false)
     }
 
@@ -653,6 +730,53 @@ mod tests {
         // 壊れたファイルは既定の配置にする
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert_eq!(Layout::load(&dir), Layout::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 1 つの欄だけ読めない時、ほかの欄は残し、読めない欄の元の文字は書き戻す(Claude 080)。
+    #[test]
+    fn one_unreadable_setting_keeps_the_others() {
+        let dir = std::env::temp_dir().join(format!("kmb-layout-one-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(FILE),
+            r#"{"browser_width": "広い", "pins": {"design/ソリッド/作成": ["extrude"]},
+               "tab_order": {"design": ["検査", "ソリッド"]}, "grid": false}"#,
+        )
+        .unwrap();
+        let l = Layout::load(&dir);
+        assert_eq!(
+            l.pins["design/ソリッド/作成"],
+            vec!["extrude"],
+            "ほかの並びは残す"
+        );
+        assert_eq!(l.tab_order["design"], vec!["検査", "ソリッド"]);
+        assert!(!l.grid);
+        assert_eq!(
+            l.browser_width,
+            Layout::default().browser_width,
+            "読めない欄は既定"
+        );
+        assert!(dir.join(BACKUP).exists(), "元のファイルを退避する");
+        // 書き戻すと、読めなかった欄は元の文字のまま残る
+        l.save(&dir).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved["browser_width"], "広い");
+        assert_eq!(Layout::load(&dir).pins, l.pins);
+        // 利用者がその欄を直したら、直した値を書く
+        let mut changed = Layout::load(&dir);
+        changed.browser_width = 300.0;
+        changed.save(&dir).unwrap();
+        let again = Layout::load(&dir);
+        assert_eq!(again.browser_width, 300.0);
+        assert!(again.unread.is_empty());
+        // 前の版の名前の欄も、ほかの欄が読めない時に 1 つずつ読める
+        std::fs::write(dir.join(FILE), r#"{"perspective": true, "grid": 3}"#).unwrap();
+        let old = Layout::load(&dir);
+        assert_eq!(old.projection, Projection::Perspective);
+        assert!(old.grid, "読めない欄は既定");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
