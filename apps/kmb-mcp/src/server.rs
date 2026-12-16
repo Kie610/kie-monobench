@@ -812,7 +812,7 @@ tools! {
     fn gcode(s, a: GcodeArg) edit => s.gcode(a.setup, a.out.as_deref(), a.post.as_deref());
     "セットアップの経路でストックを削ってみて、食い込み、早送りでの切削、削り残しを調べる"
     fn simulate(s, a: SimArg) edit => s.simulate(a.setup, a.cell);
-    "いくつもの道具を順に動かす。途中で失敗したら batch の前の形に全部戻し、何手目(step)の、どの道具(tool)が、なぜ(error)失敗したかを返す。通ったら文書を変えた手を 1 回の取り消し単位にまとめる(undo 1 回で戻る)。手の引数は道具を 1 つずつ呼ぶ時と同じ。open・sample・save・undo・redo・set_settings・batch は入れられない。書き出したファイルは戻さない"
+    "いくつもの道具を順に動かす。途中で失敗したら batch の前の形に全部戻し、何手目(step)の、どの道具(tool)が、なぜ(error)失敗したかを返す。通ったら文書を変えた手を 1 回の取り消し単位にまとめる(undo 1 回で戻る)。手が通っても計算で失敗した機能が残れば failed_features(数・名前・理由、kind は compute)を添える。手の引数は道具を 1 つずつ呼ぶ時と同じ。open・sample・save・undo・redo・set_settings・batch は入れられない。書き出したファイルは戻さない"
     fn batch(s, a: BatchArg) outside "batch の中に batch は入れられません" => s.batch(a.steps);
     "このPCに残ったクラッシュ報告(送信はしていない)。name を省くと一覧(種類、時刻、版、理由)、指すとその報告(場所、逆追跡、最近の操作、再現用の文書)"
     fn crash_reports(s, a: CrashArg) edit => s.crash_reports(a.name.as_deref());

@@ -67,6 +67,11 @@ frame-tab-more-tip = { $count ->
     [one] 1 tab does not fit in the bar (click for the list)
    *[other] { $count } tabs do not fit in the bar (click for the list)
 }
+frame-ai-close-ask = The AI is working in "{ $name }". Closing stops its unfinished work
+frame-ai-close-yes = Close
+frame-ai-close-no = Cancel
+frame-ai-close-kept = Kept the tab open
+frame-ai-close-stopped = The tab was closed, so the AI's unfinished work was stopped
 frame-tab-new = New Tab
 frame-tab-new-tip = Open a new design in another tab (Ctrl+N)
 

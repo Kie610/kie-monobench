@@ -61,6 +61,11 @@ frame-tab-close-others = ほかのタブを閉じる
 frame-tab-more = ほかのタブ
 # $count: 帯に入らないタブの数
 frame-tab-more-tip = 帯に入らないタブ { $count } 枚(押すと一覧)
+frame-ai-close-ask = AI が「{ $name }」で作業中です。閉じると途中の作業をやめます
+frame-ai-close-yes = 閉じる
+frame-ai-close-no = やめる
+frame-ai-close-kept = タブを閉じるのをやめました
+frame-ai-close-stopped = タブを閉じたので、AI の途中の作業をやめました
 frame-tab-new = 新しいタブ
 frame-tab-new-tip = 新規デザインを別のタブで開く(Ctrl+N)
 
