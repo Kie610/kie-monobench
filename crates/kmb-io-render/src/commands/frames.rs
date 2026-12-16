@@ -295,8 +295,8 @@ pub(crate) fn frame_at(
     let blends = anim::appearances_at(cx.data, steps, t);
     let mut hidden = std::collections::BTreeSet::new();
     let mut looks = std::collections::BTreeMap::new();
-    let all = kmb_look::appearance::of(cx.data);
-    let materials = kmb_look::material::of(cx.data);
+    let all = kmb_look::appearance::resolved(cx.data, cx.registry);
+    let materials = kmb_look::material::resolved(cx.data, cx.registry);
     let color_of = |name: &str| all.resolve(name).map(|a| a.color);
     for (id, _) in cx.visible_bodies() {
         let root = kmb_core::body_root(cx.data, cx.registry, id);

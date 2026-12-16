@@ -49,9 +49,13 @@ impl Headless {
                     let data = self.doc().data();
                     let root = kmb_core::body_root(data, &self.modules().registry, p.feature);
                     let kernel = self.modules().kernel.as_ref();
-                    kmb_measure::BodyFacts::of(kernel, *h, body_material(data, root))
-                        .ok()
-                        .map(|b| b.with_face_area(kernel, *h, &p.face))
+                    kmb_measure::BodyFacts::of(
+                        kernel,
+                        *h,
+                        body_material(data, &self.modules().registry, root),
+                    )
+                    .ok()
+                    .map(|b| b.with_face_area(kernel, *h, &p.face))
                 }),
             _ => None,
         };
@@ -301,8 +305,9 @@ impl Headless {
 /// ボディ(最初に作った機能 `root`)に付けた物理材料の名前と密度(表に無い名前は無いものとする)。
 pub fn body_material(
     data: &kmb_core::DocumentData,
+    registry: &kmb_core::Registry,
     root: kmb_core::FeatureId,
 ) -> Option<(String, f64)> {
-    let name = kmb_look::material::material_of(data, root);
+    let name = kmb_look::material::material_of(data, registry, root);
     kmb_look::material::phys_material(&name).map(|m| (m.name.to_string(), m.density))
 }

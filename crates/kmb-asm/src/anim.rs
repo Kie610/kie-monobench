@@ -361,7 +361,7 @@ pub fn appearance(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             let cur = r.and_then(|r| {
                 now.get(&r)
                     .map(|b| b.to.clone())
-                    .or_else(|| kmb_look::appearance::appearance_of(cx.data, r))
+                    .or_else(|| kmb_look::appearance::appearance_of(cx.data, cx.registry, r))
             });
             kmb_look::material::PAINTS
                 .iter()

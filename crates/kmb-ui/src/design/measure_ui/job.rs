@@ -52,6 +52,7 @@ impl Workspace {
                 shape,
                 material: kmb_session::body_material(
                     self.cur.work.doc().data(),
+                    &self.win.registry,
                     self.body_root(id),
                 ),
             })

@@ -120,8 +120,8 @@ fn bodies_problem(cx: &Context<'_>, decals_ok: bool) -> Option<String> {
 /// 材料の鋼)。部品の外観も受け継ぐ(3D のビューと同じ色にするため)。
 fn body_look(cx: &Context<'_>, id: kmb_core::FeatureId) -> Look {
     let root = kmb_core::body_root(cx.data, cx.registry, id);
-    let looks = kmb_look::appearance::of(cx.data);
-    let m = kmb_look::material::material_of(cx.data, root);
+    let looks = kmb_look::appearance::resolved(cx.data, cx.registry);
+    let m = kmb_look::material::material_of(cx.data, cx.registry, root);
     Look::of(&looks, looks.appearance_of(cx.data, root), Some(&m))
 }
 
