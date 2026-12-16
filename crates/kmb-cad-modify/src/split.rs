@@ -184,6 +184,11 @@ impl Feature for SplitPart {
         Ok(vec![output(self.of, "rest")])
     }
 
+    /// 割った元のボディ(分割の機能は元のボディを受け継ぐ)。
+    fn body_from(&self) -> Option<FeatureId> {
+        Some(self.of)
+    }
+
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         match ctx.output(self.of, "rest")? {
             Value::Shape(h) => Ok([("body".to_string(), Value::Shape(*h))].into()),

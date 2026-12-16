@@ -6,7 +6,7 @@
 //! ボディに付けた材料は、文書の区画 [`BodyMaterials`](`cad.materials`。CAD のモジュール kmb-cad が
 //! 名乗る)に入る。
 
-use kmb_core::{DocumentData, FeatureId, SectionType};
+use kmb_core::{DocumentData, FeatureId, Registry, SectionType};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -74,9 +74,30 @@ pub fn of(data: &DocumentData) -> BodyMaterials {
     })
 }
 
-/// 文書のボディ `root` の物理材料の名前(付けていなければ既定の材料)。
-pub fn material_of(data: &DocumentData, root: FeatureId) -> String {
-    of(data).material_of(root).to_string()
+/// 文書のボディの材料に、別のボディから作ったボディ(写し・割った残り、[`kmb_core::body_sources`])が
+/// 元のボディから受け継ぐ材料を足した物。自分に付けた材料が先。質量・部品表・描く色など材料を見る
+/// 側はこれを使い、付け替える側は [`of`] を使う(受け継いだ材料を文書へ書かず、元を替えれば写しも替わる)。
+pub fn resolved(data: &DocumentData, registry: &Registry) -> BodyMaterials {
+    let mut m = of(data);
+    inherit(&mut m.bodies, &kmb_core::body_sources(data, registry));
+    m
+}
+
+/// 新しいボディ(`sources` の組の前)に値が無ければ、元のボディ(組の後)の値を写す。組はタイムラインの
+/// 順なので、写しの写しも最初の元の値に着く。
+pub(crate) fn inherit(map: &mut BTreeMap<FeatureId, String>, sources: &[(FeatureId, FeatureId)]) {
+    for (new, src) in sources {
+        if !map.contains_key(new)
+            && let Some(v) = map.get(src).cloned()
+        {
+            map.insert(*new, v);
+        }
+    }
+}
+
+/// 文書のボディ `root` の物理材料の名前(付けていなければ元のボディの材料、それも無ければ既定の材料)。
+pub fn material_of(data: &DocumentData, registry: &Registry, root: FeatureId) -> String {
+    resolved(data, registry).material_of(root).to_string()
 }
 
 /// 物理材料。密度で質量を出し、色はボディの外観の既定にする。

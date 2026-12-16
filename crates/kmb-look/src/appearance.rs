@@ -11,7 +11,7 @@
 //! 塗る順は、面の外観、ボディの外観、部品の外観、物理材料の色。
 
 use crate::material::{self, Finish, Grain};
-use kmb_core::{DocumentData, FeatureId, SectionType};
+use kmb_core::{DocumentData, FeatureId, Registry, SectionType};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -93,9 +93,19 @@ pub fn of(data: &DocumentData) -> Appearances {
     })
 }
 
-/// 文書のボディ `root` の外観の名前([`Appearances::appearance_of`])。
-pub fn appearance_of(data: &DocumentData, root: FeatureId) -> Option<String> {
-    of(data).appearance_of(data, root).map(str::to_string)
+/// 文書の外観に、別のボディから作ったボディが元のボディから受け継ぐボディの外観を足した物
+/// ([`crate::material::resolved`] と同じ決まり。面の外観は受け継がない)。
+pub fn resolved(data: &DocumentData, registry: &Registry) -> Appearances {
+    let mut a = of(data);
+    crate::material::inherit(&mut a.bodies, &kmb_core::body_sources(data, registry));
+    a
+}
+
+/// 文書のボディ `root` の外観の名前([`Appearances::appearance_of`]。元のボディから受け継ぐ外観も)。
+pub fn appearance_of(data: &DocumentData, registry: &Registry, root: FeatureId) -> Option<String> {
+    resolved(data, registry)
+        .appearance_of(data, root)
+        .map(str::to_string)
 }
 
 /// 名前から引いた外観の値。

@@ -19,6 +19,7 @@ use kmb_sketch::SketchPlane;
 use serde_json::json;
 use std::sync::Arc;
 
+mod look_inherit_tests;
 mod mech_link_tests;
 mod motion_tests;
 mod occurrence_tests;
@@ -626,7 +627,7 @@ fn an_unknown_material_name_gives_no_mass_anywhere() {
     mats.set(root, Some("謎の合金"));
     let op = doc.data().section_op(&mats).unwrap();
     doc.apply(Transaction::new("材料", vec![op])).unwrap();
-    let name = kmb_look::material::material_of(doc.data(), root);
+    let name = kmb_look::material::material_of(doc.data(), &reg, root);
     assert_eq!(name, "謎の合金");
     assert!(kmb_look::material::phys_material(&name).is_none());
     let rows = bom_rows(&Context::new(doc.data(), &report, &reg, &k));

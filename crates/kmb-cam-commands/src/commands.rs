@@ -628,9 +628,11 @@ fn add_setup(cx: &Context<'_>, machine: &MachineProfile) -> Result<Outcome, kmb_
     let mut setup = Setup::new(body);
     setup.set_machine(machine.clone());
     // 設計でボディに付けた物理材料を、ストックの材料(切削条件のプリセットを選ぶ)の既定にする(M26)
-    if let Some(m) =
-        kmb_look::material::of(cx.data).get(kmb_core::body_root(cx.data, cx.registry, body))
-    {
+    if let Some(m) = kmb_look::material::resolved(cx.data, cx.registry).get(kmb_core::body_root(
+        cx.data,
+        cx.registry,
+        body,
+    )) {
         setup.stock.material = m.to_string();
     }
     edits.push(kmb_core::Edit::Insert {

@@ -48,7 +48,7 @@ impl Headless {
                     max: facts.props.max,
                 });
                 let root = kmb_core::body_root(data, reg, id);
-                let material = Some(kmb_look::material::material_of(data, root));
+                let material = Some(kmb_look::material::material_of(data, reg, root));
                 let density = material
                     .as_deref()
                     .and_then(kmb_look::material::phys_material)

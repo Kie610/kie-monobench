@@ -334,14 +334,14 @@ fn step(cx: &Context<'_>, id: &str) -> Result<Outcome, kmb_core::Problem> {
 fn body_color(cx: &Context<'_>, id: FeatureId) -> (String, [u8; 3]) {
     use kmb_look::material;
     let root = kmb_core::body_root(cx.data, cx.registry, id);
-    let looks = kmb_look::appearance::of(cx.data);
+    let looks = kmb_look::appearance::resolved(cx.data, cx.registry);
     if let Some(a) = looks
         .appearance_of(cx.data, root)
         .and_then(|n| looks.resolve(n))
     {
         return (a.name, a.color);
     }
-    let m = material::material_of(cx.data, root);
+    let m = material::material_of(cx.data, cx.registry, root);
     let color = material::phys_material(&m).map_or([160, 160, 160], |p| p.color);
     (m, color)
 }

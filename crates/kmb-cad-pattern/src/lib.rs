@@ -102,6 +102,11 @@ fn kept(kind: PatternKind, separate: bool, bodies: &[FeatureId]) -> Vec<FeatureI
     }
 }
 
+/// 写しを別のボディにする時の写し 1(この機能のボディ)の元: 欄の最初のボディ。
+fn first_source(kind: PatternKind, separate: bool, bodies: &[FeatureId]) -> Option<FeatureId> {
+    kept(kind, separate, bodies).first().copied()
+}
+
 /// 写しの番号の出力(`copy.1` から)。写しのボディの機能が読む。
 fn copy_slot(i: usize) -> String {
     format!("copy.{i}")
@@ -207,6 +212,11 @@ impl PatternCopy {
 impl Feature for PatternCopy {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         Ok(vec![output(self.of, &self.slot())])
+    }
+
+    /// 写したボディ。通しの番号だけのデータはパターン(写し 1 の元に従う)。
+    fn body_from(&self) -> Option<FeatureId> {
+        Some(self.source.unwrap_or(self.of))
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
@@ -631,6 +641,10 @@ impl Feature for LinearPattern {
         kept(self.kind, self.separate, &self.bodies)
     }
 
+    fn body_from(&self) -> Option<FeatureId> {
+        first_source(self.kind, self.separate, &self.bodies)
+    }
+
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v = source_inputs(self.kind, &self.feature, &self.bodies, self.body)?;
         v.extend(self.direction_ref.inputs());
@@ -780,6 +794,10 @@ impl Exprs for CircularPattern {
 impl Feature for CircularPattern {
     fn keeps(&self) -> Vec<FeatureId> {
         kept(self.kind, self.separate, &self.bodies)
+    }
+
+    fn body_from(&self) -> Option<FeatureId> {
+        first_source(self.kind, self.separate, &self.bodies)
     }
 
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
@@ -936,6 +954,10 @@ fn reflection(origin: P3, normal: P3) -> k::Matrix4 {
 impl Feature for Mirror {
     fn keeps(&self) -> Vec<FeatureId> {
         kept(self.kind, self.separate, &self.bodies)
+    }
+
+    fn body_from(&self) -> Option<FeatureId> {
+        first_source(self.kind, self.separate, &self.bodies)
     }
 
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {

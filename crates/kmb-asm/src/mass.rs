@@ -86,7 +86,7 @@ fn body_masses(cx: &Context<'_>) -> Vec<(FeatureId, String, Option<Mass>)> {
     let bodies = cx.visible_bodies();
     let ids: Vec<FeatureId> = bodies.iter().map(|b| b.0).collect();
     let labels = body_labels(data, cx.registry, &ids);
-    let materials = kmb_look::material::of(data);
+    let materials = kmb_look::material::resolved(data, cx.registry);
     bodies
         .iter()
         .zip(labels)

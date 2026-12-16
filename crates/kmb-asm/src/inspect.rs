@@ -527,7 +527,7 @@ pub fn bom_rows_with_sources(
             sources.push(BomSource::Body { root: r });
         }
     }
-    let materials_of = kmb_look::material::of(data);
+    let materials_of = kmb_look::material::resolved(data, cx.registry);
     keys.resize(items.len(), None);
     let mut rows: Vec<BomRow> = Vec::new();
     // 部品(出現なら元の部品)→ 数えた行

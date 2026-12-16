@@ -89,7 +89,11 @@ impl Workspace {
                 measure::BodyFacts::of(
                     kernel.as_ref(),
                     h,
-                    kmb_session::body_material(self.cur.work.doc().data(), self.body_root(feature)),
+                    kmb_session::body_material(
+                        self.cur.work.doc().data(),
+                        &self.win.registry,
+                        self.body_root(feature),
+                    ),
                 )
                 .ok()
                 .map(|b| b.with_face_area(kernel.as_ref(), h, &name))

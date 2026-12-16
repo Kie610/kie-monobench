@@ -457,7 +457,7 @@ fn part_lines(data: &DocumentData, reg: &Registry, setup: FeatureId) -> Vec<Stri
     let mut props = data.properties.clone();
     // セットアップの最初の入力が削るボディなので、セットアップからたどれば元のボディに着く
     let root = kmb_core::body_root(data, reg, setup);
-    if let Some(m) = kmb_look::material::of(data).get(root) {
+    if let Some(m) = kmb_look::material::resolved(data, reg).get(root) {
         props.material = m.to_string();
     }
     props.gcode_lines()

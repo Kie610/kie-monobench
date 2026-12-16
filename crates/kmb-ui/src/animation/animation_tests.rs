@@ -462,7 +462,8 @@ fn the_storyboard_records_views_and_hides_and_recolors_parts() {
     let c = ws.cur.scene.body_colors()[&lid_last];
     assert!(c != red && c.r() > c.g(), "{c:?}");
     assert!(
-        kmb_look::appearance::appearance_of(ws.cur.work.doc().data(), lid).is_none(),
+        kmb_look::appearance::appearance_of(ws.cur.work.doc().data(), &ws.win.registry, lid)
+            .is_none(),
         "文書の外観は変えない"
     );
 

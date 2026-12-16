@@ -413,13 +413,13 @@ impl Workspace {
     /// ボディ(最初に作った機能 `root`)を塗る色: 外観、無ければ材料の色、どちらも無いか鋼なら `None`。
     /// `None` のボディは 3D のビューの既定の色(既定の材料の鋼と同じ色。ボディごとに明るさを変えて見分ける)。
     pub fn body_appearance_color(&self, root: FeatureId) -> Option<egui::Color32> {
-        BodyLooks::read(self.cur.work.doc().data()).color(root)
+        BodyLooks::read(self.cur.work.doc().data(), &self.win.registry).color(root)
     }
 
     /// 3D のビューのボディの色を、文書の材料と外観に合わせる。
     pub(crate) fn refresh_body_colors(&mut self) {
         let data = self.cur.work.doc().data();
-        let body = BodyLooks::read(data);
+        let body = BodyLooks::read(data, &self.win.registry);
         let roots = self.body_roots();
         let colors: std::collections::BTreeMap<FeatureId, egui::Color32> = roots
             .iter()
@@ -1200,11 +1200,12 @@ impl<'a> BodyLooks<'a> {
             .collect()
     }
 
-    pub(crate) fn read(data: &'a kmb_core::DocumentData) -> Self {
+    /// 描く見た目: 別のボディから作ったボディは、元のボディの材料と外観を受け継ぐ。
+    pub(crate) fn read(data: &'a kmb_core::DocumentData, registry: &kmb_core::Registry) -> Self {
         Self {
             data,
-            looks: kmb_look::appearance::of(data),
-            materials: kmb_look::material::of(data),
+            looks: kmb_look::appearance::resolved(data, registry),
+            materials: kmb_look::material::resolved(data, registry),
         }
     }
 
@@ -1266,7 +1267,7 @@ mod component_color_tests {
         let roots: Vec<_> = (1..=13)
             .map(|n| (FeatureId(n + 100), FeatureId(n)))
             .collect();
-        let mut body = BodyLooks::read(&data);
+        let mut body = BodyLooks::read(&data, &kmb_core::Registry::new());
         let hues = body.part_hues(&roots, true);
         assert_eq!(hues[&FeatureId(101)], 0);
         assert_eq!(hues[&FeatureId(109)], 0, "9 個目は最初の色");

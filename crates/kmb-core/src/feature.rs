@@ -131,6 +131,12 @@ pub trait Feature {
     fn instance_of(&self) -> Option<InputRef> {
         None
     }
+    /// この機能が新しいボディを作り、それが別のボディから作った物(写し・割った残り)なら、その元の
+    /// ボディの機能。新しいボディは、自分に付けた物が無い間は元のボディの材料と外観に従う
+    /// ([`crate::body_sources`])。元を替えれば写しも替わる。
+    fn body_from(&self) -> Option<FeatureId> {
+        None
+    }
 }
 
 /// 機能が持つ、名前の付いた式([`Feature::model_params`])。
