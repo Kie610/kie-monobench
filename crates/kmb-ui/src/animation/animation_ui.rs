@@ -470,7 +470,7 @@ impl Workspace {
         // このデザイン内で作った外観も、ライブラリの外観と同じに色を引く
         let own = kmb_look::appearance::of(data);
         let color_of = |name: &str| own.resolve(name).map(|a| a.color);
-        let body = crate::menus_ui::BodyLooks::read(data);
+        let body = crate::menus_ui::BodyLooks::read(data, &self.win.registry);
         let mut colors = std::collections::BTreeMap::new();
         let mut looks = std::collections::BTreeMap::new();
         for (last, root) in &roots {

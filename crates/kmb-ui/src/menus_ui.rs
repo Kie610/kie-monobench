@@ -1267,7 +1267,7 @@ mod component_color_tests {
         let roots: Vec<_> = (1..=13)
             .map(|n| (FeatureId(n + 100), FeatureId(n)))
             .collect();
-        let mut body = BodyLooks::read(&data, &self.win.registry);
+        let mut body = BodyLooks::read(&data, &kmb_core::Registry::new());
         let hues = body.part_hues(&roots, true);
         assert_eq!(hues[&FeatureId(101)], 0);
         assert_eq!(hues[&FeatureId(109)], 0, "9 個目は最初の色");
