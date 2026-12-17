@@ -28,6 +28,7 @@ pub mod near;
 pub use inspect::{MeasurePick, PictureSpec, body_material};
 pub mod logging;
 pub mod organize;
+pub mod output_names;
 pub mod param_batch;
 mod param_guard;
 pub mod param_io;

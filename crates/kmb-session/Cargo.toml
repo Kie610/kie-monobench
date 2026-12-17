@@ -23,6 +23,7 @@ serde_json.workspace = true
 miniz_oxide.workspace = true
 chrono.workspace = true
 trash.workspace = true
+unicode-normalization.workspace = true
 log.workspace = true
 kmb-workspace-hack = { version = "0.1", path = "../kmb-workspace-hack" }
 
