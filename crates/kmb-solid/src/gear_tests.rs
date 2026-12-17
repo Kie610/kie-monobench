@@ -1770,3 +1770,116 @@ fn an_escape_wheel_and_its_anchor_make_separate_bodies_of_their_own_thickness() 
         assert_eq!(outputs.contains_key("gear"), id == wheel);
     }
 }
+
+/// 確かめること: すでにボディがある設計にやまば歯車を新しいボディで作っても、ほかのボディに
+/// 合わさらず、歯が幅の全部の高さ(両端と中央)で出る。前からあるボディは変わらない。
+/// truck ではやまばを作れないので歯車のボディだけを誤りにし、前からあるボディは計算できたまま。
+#[test]
+fn a_herringbone_gear_added_beside_an_existing_body_keeps_teeth_over_the_whole_width() {
+    let k = TestKernel::new();
+    let mut b = DocBuilder::new();
+    // 歯車の下の面に接する台(z = -5〜0)と、離れた箱
+    let base = super::tests::rect_sketch(
+        &mut b,
+        kmb_sketch::SketchPlane::Xy,
+        -20.0,
+        -20.0,
+        40.0,
+        40.0,
+    );
+    let plate = b.feature(
+        super::EXTRUDE,
+        "台",
+        super::Extrude {
+            profile: Some(base),
+            distance: "5 mm".into(),
+            direction: super::Direction::Reverse,
+            ..Default::default()
+        },
+    );
+    let far = super::tests::rect_sketch(&mut b, kmb_sketch::SketchPlane::Xy, 40.0, 0.0, 10.0, 10.0);
+    let block = b.feature(
+        super::EXTRUDE,
+        "箱",
+        super::Extrude {
+            profile: Some(far),
+            distance: "20 mm".into(),
+            ..Default::default()
+        },
+    );
+    let gear = b.feature(
+        kmb_cad_gear::GEAR,
+        "やまば",
+        kmb_cad_gear::Gear {
+            module: "2 mm".into(),
+            teeth: "12".into(),
+            helix_angle: Some("20 deg".into()),
+            ..Default::default()
+        },
+    );
+    let body = b.feature(
+        kmb_cad_gear::GEAR_BODY,
+        "やまばのボディ",
+        kmb_cad_gear::GearBody {
+            width: "8 mm".into(),
+            herringbone: true,
+            ..kmb_cad_gear::GearBody::new(gear)
+        },
+    );
+    let mut doc = b.finish("台とやまば");
+    let reg = registry();
+    let report = doc.recompute(&reg, &*k);
+    let ok = |id| matches!(report.feature(id), Some(FeatureStatus::Ok { .. }));
+    assert!(ok(plate) && ok(block), "前からあるボディは計算できたまま");
+    if k.is_truck() {
+        assert!(
+            matches!(report.feature(body), Some(FeatureStatus::Error { .. })),
+            "truck は歯車のボディだけを誤りにする"
+        );
+        kmb_contract::skip!(
+            "truck はやまばのスイープに対応していない。歯車のボディだけが誤りになることを確かめた"
+        );
+    }
+    assert_ok(&report);
+    let bodies = visible_bodies(doc.data(), &reg, &report);
+    assert_eq!(bodies.len(), 3, "台・箱・歯車が別のボディ: {bodies:?}");
+    let volume = |id| {
+        let h = bodies.iter().find(|(f, _)| *f == id).expect("ボディ").1;
+        (h, k.mass(h).unwrap().volume)
+    };
+    assert!(close(volume(plate).1, 40.0 * 40.0 * 5.0, 1e-6));
+    assert!(close(volume(block).1, 10.0 * 10.0 * 20.0, 1e-6));
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(gear) else {
+        panic!("輪郭")
+    };
+    let profile = Profile::from_value(&outputs["profile"]).unwrap();
+    let (shape, v) = volume(body);
+    assert!(
+        close(v, area(&profile) * 8.0, 0.01),
+        "{v} vs {}",
+        area(&profile) * 8.0
+    );
+    let (lo, hi) = k.bounds(shape).unwrap();
+    assert!(
+        (lo[2]).abs() < 1e-3 && (hi[2] - 8.0).abs() < 1e-3,
+        "{lo:?} {hi:?}"
+    );
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(body) else {
+        panic!("ボディ")
+    };
+    let spec = kmb_interchange::GearSpec::from_value(&outputs["gear"]).unwrap();
+    let mesh = k.mesh(shape, 0.04).unwrap();
+    // 両端・中央・その間で、ねじれた歯の中と歯溝を見る(歯が半分の高さで切れていない)
+    let flank = 0.3 * std::f64::consts::PI / f64::from(spec.teeth);
+    for z in [0.05f64, 2.0, 4.0, 6.0, 7.95] {
+        let phase = z.min(8.0 - z) * spec.helix_angle.tan() / spec.pitch_radius;
+        let at = |a: f64| [spec.pitch_radius * a.cos(), spec.pitch_radius * a.sin(), z];
+        for offset in [-flank, flank] {
+            assert!(mesh.contains(at(phase + offset)), "歯の中 z={z}");
+        }
+        assert!(
+            !mesh.contains(at(phase + std::f64::consts::PI / f64::from(spec.teeth))),
+            "歯溝 z={z}"
+        );
+    }
+}
