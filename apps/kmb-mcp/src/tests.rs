@@ -616,8 +616,12 @@ async fn every_answer_says_the_file_changed_elsewhere_until_it_is_read_again() {
         other.data(),
         "ほかの変更は消さない"
     );
-    // 読み直すと添えず、保存も通る
-    let opened = answer_json(&wire.call("open", json!({"path": "部品.kmb"})).await);
+    // 読み直すと添えず、保存も通る(こちらの保存していない幅の変更は捨てると断って読み直す)
+    let opened = answer_json(
+        &wire
+            .call("open", json!({"path": "部品.kmb", "discard": true}))
+            .await,
+    );
     assert_eq!(opened["changed_elsewhere"], false, "{opened}");
     let r = wire.call("mass", json!({})).await;
     assert!(elsewhere_of(&r).is_none(), "{r}");
@@ -626,6 +630,86 @@ async fn every_answer_says_the_file_changed_elsewhere_until_it_is_read_again() {
     kmb_session::save(&path, &kmb_bundle::Sample::Part.make()()).unwrap();
     let over = wire.call("save", json!({"overwrite": true})).await;
     assert_eq!(over["isError"], false, "{over}");
+    wire.close();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// 確かめること: 保存していない変更がある時、open と sample は今の文書を差し替えずに断り(kind は
+/// unavailable)、答えに未保存の変更があることと、先に save するか discard を付けるかを書く。
+/// discard を付けると差し替え、答えに捨てたこと(discarded_unsaved)を書く。変えていない時と保存した
+/// 後は断らない。宣言に無い引数は誤り。
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_another_document_does_not_silently_drop_unsaved_changes() {
+    let root = temp_root("unsaved-open");
+    let mut wire = Wire::open(&root, crate::line_cap::MAX_LINE).await;
+    let width = |st: &Value| {
+        st["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "width")
+            .map(|p| p["expr"].clone())
+            .unwrap()
+    };
+    // 何も変えていなければ断らない
+    let r = wire.call("sample", json!({"cam": false})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(
+        wire.call("save", json!({"path": "部品.kmb"})).await["isError"],
+        false
+    );
+    let r = wire.call("open", json!({"path": "部品.kmb"})).await;
+    assert_eq!(r["isError"], false, "保存した後は断らない: {r}");
+    assert!(answer_json(&r).get("discarded_unsaved").is_none(), "{r}");
+    let first = width(&answer_json(&r));
+    // 変えて保存しないまま、別の文書を開こうとすると断る
+    let r = wire
+        .call("set_param", json!({"name": "width", "expr": "70 mm"}))
+        .await;
+    assert_eq!(r["isError"], false, "{r}");
+    for (tool, args) in [
+        ("open", json!({"path": "部品.kmb"})),
+        ("sample", json!({"cam": true})),
+    ] {
+        let refused = wire.call(tool, args).await;
+        assert_eq!(refused["isError"], true, "{tool}: {refused}");
+        assert_eq!(
+            refused["structuredContent"]["kind"], "unavailable",
+            "{tool}: {refused}"
+        );
+        let text = refused["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("保存していない変更")
+                && text.contains("save")
+                && text.contains("discard"),
+            "{tool}: {text}"
+        );
+        let st = answer_json(&wire.call("status", json!({})).await);
+        assert_eq!(width(&st), "70 mm", "{tool} は今の文書を残す");
+    }
+    // discard を付けると捨てて開き、捨てたことを答えに書く
+    let r = wire
+        .call("open", json!({"path": "部品.kmb", "discard": true}))
+        .await;
+    assert_eq!(r["isError"], false, "{r}");
+    let st = answer_json(&r);
+    assert_eq!(st["discarded_unsaved"], true, "{st}");
+    assert_eq!(width(&st), first, "{st}");
+    // 変えてから保存すれば断らない
+    wire.call("set_param", json!({"name": "width", "expr": "75 mm"}))
+        .await;
+    assert_eq!(wire.call("save", json!({})).await["isError"], false);
+    let r = wire.call("sample", json!({})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(answer_json(&r).get("discarded_unsaved").is_none(), "{r}");
+    // 宣言に無い引数は誤り(捨てる意図の書き違いを黙って無視しない)
+    assert!(
+        serde_json::from_value::<crate::server::OpenArg>(
+            json!({"path": "部品.kmb", "force": true})
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_value::<crate::server::SampleArg>(json!({"discrad": true})).is_err());
     wire.close();
     std::fs::remove_dir_all(&root).ok();
 }
