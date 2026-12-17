@@ -38,8 +38,8 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
 
 /// サイクロイドの歯形([`crate::tooth::cycloid`])。転位と歯先の丸みは持たない。
 fn cycloid(p: &Params, mate: crate::tooth::cycloid::Mate) -> Result<Outline, String> {
-    if p.profile_shift != 0.0 || p.tip_round != 0.0 {
-        return Err("転位係数と歯先の丸みはインボリュートの歯形で指定してください".into());
+    if p.profile_shift != 0.0 || p.tip_round != 0.0 || p.backlash != 0.0 {
+        return Err("転位係数・歯先の丸み・遊びはインボリュートの歯形で指定してください".into());
     }
     let (tooth, pitch, warnings) = crate::tooth::cycloid::half(&crate::tooth::cycloid::Cycloid {
         module: p.module,
@@ -91,8 +91,9 @@ pub(super) fn half(p: &Params, z: f64) -> Result<Half, String> {
             2.0 * rf
         ));
     }
-    // ピッチ円の上の歯の厚さの半分の角と、基礎円の上での歯面の角
-    let psi = (PI / 2.0 + 2.0 * x * alpha.tan()) / z;
+    // ピッチ円の上の歯の厚さの半分の角(遊びの半分だけ薄くする)と、基礎円の上での歯面の角
+    super::check_backlash(p.backlash, m * (PI / 2.0 + 2.0 * x * alpha.tan()))?;
+    let psi = (PI / 2.0 + 2.0 * x * alpha.tan()) / z - p.backlash / (4.0 * r);
     let delta = psi + inv(alpha);
     let (sd, cd) = (-delta).sin_cos();
     let turn = move |q: P2| [cd * q[0] - sd * q[1], sd * q[0] + cd * q[1]];
@@ -107,7 +108,9 @@ pub(super) fn half(p: &Params, z: f64) -> Result<Half, String> {
     };
     let tip_half = delta - inv((rb / ra).min(1.0).acos());
     if ra <= rb || tip_half <= 1e-9 {
-        return Err("歯先がとがります。転位係数を小さくするか、圧力角を小さくしてください".into());
+        return Err(
+            "歯先がとがります。転位係数か遊びを小さくするか、圧力角を小さくしてください".into(),
+        );
     }
     let mut warnings = Vec::new();
     let undercut = 2.0 * (1.0 - x) / alpha.sin().powi(2);

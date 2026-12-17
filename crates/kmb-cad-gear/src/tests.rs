@@ -22,6 +22,7 @@ fn unknown_keys_are_errors_and_omitted_fields_take_defaults() {
 fn every_expression_field_is_listed_for_renaming() {
     let mut g = Gear {
         profile_shift: Some("s".into()),
+        backlash: Some("s".into()),
         tip_round: Some("s".into()),
         root_round: Some("s".into()),
         bore: Some("s".into()),
@@ -53,7 +54,7 @@ fn every_expression_field_is_listed_for_renaming() {
         shaft_angle: Some("s".into()),
         ..Gear::default()
     };
-    assert_eq!(g.exprs_mut().len(), 34);
+    assert_eq!(g.exprs_mut().len(), 35);
     let mut m = Gear {
         slot_count: Some("s".into()),
         drive_radius: Some("s".into()),
@@ -810,4 +811,164 @@ fn every_kind_choice_names_its_own_picture() {
         assert!(!c.icon.is_empty(), "{} に絵が無い", c.value);
         assert!(seen.insert(c.icon.clone()), "{} の絵が重なる", c.value);
     }
+}
+
+/// 歯車の機能を 1 つだけ置いて再計算し、輪郭か誤りの文を返す。
+fn profile_of(data: serde_json::Value) -> Result<Profile, String> {
+    let mut doc = kmb_core::Document::new();
+    let mut reg = Registry::new();
+    register(&mut reg);
+    let id = doc
+        .apply_edits(
+            "歯車",
+            vec![kmb_core::Edit::Insert {
+                type_id: GEAR.into(),
+                name: "歯車".into(),
+                data,
+            }],
+        )
+        .unwrap()[0];
+    let report = doc.recompute(&reg, &kmb_core::NullKernel);
+    match report.feature(id).unwrap() {
+        kmb_core::FeatureStatus::Ok { outputs, .. } => {
+            Ok(Profile::from_value(&outputs["profile"]).unwrap())
+        }
+        kmb_core::FeatureStatus::Error { message } => Err(message.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 1 枚目の歯の右の歯面がピッチ円(半径 `r`)を横切る点の、中心からの角(歯の中心から測る)。
+fn flank_angle_on_pitch(p: &Profile, r: f64, hole: bool) -> f64 {
+    let ring = if hole {
+        &p.regions[0].holes[0]
+    } else {
+        &p.regions[0].outer
+    };
+    let cross = ring
+        .edges
+        .iter()
+        .filter(|e| e.name.starts_with("t0:r") && e.name[4..].chars().all(|c| c.is_ascii_digit()))
+        .flat_map(|e| e.polyline(200_000))
+        .min_by(|a, b| {
+            (a[0].hypot(a[1]) - r)
+                .abs()
+                .total_cmp(&(b[0].hypot(b[1]) - r).abs())
+        })
+        .unwrap();
+    -cross[1].atan2(cross[0])
+}
+
+fn with(base: &serde_json::Value, key: &str, value: &str) -> serde_json::Value {
+    let mut d = base.clone();
+    d[key] = json!(value);
+    d
+}
+
+/// 遊び(相手との組の円周方向の遊び)を入れると、この歯車の歯はピッチ円の上で遊びの半分だけ薄くなる。
+/// 2 枚とも同じ値にすると、組の遊びが入れた値になる。
+#[test]
+fn backlash_thins_an_external_tooth_by_half_on_the_pitch_circle() {
+    let base = json!({"module": "2 mm", "teeth": "20"});
+    let r = 20.0;
+    let full = 2.0 * r * flank_angle_on_pitch(&profile_of(base.clone()).unwrap(), r, false);
+    let thin = 2.0
+        * r
+        * flank_angle_on_pitch(
+            &profile_of(with(&base, "backlash", "0.2 mm")).unwrap(),
+            r,
+            false,
+        );
+    assert!((full - thin - 0.1).abs() < 1e-3, "歯厚 {full} → {thin}");
+    // 設定の単位(in)の式でも長さとして読む
+    let inch = 2.0
+        * r
+        * flank_angle_on_pitch(
+            &profile_of(with(&base, "backlash", "0.01 in")).unwrap(),
+            r,
+            false,
+        );
+    assert!((full - inch - 0.127).abs() < 1e-3, "歯厚 {full} → {inch}");
+}
+
+/// 内歯車も内向きの歯がピッチ円の上で遊びの半分だけ薄くなる(歯溝がその分広がる)。
+#[test]
+fn backlash_thins_an_internal_tooth_by_half_on_the_pitch_circle() {
+    let base =
+        json!({"kind": "internal", "module": "2 mm", "teeth": "40", "outer_diameter": "100 mm"});
+    let r = 40.0;
+    // 区間の名前は穴でなく内向きの歯を指す(1 枚目の歯が X 軸の上)
+    let full = 2.0 * r * flank_angle_on_pitch(&profile_of(base.clone()).unwrap(), r, true);
+    let thin = 2.0
+        * r
+        * flank_angle_on_pitch(
+            &profile_of(with(&base, "backlash", "0.2 mm")).unwrap(),
+            r,
+            true,
+        );
+    assert!((full - thin - 0.1).abs() < 1e-3, "歯厚 {full} → {thin}");
+}
+
+/// 遊びの限度: 負の値と、ピッチ円の上の歯厚(転位なしなら円ピッチの半分)を越える値は理由と限度を言って断る。
+/// ねじれ角のある歯車は正面の断面の歯厚で測る。遊びを持たない種類・歯形に入れても断る。
+#[test]
+fn backlash_beyond_the_limits_is_refused_with_the_limit() {
+    let base = json!({"module": "2 mm", "teeth": "20"});
+    let e = profile_of(with(&base, "backlash", "-0.1 mm")).unwrap_err();
+    assert!(e.contains("遊び") && e.contains("0 mm 以上"), "{e}");
+    let e = profile_of(with(&base, "backlash", "3.2 mm")).unwrap_err();
+    assert!(e.contains("遊び") && e.contains("3.142 mm"), "{e}");
+    let e = profile_of(with(&base, "backlash", "2 deg")).unwrap_err();
+    assert!(e.contains("遊び"), "{e}");
+    let e = profile_of(
+        json!({"module": "2 mm", "teeth": "20", "tooth_form": "cycloid", "backlash": "0.2 mm"}),
+    )
+    .unwrap_err();
+    assert!(e.contains("遊び"), "{e}");
+    let e =
+        profile_of(json!({"kind": "worm", "module": "2 mm", "backlash": "0.2 mm"})).unwrap_err();
+    assert!(e.contains("遊び"), "{e}");
+    // ねじれ角 30 deg: 正面のモジュール 2 / cos 30° → 歯厚 π × 2.309 / 2 = 3.628 mm までは入る
+    assert!(
+        profile_of(
+            json!({"module": "2 mm", "teeth": "40", "helix_angle": "30 deg", "backlash": "0.5 mm"})
+        )
+        .is_ok()
+    );
+}
+
+/// 遊びの欄は長さの欄で、インボリュートの外歯・内歯・ラック・かさ歯車に出る。空の欄は保存しない(古い文書は遊び 0)。
+#[test]
+fn the_backlash_field_is_a_length_for_involute_teeth_and_is_not_saved_when_empty() {
+    let mut reg = Registry::new();
+    register(&mut reg);
+    let descriptor = reg.descriptor(GEAR).unwrap();
+    let field = descriptor
+        .fields
+        .iter()
+        .find(|f| f.key == "backlash")
+        .unwrap();
+    for kind in GearKind::ALL {
+        let data = json!({"kind": kind.key()});
+        assert_eq!(
+            field.applies(&data),
+            matches!(
+                kind,
+                GearKind::External | GearKind::Internal | GearKind::Rack | GearKind::Bevel
+            ),
+            "{kind:?}"
+        );
+    }
+    assert!(!field.applies(&json!({"tooth_form": "cycloid"})));
+    let g: Gear = serde_json::from_value(json!({"teeth": "20"})).unwrap();
+    assert_eq!(g.backlash, None);
+    assert!(serde_json::to_value(&g).unwrap().get("backlash").is_none());
+    let g = Gear {
+        backlash: Some("play".into()),
+        ..Gear::default()
+    };
+    assert_eq!(
+        g.rename_param("play", "gap").unwrap().unwrap()["backlash"],
+        "gap"
+    );
 }

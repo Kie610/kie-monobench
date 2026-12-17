@@ -131,6 +131,9 @@ pub struct Gear {
     /// 転位係数(空なら 0)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_shift: Option<String>,
+    /// 遊び(相手との組の、ピッチ円の上の円周方向の遊び。この歯車の歯厚は半分だけ減らす。空なら 0)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlash: Option<String>,
     /// 歯先の丸みの半径の係数(モジュールに対する割合。空なら 0)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_round: Option<String>,
@@ -353,6 +356,7 @@ impl Default for Gear {
             helix_angle: None,
             hand: Default::default(),
             profile_shift: None,
+            backlash: None,
             tip_round: None,
             root_round: None,
             bore: None,
@@ -448,6 +452,7 @@ impl Exprs for Gear {
                 &mut self.rack_back,
                 &mut self.helix_angle,
                 &mut self.profile_shift,
+                &mut self.backlash,
                 &mut self.tip_round,
                 &mut self.root_round,
                 &mut self.bore,
@@ -804,6 +809,7 @@ impl Gear {
             teeth,
             pressure_angle: angle(ctx, &self.pressure_angle, "圧力角")?,
             profile_shift: ratio(ctx, &self.profile_shift, "転位係数", 0.0)?,
+            backlash: given(&self.backlash).map_or(Ok(0.0), |s| length(ctx, s, "遊び"))?,
             tip_round: ratio(ctx, &self.tip_round, "歯先の丸み", 0.0)?,
             root_round: ratio(ctx, &self.root_round, "歯底の丸み", kinds::ROOT_ROUND)?,
             pulley,
@@ -863,6 +869,16 @@ impl Gear {
 
     fn params(&self, ctx: &EvalCtx<'_>) -> Result<kinds::Params, EvalError> {
         let normal = self.normal_params(ctx)?;
+        if normal.backlash != 0.0
+            && !matches!(
+                self.kind,
+                GearKind::External | GearKind::Internal | GearKind::Rack | GearKind::Bevel
+            )
+        {
+            return Err(EvalError::InvalidData(
+                "遊びはインボリュートの外歯・内歯・ラック・かさ歯車に指定してください".into(),
+            ));
+        }
         let beta = self.helix_angle(ctx)?;
         if self.is_worm() {
             return Ok(normal);
@@ -1553,6 +1569,7 @@ pub fn register(reg: &mut Registry) {
             .field(Field::bool("mate_pin", "相手がピン車").help("歯面をピンの中心の線からピンの半径だけずらし、歯溝の底をピンの半円にする").only("kind", "external", "external").and_only("tooth_form", "cycloid", "involute"))
             .field(Field::expr("pressure_angle", "圧力角").angle().help("ふつうは 20 deg。ねじれ角を指定する時は歯直角の圧力角").only("kind", "external|internal|rack|bevel|worm|worm_wheel", "external").and_only("tooth_form", "involute", "involute"))
             .field(Field::opt_expr("profile_shift", "転位係数").unitless().help("空なら 0。正で外歯は厚く、内歯は薄くなり、歯先円と歯底円が外へ広がる。ウォームホイールは負にしてウォームとの隙間を作る").only("kind", "external|internal|bevel|worm_wheel", "external").and_only("tooth_form", "involute", "involute"))
+            .field(Field::opt_expr("backlash", "遊び").length().help("相手と組んだ時の、ピッチ円の上の円周方向の遊び。空なら 0。この歯車の歯をピッチ円の上で遊びの半分だけ薄くするので、かみ合う 2 枚に同じ値を入れると組の遊びがこの値になる。ピッチ円の上の歯厚(転位なしなら円ピッチの半分)まで").only("kind", "external|internal|rack|bevel", "external").and_only("tooth_form", "involute", "involute"))
             .field(Field::opt_expr("mate_teeth", "相手の歯数").unitless().step(1.0, 3.0).help("かさ歯車とサイクロイドの歯形で使う(インボリュートの平歯車では使わない)。空なら 20。かさ歯車はピッチ円錐の角を、サイクロイドは歯末を転がる円(相手のピッチ円の半径の半分)を決める。相手がピン車ならピンの数").only("kind", "bevel|external", "external"))
             .field(Field::opt_expr("shaft_angle", "軸の交わる角").angle().help("2 つのかさ歯車の軸の間の角。空なら 90 deg").only("kind", "bevel", "external"))
             .field(Field::opt_expr("tip_round", "歯先の丸み").unitless().help("丸みの半径をモジュールに対する割合で。空なら 0").only("kind", "external|internal|rack|bevel", "external").and_only("tooth_form", "involute", "involute"))
