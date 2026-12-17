@@ -12,6 +12,7 @@ inserted_teeth_make_one_body_per_tooth_that_does_not_hit_the_rim = "truck の回
 a_two_start_worm_body_lies_between_the_root_and_tip_cylinders = "truck の回(らせんの掃引に対応していない。対応していない誤りだけ確かめる)"
 a_worm_wheel_is_cut_down_to_the_throat_in_the_middle = "truck の回(ウォームホイールは SMLib で作る。円環のブーリアンを確かめない)"
 a_chain_on_two_sprockets_has_an_even_link_count_and_a_body = "truck の回(30 個の環を合わせるブーリアンに 2 分を超える)"
+a_herringbone_gear_added_beside_an_existing_body_keeps_teeth_over_the_whole_width = "truck の回(やまばのスイープに対応していない。歯車のボディだけが誤りになることだけ確かめる)"
 belts_and_ropes_are_swept_along_the_path = "truck の回(スイープに対応していない。対応していない誤りだけ確かめる)"
 a_pin_wheel_body_is_two_discs_and_the_pins_between = "truck の回(円板に差し込んだピンの円柱とのブーリアンに失敗する。止まって理由を出すことだけ確かめる)"
 a_universal_joint_makes_three_bodies_that_do_not_interfere = "truck の回(円筒どうしの重なりを測るブーリアンで、体積を返さない)"
