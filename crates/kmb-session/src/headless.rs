@@ -158,6 +158,8 @@ pub struct Headless {
     halt: Arc<AtomicBool>,
     /// 開いた時・保存した時の保存先のファイルの控え(ほかで書き換えられたかを見る。[`crate::disk`])
     disk: Option<crate::disk::DiskStamp>,
+    /// 開いた時(最初の計算の後)・最後に保存した時の中身([`Headless::unsaved`] の基準)
+    saved: kmb_core::DocumentData,
 }
 
 /// 作り直しを後へ回す様子。
@@ -186,11 +188,13 @@ impl Headless {
         if h.rename_old_faces() {
             h.recompute();
         }
+        h.mark_saved();
         h
     }
 
     /// 再計算前の状態。ファイルを読み取る準備では、今の文書の形を捨てないため計算しない。
     fn uncomputed(modules: Modules, doc: Document, path: Option<PathBuf>) -> Self {
+        let saved = doc.data().clone();
         Self {
             doc,
             path,
@@ -208,6 +212,7 @@ impl Headless {
             old_names: true,
             halt: Default::default(),
             disk: None,
+            saved,
         }
         .stamped()
     }
@@ -292,6 +297,7 @@ impl Headless {
         });
         h.recompute();
         drop(done);
+        h.mark_saved();
         Ok(h)
     }
 
@@ -309,7 +315,23 @@ impl Headless {
         self.restore_view();
         self.old_names = true;
         self.recompute();
+        self.mark_saved();
         old
+    }
+
+    /// 開いた時・最後に保存した時から中身が変わったか(保存していない変更があるか)。開いた後の
+    /// 最初の計算で前の版の名前を直した分と、次に割り当てる ID(取り消しても戻らない)は数えない。
+    /// AI が別の文書を開く前に、黙って捨てないために見る。
+    pub fn unsaved(&self) -> bool {
+        let now = self.doc.data();
+        kmb_core::DocumentData {
+            next_id: self.saved.next_id,
+            ..now.clone()
+        } != self.saved
+    }
+
+    fn mark_saved(&mut self) {
+        self.saved = self.doc.data().clone();
     }
 
     pub fn doc(&self) -> &Document {
@@ -492,6 +514,7 @@ impl Headless {
         let stamp = done.result?;
         self.path = Some(done.path.clone());
         self.disk = Some(stamp);
+        self.saved = done.saved;
         self.write_doc_view();
         Ok(done.path)
     }
@@ -534,6 +557,7 @@ impl Headless {
             &format!("版 {} に戻した", v.number),
         )?;
         self.stamp_disk();
+        self.mark_saved();
         Ok(v)
     }
 

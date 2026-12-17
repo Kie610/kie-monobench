@@ -6,7 +6,7 @@
 
 use crate::disk::DiskStamp;
 use crate::history;
-use kmb_core::Document;
+use kmb_core::{Document, DocumentData};
 use std::path::{Path, PathBuf};
 
 /// 書く中身を作り終えた保存。
@@ -18,6 +18,8 @@ pub struct SaveJob {
     features: usize,
     snap: history::Snapshot,
     note: String,
+    /// 書く中身(書けたら持ち主の保存済みの基準にする。[`crate::Headless::unsaved`])
+    saved: DocumentData,
 }
 
 /// 書き終えた保存。成功ならそのファイルの控え(書いた中身から作るので、読み直さない)。
@@ -25,6 +27,8 @@ pub struct SaveJob {
 pub struct SaveDone {
     pub path: PathBuf,
     pub(crate) result: Result<DiskStamp, String>,
+    /// 書いた中身
+    pub(crate) saved: DocumentData,
 }
 
 impl SaveDone {
@@ -43,6 +47,7 @@ impl SaveJob {
             features: doc.data().features.len(),
             snap,
             note: note.to_string(),
+            saved: doc.data().clone(),
         }
     }
 
@@ -62,9 +67,14 @@ impl SaveJob {
             features,
             snap,
             note,
+            saved,
         } = self;
         let result = write_text(&path, &text, features, &snap, &note);
-        SaveDone { path, result }
+        SaveDone {
+            path,
+            result,
+            saved,
+        }
     }
 }
 

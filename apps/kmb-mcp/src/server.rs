@@ -67,9 +67,13 @@ pub struct MaterialArg {
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct PathArg {
+#[serde(deny_unknown_fields)]
+pub struct OpenArg {
     /// 作業フォルダからの相対パス(作業フォルダと --allow で許したフォルダと、画面で開いている文書のフォルダの外は不可)
     pub path: String,
+    /// 真なら、今の文書の保存していない変更を捨てて開く(省くと、保存していない変更がある時は開かずに断る)
+    #[serde(default)]
+    pub discard: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -79,6 +83,7 @@ pub struct CrashArg {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SampleArg {
     /// 加工(工具、セットアップ、加工の機能)も入れる
     #[serde(default)]
@@ -89,6 +94,9 @@ pub struct SampleArg {
     /// 基準部品の代わりに、歯車とジョイントの連動で動く時計塔の機械の見本で始める
     #[serde(default)]
     pub clock: bool,
+    /// 真なら、今の文書の保存していない変更を捨てて始める(省くと、保存していない変更がある時は断る)
+    #[serde(default)]
+    pub discard: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -715,10 +723,10 @@ tools! {
     fn status(s) edit => Ok(s.status());
     "人が見ている動いている画面(kieMonoBench)の今のタブにつなぐ。画面で設定の「AI との接続」を入れている時だけ使える。status で文書の要約と人が選んでいる面や辺、screenshot で画面の向きの絵、probe でその絵の画素に見える面・点(mm)・法線、set_param・add_param・set_value・undo・redo で文書を変える(人の取り消しの履歴に「Claude: 」付きで入る)。人が機能を編集している間は変える要求を断る。ほかの道具は画面の無い別の文書を動かす"
     fn app(s, a: AppArg) server "画面の道具は、画面の取り消しの履歴に入るので batch の外で使います" => s.app_tool(a);
-    "文書ファイル(JSON)を開き、今の文書と置き換えて再計算し、status と同じ内容を返す。今の文書の保存されていない変更は確かめずに捨てるので、要るなら先に save する"
-    fn open(s, a: PathArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.open(&a.path);
-    "基準部品の文書で始める(cam=true で加工も入れる。clock=true なら時計塔の機械の見本)"
-    fn sample(s, a: SampleArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.sample(a.cam, a.three_d, a.clock);
+    "文書ファイル(JSON)を開き、今の文書と置き換えて再計算し、status と同じ内容を返す。今の文書に保存していない変更があれば、開かずに断る(kind は unavailable)。残すなら先に save し、捨ててよい時だけ discard=true を付ける(捨てた時は答えに discarded_unsaved)"
+    fn open(s, a: OpenArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.replacing(a.discard, |s| s.open(&a.path));
+    "基準部品の文書で始める(cam=true で加工も入れる。clock=true なら時計塔の機械の見本)。今の文書に保存していない変更があれば断り、捨ててよい時だけ discard=true を付ける(open と同じ)"
+    fn sample(s, a: SampleArg) outside "文書を入れ替える道具は、戻せないので batch に入れられません" => s.replacing(a.discard, |s| s.sample(a.cam, a.three_d, a.clock));
     "文書を JSON のファイルに保存し、保存先を saved で返す。path を省くと開いたファイル(または前に保存した場所)へ上書きし、どちらも無ければ失敗する。path に別の既存ファイルを指すと、overwrite が真の時だけ上書きする。開いた後にファイルがほかで(画面・CLI など)書き換えられていたら保存せずに断り(status の changed_elsewhere)、overwrite が真の時だけその変更を消して上書きする。直前の版は .bak に残る"
     fn save(s, a: SaveArg) outside "保存は batch の外で(途中の形を保存しないため)" => s.save(a.path.as_deref(), a.overwrite);
     "パラメータの式を変える(なければ足す)。comment と unit を渡すと表のコメントと単位も入れる。スケッチの寸法の名前(d1 など。status の dimensions)なら、その寸法の式を変える。形状と加工の経路は作り直される"

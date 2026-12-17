@@ -149,9 +149,39 @@ impl Session {
             crate::server::ELSEWHERE_NOTE: format!(
                 "{path} は開いた後にほかで書き換えられました。open で同じファイルを読み直してから続けて\
                  ください(読み直すまで、上書きの保存は断ります。ほかの変更を消してよい時だけ save の \
-                 overwrite を付けます)"
+                 overwrite を付けます。こちらの保存していない変更を捨てて読み直す時は open に discard \
+                 を付けます)"
             ),
         }))
+    }
+
+    /// 今の文書を差し替える道具(open・sample)の入口。保存していない変更があれば、`discard` が無い限り
+    /// 差し替えずに断る(使えない誤り)。`discard` で捨てた時は答えに `discarded_unsaved` を添える。
+    /// [`Self::open`]・[`Self::sample`] は確かめずに差し替えるので、道具からはこれを通して呼ぶ。
+    pub fn replacing(&mut self, discard: bool, f: impl FnOnce(&mut Self) -> Reply) -> Reply {
+        let unsaved = self.work.unsaved();
+        if unsaved && !discard {
+            let which = self
+                .work
+                .path()
+                .map_or("保存先の無い文書".to_string(), |p| {
+                    p.display().to_string()
+                });
+            log::info!("保存していない変更があるので、文書を差し替えない: {which}");
+            return Err(kmb_core::Problem::new(
+                kmb_core::ProblemKind::Unavailable,
+                format!(
+                    "今の文書({which})に保存していない変更があるので、差し替えませんでした。\
+                     残すなら先に save で保存し、捨ててよい時だけ discard を付けてもう一度呼んでください"
+                ),
+            ));
+        }
+        let mut out = f(self)?;
+        if unsaved {
+            log::info!("保存していない変更を捨てて文書を差し替えた(discard)");
+            out["discarded_unsaved"] = json!(true);
+        }
+        Ok(out)
     }
 
     pub fn open(&mut self, path: &str) -> Reply {

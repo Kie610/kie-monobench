@@ -106,6 +106,7 @@ use super::Hold;
 impl Headless {
     /// 裏で再計算する文書。ここではまだ計算しない([`Self::start_recompute`] で始める)。
     pub fn in_background(modules: Modules, doc: Document, path: Option<PathBuf>) -> Self {
+        let saved = doc.data().clone();
         Headless {
             doc,
             path,
@@ -126,6 +127,7 @@ impl Headless {
             old_names: true,
             halt: Default::default(),
             disk: None,
+            saved,
         }
         .stamped()
     }
