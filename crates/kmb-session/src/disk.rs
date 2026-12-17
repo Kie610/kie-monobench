@@ -58,6 +58,52 @@ impl DiskStamp {
     }
 }
 
+/// `a` と `b` が同じファイルを指すか。道筋の文字でなくファイルそのもので比べる(`..` を挟む・相対と
+/// 絶対・Windows で大文字と小文字だけ違う書き方でも同じと見る)。保存先が今の文書と同じかを決める所
+/// (ほかで書き換えられた中身を黙って上書きしないため)で使う。
+///
+/// - 両方が在れば、正規化した道筋(リンクと `..` を解き、Windows は実際の綴りにする)で比べる。
+/// - どちらかが無ければ、親のフォルダを正規化して名前を足した物を、名前の大文字・小文字を OS の決まり
+///   (Windows と macOS は区別しない)で比べる。
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return x == y;
+    }
+    let (Some((da, na)), Some((db, nb))) = (spelled(a), spelled(b)) else {
+        return false;
+    };
+    da == db && same_name(&na, &nb)
+}
+
+/// 親のフォルダを正規化した物(無ければ絶対の道筋)と名前。
+fn spelled(p: &Path) -> Option<(std::path::PathBuf, std::ffi::OsString)> {
+    let p = std::path::absolute(p).ok()?;
+    let name = p.file_name()?.to_os_string();
+    let dir = p.parent()?;
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    Some((dir, name))
+}
+
+/// 名前が同じか。大文字と小文字を区別しない OS では区別しない(文字にできない名前はそのまま比べる)。
+fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    if a == b {
+        return true;
+    }
+    if !cfg!(any(windows, target_os = "macos")) {
+        return false;
+    }
+    match (a.to_str(), b.to_str()) {
+        (Some(x), Some(y)) => x
+            .chars()
+            .flat_map(char::to_uppercase)
+            .eq(y.chars().flat_map(char::to_uppercase)),
+        _ => false,
+    }
+}
+
 /// 中身の指紋(FNV-1a)。写しに残して次の起動で比べるので、版やプロセスで変わらない計算にする
 /// (標準の hasher は計算の仕方が版で変わってよいことになっている)。
 fn print(bytes: &[u8]) -> u64 {
@@ -92,6 +138,32 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         assert!(!s.changed(&p));
         assert!(DiskStamp::read(&p).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 確かめること: 同じファイルを別の書き方で指しても同じと見る。無いファイルでも親と名前で比べ、
+    /// 名前の大文字・小文字は OS の決まりに従う。違うファイルは違うと見る。
+    #[test]
+    fn the_same_file_is_seen_through_different_spellings() {
+        let dir = std::env::temp_dir().join(format!("kmb-same-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let p = dir.join("Part.kmb");
+        let dotted = dir.join("sub").join("..").join("Part.kmb");
+        let other = dir.join("sub").join("Part.kmb");
+        let folds = cfg!(any(windows, target_os = "macos"));
+        // 無い時(親と名前で比べる)と在る時(正規化で比べる)の両方
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&p, "{}").unwrap();
+            }
+            assert!(same_file(&p, &dotted), "exists={exists}");
+            assert!(!same_file(&p, &other), "exists={exists}");
+            assert_eq!(
+                same_file(&p, &dir.join("PART.KMB")),
+                folds,
+                "exists={exists}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

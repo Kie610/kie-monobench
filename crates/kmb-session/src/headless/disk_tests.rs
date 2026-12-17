@@ -153,3 +153,100 @@ fn a_save_is_written_on_another_thread_from_what_it_was_when_begun() {
     assert_eq!(doc.path(), Some(file.as_path()));
     std::fs::remove_dir_all(&d).ok();
 }
+
+/// `to` を今の作業フォルダからの相対の道筋で書く(作業フォルダは変えない。並べて流す試験が困る)。
+/// ドライブが違うなど相対で書けない時は `None`。
+fn relative_from_here(to: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let here = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let to = to.canonicalize().ok()?;
+    let a: Vec<_> = here.components().collect();
+    let b: Vec<_> = to.components().collect();
+    if a.first() != b.first() {
+        return None;
+    }
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut rel = std::path::PathBuf::new();
+    for c in &a[common..] {
+        if matches!(c, Component::Normal(_)) {
+            rel.push("..");
+        }
+    }
+    for c in &b[common..] {
+        rel.push(c);
+    }
+    Some(rel)
+}
+
+/// 確かめること: 開いている文書と同じファイルを、別の書き方の道筋(`..` を挟む・相対・Windows では
+/// 大文字と小文字の違う名前)で保存先に選んでも、ほかで書き換えられていれば黙って上書きせずに断る。
+/// 別のファイルへは今までどおり保存できる。
+#[test]
+fn saving_to_the_same_file_spelled_differently_is_refused() {
+    let d = temp("spelled");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    let file = d.join("Part.kmb");
+    let mut screen = Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    screen.save(Some(&file)).unwrap();
+
+    let mut cli = Headless::open(kmb_bundle::modules(), &file).unwrap();
+    cli.add_param("h", "5 mm").unwrap();
+    cli.save(None).unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    assert!(screen.changed_elsewhere());
+
+    let mut spellings = vec![d.join("sub").join("..").join("Part.kmb")];
+    if let Some(rel) = relative_from_here(&file) {
+        spellings.push(rel);
+    }
+    if cfg!(windows) {
+        spellings.push(d.join("PART.KMB"));
+        spellings.push(d.join("part.kmb"));
+    }
+    for other in &spellings {
+        let e = screen
+            .save(Some(other))
+            .expect_err(&format!("{} は同じファイル", other.display()));
+        assert!(e.contains("ほかで書き換えられています"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    }
+    // 別のファイルへは保存できる
+    screen.save(Some(&d.join("sub").join("Part.kmb"))).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 確かめること: 自動保存の写しから戻した文書の保存先が、写しの元と同じファイルを別の書き方で
+/// 指していても、写しを取った時の控えと比べる(写しの後でほかが保存した中身に気付く)。
+#[test]
+fn a_recovered_copy_compares_the_same_file_spelled_differently() {
+    let d = temp("recover-spelled");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    let file = d.join("Part.kmb");
+    let data = d.join("data");
+    let mut screen = Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    screen.save(Some(&file)).unwrap();
+    screen.add_param("h", "3 mm").unwrap();
+    let mut auto = crate::Autosave::new(&data);
+    auto.write(
+        screen.doc(),
+        screen.path(),
+        screen.disk_stamp(),
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    drop(screen);
+
+    let mut cli = Headless::open(kmb_bundle::modules(), &file).unwrap();
+    cli.add_param("t", "1 mm").unwrap();
+    cli.save(None).unwrap();
+
+    let r = crate::recoveries(&data).remove(0);
+    let dotted = d.join("sub").join("..").join("Part.kmb");
+    let mut back = Headless::new(kmb_bundle::modules());
+    back.replace(crate::restore(&r).unwrap(), Some(dotted));
+    back.recovered_from(&r);
+    assert!(back.changed_elsewhere(), "写しより新しい保存に気付く");
+    let _ = std::fs::remove_dir_all(&d);
+}
