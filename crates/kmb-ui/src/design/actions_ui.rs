@@ -748,8 +748,9 @@ impl Workspace {
             return;
         };
         let mut written = Vec::new();
-        for (tail, contents) in files {
-            let out = kmb_core::sibling_path(&base, tail);
+        let tails: Vec<&str> = files.iter().map(|(t, _)| t.as_str()).collect();
+        let outs = kmb_session::output_names::output_paths(&base, &tails);
+        for (out, (_, contents)) in outs.into_iter().zip(files) {
             if let Err(e) = kmb_session::write_output(&out, contents) {
                 self.win.fail(e.to_string());
                 return;
