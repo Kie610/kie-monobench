@@ -1496,6 +1496,59 @@ int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double o
     });
 }
 
+int jc_edge_length(const JcBrep* brep, size_t edge, double* out)
+{
+    return guarded([&] {
+        SmTArray<SmEdge*> edges;
+        B(brep)->GetEdges(edges);
+        if (edge >= edges.GetSize())
+            throw Failure{"辺の番号が範囲の外です"};
+        SmEdge* e = edges[ULONG(edge)];
+        const SmCurve* c = e->GetCurve();
+        if (!c)
+            throw Failure{"辺に曲線がありません"};
+        double t0 = 0, t1 = 0;
+        if (SmApiEdgeParameterRange(e, t0, t1) != SM_SUCCESS || !(t1 > t0))
+            throw Failure{"辺の媒介変数の範囲を求められません"};
+        // 速さ |c'(t)| を、等しく区切った区間ごとの 5 点のガウス・ルジャンドルで足す。区切りを倍にして
+        // 値が相対 1e-10 まで変わらなくなったら止める(B スプラインの節点で速さの滑らかさが落ちても、
+        // 区切りを細かくすれば寄る)
+        static const double xs[5] = {0.0, -0.5384693101056831, 0.5384693101056831, -0.9061798459386640,
+                                     0.9061798459386640};
+        static const double ws[5] = {0.5688888888888889, 0.4786286704993665, 0.4786286704993665,
+                                     0.2369268850561891, 0.2369268850561891};
+        auto integrate = [&](size_t n) {
+            double sum = 0.0;
+            const double h = (t1 - t0) / double(n);
+            for (size_t k = 0; k < n; ++k)
+            {
+                const double mid = t0 + h * (double(k) + 0.5);
+                for (int g = 0; g < 5; ++g)
+                {
+                    SmVector3d pd[2];
+                    check(c->Evaluate(mid + h / 2 * xs[g], 1, TRUE, pd, FALSE), "辺の曲線の評価");
+                    sum += ws[g] * std::sqrt(dot(pd[1], pd[1])) * h / 2;
+                }
+            }
+            return sum;
+        };
+        size_t n = 16;
+        double len = integrate(n);
+        for (; n < (size_t(1) << 16); )
+        {
+            n *= 2;
+            const double next = integrate(n);
+            const bool done = std::fabs(next - len) <= 1e-10 * next;
+            len = next;
+            if (done)
+                break;
+        }
+        if (!(len > 0))
+            throw Failure{"長さが 0 の辺です"};
+        *out = len;
+    });
+}
+
 int jc_arc_edges(const JcBrep* brep, JcArcEdge** out, size_t* count)
 {
     *out = nullptr;

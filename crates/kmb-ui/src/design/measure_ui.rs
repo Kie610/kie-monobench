@@ -31,7 +31,7 @@ pub struct Measure {
     /// 値を書いた時の文書の長さの単位(変わったら書き直す)
     unit: kmb_core::LengthUnit,
     body_key: Option<job::BodyKey>,
-    body: Option<measure::BodyFacts>,
+    body: Option<measure::Facts>,
     body_done: bool,
 }
 
@@ -67,37 +67,14 @@ impl Workspace {
     pub(crate) fn measure_refresh(&mut self) {
         let generation = self.cur.scene.generation();
         // 面を 1 つ選んだ時は、そのボディの体積・表面積・外形・重心と、材料があれば質量も出す
-        // (状態の帯より見やすい所に)。選んだ面の面積も形そのもので求める
-        let face = match self.cur.measure.as_ref().map(|m| m.picks.as_slice()) {
-            Some([Target::Face(p)])
-                if self
-                    .cur
-                    .measure
-                    .as_ref()
-                    .is_some_and(|m| m.generation == generation) =>
-            {
-                Some((p.feature, p.face.clone()))
-            }
-            _ => None,
-        };
+        // (状態の帯より見やすい所に)。選んだ面の面積も形そのもので求める。曲線の辺を 1 つ選んだ時は、
+        // 辺の長さを形そのもので求める(網の折れ線は弦の分だけ短い)
+        let key = self.measure_key();
         let body = if self.win.background {
-            self.measure_body_request(face.map(|(f, _)| f))
+            self.measure_body_request(key)
         } else {
-            face.and_then(|(feature, name)| {
-                let h = self.cur.scene.key().iter().find(|(f, _)| *f == feature)?.1;
-                let kernel = self.cur.work.kernel();
-                measure::BodyFacts::of(
-                    kernel.as_ref(),
-                    h,
-                    kmb_session::body_material(
-                        self.cur.work.doc().data(),
-                        &self.win.registry,
-                        self.body_root(feature),
-                    ),
-                )
-                .ok()
-                .map(|b| b.with_face_area(kernel.as_ref(), h, &name))
-            })
+            let kernel = self.cur.work.kernel();
+            key.and_then(|k| k.read(kernel.as_ref(), || false).ok().flatten())
         };
         let Some(m) = &mut self.cur.measure else {
             return;

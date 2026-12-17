@@ -1,6 +1,6 @@
 //! 確かめること: 形の上のいちばん近い点(面・ボディ全体・辺)が式の値に合い、点の内外が穴・角の
 //! 近く・面の上で正しく分かれる。面のボディの内外は断る。面の面積(円柱・穴の開いた平面・球)は
-//! 形そのもので求めた値が式の値に合う。
+//! 形そのもので求めた値が式の値に合う。辺の長さ(穴の縁の円・板の縁の直線)も形そのもので式の値に合う。
 use kmb_contract::kernel::{plate_profile, rect_loop};
 use kmb_core::kernel::*;
 use kmb_kernel_smlib::*;
@@ -140,4 +140,19 @@ fn the_area_of_a_face_is_measured_on_the_true_shape() {
         .revolve(&half, [0.0; 3], [0.0, 1.0, 0.0], 2.0 * PI, "f2")
         .unwrap();
     close(k.face_area(s, "f2:side:e1").unwrap(), 4.0 * PI * 36.0);
+}
+
+#[test]
+fn the_length_of_an_edge_is_measured_on_the_true_shape() {
+    let k = SmlibKernel::new();
+    let h = plate(&k);
+    // 穴の縁の円(半径 4、上の面 z = 10)は 2π·4。円の継ぎ目((34, 20) の縦の線)を避けた点で指す
+    let l = k.edge_length(h, [30.0, 24.0, 10.0]).unwrap();
+    assert!((l - 2.0 * std::f64::consts::PI * 4.0).abs() < 1e-9, "{l}");
+    // 板の上の縁の直線(y = 0、長さ 60)
+    let l = k.edge_length(h, [30.0, 0.0, 10.0]).unwrap();
+    assert!((l - 60.0).abs() < 1e-9, "{l}");
+    // 穴の継ぎ目の縦の線(高さ 10)
+    let l = k.edge_length(h, [34.0, 20.0, 5.0]).unwrap();
+    assert!((l - 10.0).abs() < 1e-9, "{l}");
 }

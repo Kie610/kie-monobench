@@ -9,7 +9,8 @@
 //! 円柱の面(穴の壁)も網の点から軸と径を求め、穴は中心(円の辺)か軸(円柱の面)から測る。
 //! 2 つの間の最短は、カーネルを渡せば([`measure_exact`])網で見つけた近い所から形そのもので詰める。
 //! 面を 1 つ選んだ時の面積は、呼ぶ側がカーネルで求めて [`BodyFacts`] に入れた形そのものの値を使う
-//! (網の弦は曲面の内側を通るので、網で数えると小さく出る)。
+//! (網の弦は曲面の内側を通るので、網で数えると小さく出る)。曲線の辺(楕円・スプラインなど)を 1 つ
+//! 選んだ時の長さも、呼ぶ側がカーネルで求めた形そのものの値([`Facts::edge`])を使う。
 //! 点がボディの内か外かを聞く操作([`PointCommands`])も持つ。
 
 use kmb_core::kernel::{cross, dot};
@@ -288,6 +289,16 @@ fn edge_line(scene: &(impl Meshes + ?Sized), feature: FeatureId, edge: usize) ->
             .map(|p| f64s(*p))
             .collect(),
     )
+}
+
+/// 網の稜線 `edge` を指す点(カーネルの辺を探す口に渡す)。稜線の端は隣の辺と共有するので真ん中の点。
+pub fn edge_point(scene: &(impl Meshes + ?Sized), feature: FeatureId, edge: usize) -> Option<P> {
+    let line = edge_line(scene, feature, edge)?;
+    Some(if line.len() > 2 {
+        line[line.len() / 2]
+    } else {
+        scale(add(line[0], line[line.len() - 1]), 0.5)
+    })
 }
 
 /// 選んだものの形を、今の網から取り出す(網が変わって見つからなければ `None`)。

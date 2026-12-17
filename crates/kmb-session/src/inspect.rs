@@ -41,7 +41,7 @@ impl Headless {
             let g = kmb_measure::resolve(&meshes, t).ok_or_else(|| missing(&meshes, t))?;
             shapes.push(json!(g.kind));
         }
-        let body = match picks {
+        let facts = match picks {
             [Target::Face(p)] => bodies
                 .iter()
                 .find(|(f, _)| *f == p.feature)
@@ -55,8 +55,23 @@ impl Headless {
                         body_material(data, &self.modules().registry, root),
                     )
                     .ok()
-                    .map(|b| b.with_face_area(kernel, *h, &p.face))
+                    .map(|b| {
+                        kmb_measure::Facts::Body(Box::new(b.with_face_area(kernel, *h, &p.face)))
+                    })
                 }),
+            // 曲線の辺を 1 つなら、長さを形そのもので求める(網の折れ線は弦の分だけ短い)
+            [t @ Target::Edge { feature, edge }] => {
+                match kmb_measure::resolve(&meshes, t).map(|g| g.kind) {
+                    Some(kmb_measure::Kind::Curve { .. }) => bodies
+                        .iter()
+                        .find(|(f, _)| f == feature)
+                        .zip(kmb_measure::edge_point(&meshes, *feature, *edge))
+                        .and_then(|((_, h), at)| {
+                            kmb_measure::Facts::edge(self.modules().kernel.as_ref(), *h, at)
+                        }),
+                    _ => None,
+                }
+            }
             _ => None,
         };
         // 2 つの間の最短は、網で見つけた近い所から形そのもので詰める(カーネルが答えなければ網のまま)
@@ -64,7 +79,7 @@ impl Headless {
             kernel: self.modules().kernel.as_ref(),
             bodies: &bodies,
         };
-        let r = kmb_measure::measure_exact(&meshes, picks, basis, true, body, Some(&exact));
+        let r = kmb_measure::measure_exact(&meshes, picks, basis, true, facts, Some(&exact));
         let rows: Vec<Json> = r
             .rows
             .iter()

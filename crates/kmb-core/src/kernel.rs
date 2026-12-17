@@ -972,6 +972,13 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("いちばん近い点".into()))
     }
 
+    /// 点 `at` を通る辺(`at` にいちばん近い辺。表示用の網の稜線の点で指す)の長さ。表示用の網の
+    /// 折れ線でなく、形そのもの(辺の曲線の長さ)で求める。測る道具が楕円・スプラインの辺を測るのに使う。
+    fn edge_length(&self, shape: ShapeHandle, at: P3) -> Result<f64, KernelError> {
+        let _ = (shape, at);
+        Err(KernelError::Unsupported("辺の長さ".into()))
+    }
+
     /// 点 `p` がボディ `shape` の内・外・面の上(`tolerance` mm の中)のどれか。面のボディは断る。
     fn classify_point(
         &self,

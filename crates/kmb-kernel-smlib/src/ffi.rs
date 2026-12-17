@@ -365,6 +365,7 @@ unsafe extern "C" {
         dist: *mut f64,
     ) -> i32;
     fn jc_edge_near(brep: *const JcBrep, at: *const f64, out: *mut usize) -> i32;
+    fn jc_edge_length(brep: *const JcBrep, edge: usize, out: *mut f64) -> i32;
     fn jc_edge_closest(
         brep: *const JcBrep,
         edge: usize,
@@ -869,6 +870,14 @@ impl Brep {
         // SAFETY: 生きている形と、3 要素の配列を読み、出力へ書くだけ
         status(unsafe { jc_edge_closest(self.0, edge, p.as_ptr(), q.as_mut_ptr(), &mut d) })?;
         Ok((q, d))
+    }
+
+    /// 辺 `edge`([`Brep::edge_near`] の番号)の長さ。曲線の速さを積分して求める。
+    pub fn edge_length(&self, edge: usize) -> Result<f64, String> {
+        let mut l = 0.0;
+        // SAFETY: 生きている形と、書き込める 1 つの数
+        status(unsafe { jc_edge_length(self.0, edge, &mut l) })?;
+        Ok(l)
     }
 
     /// 面 `f0` と `f1`(`faces` の添字)の境目の辺を、長さで等しい間隔の `count` 点で評価する。点ごとに
