@@ -66,15 +66,20 @@ pub(crate) fn deg(r: f64) -> String {
     format!("{:.2}°", r.to_degrees())
 }
 
-/// 1 つ選んだ時の値(面積は網で数えた値)。
+/// 1 つ選んだ時の値(面積と曲線の長さは網で数えた値)。
 pub fn describe(g: &Geo) -> Vec<(String, String)> {
-    describe_face(g, None)
+    describe_exact(g, None, None)
 }
 
 /// 1 つ選んだ時の値。面なら `exact_area` に形そのもので求めた面積(カーネルが答えた時)を渡すと、
 /// 網で数えた面積の代わりに出す(網の弦は曲面の内側を通るので、網の面積は本当の値より小さい)。
-/// 円柱の面は、形そのものの面積がある時だけ面積の行を足す。
-pub fn describe_face(g: &Geo, exact_area: Option<f64>) -> Vec<(String, String)> {
+/// 円柱の面は、形そのものの面積がある時だけ面積の行を足す。曲線の辺(楕円・スプラインなど)なら
+/// `exact_length` に形そのもので求めた長さを渡すと、網の折れ線の長さの代わりに出す(弦の分だけ短いため)。
+pub fn describe_exact(
+    g: &Geo,
+    exact_area: Option<f64>,
+    exact_length: Option<f64>,
+) -> Vec<(String, String)> {
     let row = |k: &str, v: String| (k.to_string(), v);
     match &g.kind {
         Kind::Point(p) => vec![row("位置 X, Y, Z", xyz(*p))],
@@ -115,7 +120,10 @@ pub fn describe_face(g: &Geo, exact_area: Option<f64>) -> Vec<(String, String)> 
             }
             v
         }
-        Kind::Curve { length } => vec![row("長さ(網で)", mm(*length))],
+        Kind::Curve { length } => vec![match exact_length {
+            Some(l) => row("長さ", mm(l)),
+            None => row("長さ(網で)", mm(*length)),
+        }],
         Kind::Plane {
             normal, area: a, ..
         } => vec![
@@ -579,17 +587,56 @@ impl BodyFacts {
     }
 }
 
+/// 1 つ選んだ物について、呼ぶ側がカーネルで求めて足す形そのものの値。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Facts {
+    /// 面を 1 つ選んだ時の、そのボディの値と選んだ面の面積
+    Body(Box<BodyFacts>),
+    /// 曲線の辺を 1 つ選んだ時の、辺の長さ(mm。[`Facts::edge`])
+    EdgeLength(f64),
+}
+
+impl Facts {
+    /// 点 `at`([`edge_point`])を通る辺の長さを、表示用の網でなく形そのもの(カーネルの曲線の長さ)で
+    /// 求める。カーネルが求められない時(truck・網のボディなど)は `None`(長さの行は網の値と示す)。
+    pub fn edge(
+        kernel: &dyn kmb_core::Kernel,
+        shape: kmb_core::ShapeHandle,
+        at: P,
+    ) -> Option<Self> {
+        kernel
+            .edge_length(shape, at)
+            .ok()
+            .filter(|l| l.is_finite() && *l > 0.0)
+            .map(Facts::EdgeLength)
+    }
+
+    fn body(&self) -> Option<&BodyFacts> {
+        match self {
+            Facts::Body(b) => Some(b.as_ref()),
+            Facts::EdgeLength(_) => None,
+        }
+    }
+}
+
+/// 形そのものの長さ `exact` が、網の折れ線の長さ `mesh` と合うか。網の弦は曲線の内側を通るので
+/// 折れ線は本当の長さより少し短い。それより短い、または大きく長い時は別の辺を指したと見て使わない。
+fn fits_mesh_length(exact: f64, mesh: f64) -> bool {
+    exact >= mesh - 1e-6 * (1.0 + mesh) && exact <= mesh * 1.02 + 2.0 * MESH_TOLERANCE
+}
+
 /// 選んだ物(1〜2 つ)を測った結果。画面の測る道具の窓と MCP の `measure` が同じ行を出す。
-/// 1 つなら形の値(長穴の端なら長穴の寸法も)、面を 1 つなら `body`(そのボディの体積・表面積・外形と、
-/// 選んだ面の形そのものの面積。呼ぶ側がカーネルで求める)も足す。2 つなら [`compare`]。網が変わって見つからない物は飛ばす。
+/// 1 つなら形の値(長穴の端なら長穴の寸法も)と、呼ぶ側がカーネルで求めた `facts` を足す。面を 1 つなら
+/// そのボディの体積・表面積・外形と選んだ面の形そのものの面積、曲線の辺を 1 つなら形そのものの長さ。
+/// 2 つなら [`compare`]。網が変わって見つからない物は飛ばす。
 pub fn measure(
     scene: &(impl Meshes + ?Sized),
     picks: &[Target],
     basis: Basis,
     xyz_rows: bool,
-    body: Option<BodyFacts>,
+    facts: Option<Facts>,
 ) -> Report {
-    measure_exact(scene, picks, basis, xyz_rows, body, None)
+    measure_exact(scene, picks, basis, xyz_rows, facts, None)
 }
 
 /// [`measure`] の、2 つ選んだ時の最短を形そのもの(`exact` のカーネル)で詰める形。詰められない時
@@ -599,7 +646,7 @@ pub fn measure_exact(
     picks: &[Target],
     basis: Basis,
     xyz_rows: bool,
-    body: Option<BodyFacts>,
+    facts: Option<Facts>,
     exact: Option<&Exact<'_>>,
 ) -> Report {
     let resolved: Vec<(&Target, Geo)> = picks
@@ -615,7 +662,11 @@ pub fn measure_exact(
     }
     let geos: Vec<Geo> = resolved.into_iter().map(|(_, g)| g).collect();
     let body = match picks {
-        [Target::Face(_)] => body,
+        [Target::Face(_)] => facts.as_ref().and_then(Facts::body).cloned(),
+        _ => None,
+    };
+    let edge_length = match (picks, &facts) {
+        ([Target::Edge { .. }], Some(Facts::EdgeLength(l))) => Some(*l),
         _ => None,
     };
     let slot = match picks {
@@ -625,7 +676,12 @@ pub fn measure_exact(
     match geos.as_slice() {
         [g] => {
             // 面を 1 つなら、呼ぶ側が形そのもので求めた面積(無ければ網で数えた値)
-            let mut rows = describe_face(g, body.as_ref().and_then(|b| b.face_area));
+            // 曲線の辺を 1 つなら、呼ぶ側が形そのもので求めた長さ(網の折れ線と合わなければ網の値)
+            let exact_length = match g.kind {
+                Kind::Curve { length } => edge_length.filter(|l| fits_mesh_length(*l, length)),
+                _ => None,
+            };
+            let mut rows = describe_exact(g, body.as_ref().and_then(|b| b.face_area), exact_length);
             let mut report = Report::default();
             if let Some(s) = slot {
                 rows.extend(describe_slot(&s));

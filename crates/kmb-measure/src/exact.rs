@@ -41,16 +41,12 @@ impl Exact<'_> {
                 Kind::Point(p) => Some(Side::Fixed(p)),
                 _ => None,
             },
-            Target::Edge { feature, edge } => {
-                // 稜線の端は隣の辺と共有するので、真ん中の点で辺を指す
-                let line = edge_line(scene, *feature, *edge)?;
-                let at = if line.len() > 2 {
-                    line[line.len() / 2]
-                } else {
-                    scale(add(line[0], line[line.len() - 1]), 0.5)
-                };
-                Some(Side::Part(self.shape(*feature)?, ShapePart::Edge { at }))
-            }
+            Target::Edge { feature, edge } => Some(Side::Part(
+                self.shape(*feature)?,
+                ShapePart::Edge {
+                    at: edge_point(scene, *feature, *edge)?,
+                },
+            )),
             Target::Face(p) => Some(Side::Part(
                 self.shape(p.feature)?,
                 ShapePart::Face {

@@ -216,6 +216,8 @@ int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double o
 int jc_edge_near(const JcBrep* brep, const double at[3], size_t* out);
 /* 辺 edge(jc_edge_near の番号)の上で、点 p にいちばん近い点と距離。 */
 int jc_edge_closest(const JcBrep* brep, size_t edge, const double p[3], double out[3], double* dist);
+/* 辺 edge(jc_edge_near の番号)の長さ。曲線の速さを媒介変数の範囲で積分して求める(相対 1e-10)。 */
+int jc_edge_length(const JcBrep* brep, size_t edge, double* out);
 /* 面 f0 と f1 の境目の辺を、長さで等しい間隔の count 点(両端を含む)で評価する。out は 9×count 個で、
    点ごとに位置・1 階・2 階の微分。向きは面 f0 の外から見て f0 が左になる向き。 */
 int jc_edge_jets(const JcBrep* brep, size_t f0, size_t f1, size_t count, double* out);

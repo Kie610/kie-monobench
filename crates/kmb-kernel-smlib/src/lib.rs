@@ -2130,6 +2130,10 @@ impl Kernel for SmlibKernel {
         self.closest_on(shape, part, p)
     }
 
+    fn edge_length(&self, shape: ShapeHandle, at: P3) -> Result<f64, KernelError> {
+        self.edge_length_at(shape, at)
+    }
+
     fn classify_point(
         &self,
         shape: ShapeHandle,

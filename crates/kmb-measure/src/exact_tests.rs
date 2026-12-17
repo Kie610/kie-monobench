@@ -1,7 +1,8 @@
 //! 確かめること: 2 つ選んだ物の最短を、網で見つけた近い所から形そのもので詰めると、式の値に合う
 //! (球と平面・円柱どうし・円の辺どうし・点と球)。カーネルが答えない時は網のまま測り、精度の注を残す。
 //! 面を 1 つ選ぶと、面積はカーネルが形そのもので求めた値(式の値)になり、答えない時は網で数えた値と
-//! 示す。
+//! 示す。曲線の辺を 1 つ選ぶと、長さはカーネルが形そのもので求めた値になり、無い時と網の折れ線に
+//! 合わない時(別の辺を指した時)は網の値と示す。
 //!
 //! 形は式で答える試験用のカーネルで持ち、網はわざと粗く作る(網の点が最短の所に来ないようにずらす)。
 
@@ -341,10 +342,16 @@ fn area_row(s: &Scene, i: u64, kernel: Option<&dyn Kernel>) -> Option<(String, S
         }
         .with_face_area(k, ShapeHandle(i - 1), "f")
     });
-    measure(&s.meshes, &[face(i)], Basis::Center, false, body)
-        .rows
-        .into_iter()
-        .find(|(k, _)| k.starts_with("面積"))
+    measure(
+        &s.meshes,
+        &[face(i)],
+        Basis::Center,
+        false,
+        body.map(|b| Facts::Body(Box::new(b))),
+    )
+    .rows
+    .into_iter()
+    .find(|(k, _)| k.starts_with("面積"))
 }
 
 #[test]
@@ -378,4 +385,54 @@ fn the_area_of_a_curved_face_comes_from_the_true_shape() {
     );
     // 答えないカーネルは網のまま
     assert_eq!(area_row(&s, 1, Some(&NullKernel)).unwrap().0, "面積(網で)");
+}
+
+/// 楕円(長半径 30・短半径 12、z = 0)の網の稜線 1 本だけの場面。網は粗い(16 区間)。
+fn ellipse_scene() -> Vec<(FeatureId, Mesh)> {
+    let edge = (0..=N)
+        .map(|i| {
+            let (s, c) = (std::f64::consts::TAU * (i % N) as f64 / N as f64).sin_cos();
+            [(30.0 * c) as f32, (12.0 * s) as f32, 0.0]
+        })
+        .collect();
+    vec![(
+        FeatureId(1),
+        Mesh {
+            edges: vec![edge],
+            ..Default::default()
+        },
+    )]
+}
+
+#[test]
+fn the_length_of_a_curved_edge_comes_from_the_true_shape() {
+    let scene = ellipse_scene();
+    let pick = [Target::Edge {
+        feature: FeatureId(1),
+        edge: 0,
+    }];
+    let rows = |facts| measure(&scene, &pick, Basis::Center, false, facts).rows;
+    let Some(Geo {
+        kind: Kind::Curve { length: mesh },
+        ..
+    }) = resolve(&scene, &pick[0])
+    else {
+        panic!("楕円は曲線の辺")
+    };
+    assert_eq!(rows(None), vec![("長さ(網で)".into(), report::mm(mesh))]);
+    // 形そのものの長さ(網の弦の分だけ長い)があれば、その値を「長さ」として出す
+    let exact = mesh * 1.01;
+    assert_eq!(
+        rows(Some(Facts::EdgeLength(exact))),
+        vec![("長さ".into(), report::mm(exact))]
+    );
+    // 網の折れ線より短い、または大きく長い値は別の辺を指したと見て、網の値のまま
+    for wrong in [mesh * 0.9, mesh * 2.0] {
+        assert_eq!(rows(Some(Facts::EdgeLength(wrong)))[0].0, "長さ(網で)");
+    }
+    // 辺を指す点は網の稜線の真ん中
+    let at = edge_point(&scene, FeatureId(1), 0).unwrap();
+    assert!((at[0] + 30.0).abs() < 1e-5 && at[1].abs() < 1e-5, "{at:?}");
+    // 答えないカーネルは長さを持たない
+    assert_eq!(Facts::edge(&NullKernel, ShapeHandle(0), at), None);
 }

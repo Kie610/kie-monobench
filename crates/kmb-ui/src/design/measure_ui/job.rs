@@ -10,12 +10,44 @@ use std::sync::{
     mpsc::{Receiver, channel},
 };
 
+/// 1 つ選んだ物について、カーネルに聞く形そのものの値。
 #[derive(Clone, PartialEq)]
 pub(super) struct BodyKey {
     generation: u64,
-    pick: Pick,
+    feature: FeatureId,
     shape: ShapeHandle,
-    material: Option<(String, f64)>,
+    ask: Ask,
+}
+
+#[derive(Clone, PartialEq)]
+enum Ask {
+    /// 面を 1 つ: そのボディの値と、面の面積
+    Face {
+        face: String,
+        material: Option<(String, f64)>,
+    },
+    /// 曲線の辺を 1 つ: 点 `at`(網の稜線の真ん中)を通る辺の長さ
+    Edge { at: [f64; 3] },
+}
+
+impl BodyKey {
+    /// カーネルに聞く。カーネルの呼び出しの区切りで中止を調べる。
+    pub(super) fn read(
+        &self,
+        kernel: &dyn kmb_core::Kernel,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<measure::Facts>, KernelError> {
+        match &self.ask {
+            Ask::Face { face, material } => Ok(measure::BodyFacts::of_cancellable(
+                kernel,
+                self.shape,
+                material.clone(),
+                cancelled,
+            )?
+            .map(|b| measure::Facts::Body(Box::new(b.with_face_area(kernel, self.shape, face))))),
+            Ask::Edge { at } => Ok(measure::Facts::edge(kernel, self.shape, *at)),
+        }
+    }
 }
 enum ReadError {
     Kernel(KernelError),
@@ -26,7 +58,7 @@ pub(crate) struct BodyReadTask {
     key: BodyKey,
     source: DocumentData,
     control: Arc<JobControl>,
-    receiver: Receiver<Result<Option<measure::BodyFacts>, ReadError>>,
+    receiver: Receiver<Result<Option<measure::Facts>, ReadError>>,
     read_only: bool,
     actions: Vec<kmb_core::Action>,
 }
@@ -37,26 +69,51 @@ impl Drop for BodyReadTask {
 }
 
 impl Workspace {
-    pub(super) fn measure_body_request(
-        &mut self,
-        face: Option<FeatureId>,
-    ) -> Option<measure::BodyFacts> {
-        let key = face.and_then(|id| {
-            let [Target::Face(pick)] = self.cur.measure.as_ref()?.picks.as_slice() else {
-                return None;
-            };
-            let shape = self.cur.scene.key().iter().find(|(f, _)| *f == id)?.1;
-            Some(BodyKey {
-                generation: self.cur.scene.generation(),
-                pick: pick.clone(),
-                shape,
-                material: kmb_session::body_material(
-                    self.cur.work.doc().data(),
-                    &self.win.registry,
-                    self.body_root(id),
-                ),
-            })
-        });
+    /// 選んだ物(面 1 つか曲線の辺 1 つ)について、カーネルに聞く値。網が変わった後は聞かない。
+    pub(super) fn measure_key(&self) -> Option<BodyKey> {
+        let m = self.cur.measure.as_ref()?;
+        let generation = self.cur.scene.generation();
+        if m.generation != generation {
+            return None;
+        }
+        let (feature, ask) = match m.picks.as_slice() {
+            [Target::Face(p)] => (
+                p.feature,
+                Ask::Face {
+                    face: p.face.clone(),
+                    material: kmb_session::body_material(
+                        self.cur.work.doc().data(),
+                        &self.win.registry,
+                        self.body_root(p.feature),
+                    ),
+                },
+            ),
+            // 直線と円の辺は網から形の値が出るので、曲線の辺だけ聞く
+            [t @ Target::Edge { feature, edge }] => {
+                let Some(measure::Kind::Curve { .. }) =
+                    measure::resolve(&self.cur.scene, t).map(|g| g.kind)
+                else {
+                    return None;
+                };
+                (
+                    *feature,
+                    Ask::Edge {
+                        at: measure::edge_point(&self.cur.scene, *feature, *edge)?,
+                    },
+                )
+            }
+            _ => return None,
+        };
+        let shape = self.cur.scene.key().iter().find(|(f, _)| *f == feature)?.1;
+        Some(BodyKey {
+            generation,
+            feature,
+            shape,
+            ask,
+        })
+    }
+
+    pub(super) fn measure_body_request(&mut self, key: Option<BodyKey>) -> Option<measure::Facts> {
         if let Some(task) = &self.cur.measure_job
             && Some(&task.key) != key.as_ref()
         {
@@ -124,11 +181,12 @@ impl Workspace {
     /// 派生データを受け取り、次の読み取りがあれば、文書の計算の空いた所で始める。
     pub(crate) fn measure_tick(&mut self, ctx: &egui::Context) {
         if self.win.background
-            && self.cur.measure.as_ref().is_some_and(|m| {
-                m.body_key.is_none()
-                    && m.generation == self.cur.scene.generation()
-                    && matches!(m.picks.as_slice(), [Target::Face(_)])
-            })
+            && self
+                .cur
+                .measure
+                .as_ref()
+                .is_some_and(|m| m.body_key.is_none())
+            && self.measure_key().is_some()
         {
             self.measure_refresh();
         }
@@ -178,11 +236,7 @@ impl Workspace {
             return;
         };
         if key.generation != self.cur.scene.generation()
-            || !self
-                .cur
-                .scene
-                .key()
-                .contains(&(key.pick.feature, key.shape))
+            || !self.cur.scene.key().contains(&(key.feature, key.shape))
         {
             return;
         }
@@ -194,19 +248,12 @@ impl Workspace {
         let read = Box::new(
             move |kernel: &dyn kmb_core::Kernel, bodies: &[(FeatureId, ShapeHandle)]| {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if !bodies.contains(&(requested.pick.feature, requested.shape)) {
+                    if !bodies.contains(&(requested.feature, requested.shape)) {
                         return Ok(None);
                     }
-                    measure::BodyFacts::of_cancellable(
-                        kernel,
-                        requested.shape,
-                        requested.material,
-                        || c.cancelled(),
-                    )
-                    .map(|b| {
-                        b.map(|b| b.with_face_area(kernel, requested.shape, &requested.pick.face))
-                    })
-                    .map_err(ReadError::Kernel)
+                    requested
+                        .read(kernel, || c.cancelled())
+                        .map_err(ReadError::Kernel)
                 }))
                 .unwrap_or(Err(ReadError::Panicked));
                 let _ = tx.send(result);
