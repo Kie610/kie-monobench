@@ -242,7 +242,12 @@ impl Headless {
     /// 後でほかが保存した新しい中身を基準にしてしまい、保存がそれを黙って古い写しで上書きする。
     /// 保存先が写しの元と違う時と、控えを持たない前の版の写しの時は何もしない。
     pub fn recovered_from(&mut self, r: &crate::Recovery) {
-        if r.base.is_some() && self.path.is_some() && self.path == r.original {
+        // 同じファイルかは道筋の文字でなくファイルそのもので比べる([`crate::disk::same_file`])
+        let same = match (self.path.as_deref(), r.original.as_deref()) {
+            (Some(a), Some(b)) => crate::disk::same_file(a, b),
+            _ => false,
+        };
+        if r.base.is_some() && same {
             self.disk = r.base.clone();
         }
     }
@@ -437,7 +442,12 @@ impl Headless {
         let asked = path;
         let path = path.map(crate::document_path);
         let path = path.as_deref();
-        let same = path.is_none_or(|p| Some(p) == self.path.as_deref());
+        // 同じファイルを別の書き方(大文字・小文字の違い、相対や `..`)で選んでも同じと見る
+        let same = match (path, self.path.as_deref()) {
+            (None, _) => true,
+            (Some(p), Some(cur)) => crate::disk::same_file(p, cur),
+            (Some(_), None) => false,
+        };
         if !over && same && self.changed_elsewhere() {
             let p = self
                 .path
