@@ -34,6 +34,8 @@ pub struct Params {
     pub teeth: u32,
     pub pressure_angle: f64,
     pub profile_shift: f64,
+    /// 遊び(mm)。相手との組の、ピッチ円の上の円周方向の遊びで、この歯車の歯厚は半分だけ減らす。
+    pub backlash: f64,
     /// 歯先の丸みの半径の係数
     pub tip_round: f64,
     /// 歯底の丸みの半径の係数
@@ -72,6 +74,7 @@ impl Default for Params {
             teeth: 20,
             pressure_angle: 20f64.to_radians(),
             profile_shift: 0.0,
+            backlash: 0.0,
             tip_round: 0.0,
             root_round: ROOT_ROUND,
             chain: None,
@@ -90,6 +93,23 @@ impl Default for Params {
 
 /// 歯底の丸みの既定の係数(基準ラックの歯底の丸みの半径 0.38 × モジュール)。
 pub const ROOT_ROUND: f64 = 0.38;
+
+/// 遊び `j` を確かめる。歯はピッチ円の上で遊びの半分だけ薄くするので、遊びは 0 以上で、
+/// 減らす前のピッチ円の上の歯厚 `thickness`(転位なしなら円ピッチの半分)までにする。越えると歯が
+/// 元の半分より細くなるので、限度を言って断る(黙って細い歯を作らない)。
+pub(crate) fn check_backlash(j: f64, thickness: f64) -> Result<(), String> {
+    if !j.is_finite() || j < 0.0 {
+        return Err(format!(
+            "遊びは 0 mm 以上の有限の長さにしてください(値: {j} mm)"
+        ));
+    }
+    if j > 0.0 && j > thickness {
+        return Err(format!(
+            "遊び {j:.3} mm は大きすぎます。ピッチ円の上の歯厚 {thickness:.3} mm 以下にしてください(歯を遊びの半分だけ薄くするので、越えると歯が元の半分より細くなります)"
+        ));
+    }
+    Ok(())
+}
 
 /// 歯車やラックの外形の輪(反時計回り)、参照の円と線、注意。
 /// 歯車は原点を中心に歯を並べ、ラックは原点から X 軸に沿って並べる。

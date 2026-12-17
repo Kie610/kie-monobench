@@ -38,13 +38,19 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
     if !rf.is_finite() || ra <= 0.0 || rf <= rb {
         return Err("内歯車の歯先円の径を 0 より大きく、歯底円を基礎円より大きくしてください。歯数か転位係数を見直してください".into());
     }
-    // 歯溝の半角。ピッチ円上の溝幅は πm/2 + 2xm tanα。
-    let delta = (PI / 2.0 + 2.0 * p.profile_shift * alpha.tan()) / z + inv(alpha);
+    // 歯溝の半角。ピッチ円上の溝幅は πm/2 + 2xm tanα に遊びの半分を足す(歯をその分薄くする)。
+    super::check_backlash(
+        p.backlash,
+        m * (PI / 2.0 - 2.0 * p.profile_shift * alpha.tan()),
+    )?;
+    let delta =
+        (PI / 2.0 + 2.0 * p.profile_shift * alpha.tan()) / z + p.backlash / (4.0 * r) + inv(alpha);
     let inner_half = delta - inv((rb / ra).min(1.0).acos());
     let outer_half = delta - inv((rb / rf).acos());
     if outer_half <= 1e-9 || inner_half >= PI / z - 1e-9 || inner_half <= 0.0 {
         return Err(
-            "内歯車の歯先か歯底で歯形が重なります。歯数・圧力角・転位係数を見直してください".into(),
+            "内歯車の歯先か歯底で歯形が重なります。歯数・圧力角・転位係数・遊びを見直してください"
+                .into(),
         );
     }
     let (sd, cd) = (-delta).sin_cos();

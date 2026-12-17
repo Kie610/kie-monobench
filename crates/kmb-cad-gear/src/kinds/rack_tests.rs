@@ -191,3 +191,31 @@ fn length_mode_keeps_the_same_thousand_tooth_limit_as_count_expressions() {
         .is_err()
     );
 }
+
+#[test]
+fn backlash_thins_the_tooth_on_the_pitch_line_by_half() {
+    let p = Params {
+        backlash: 0.3,
+        ..params()
+    };
+    let o = outline(&p).unwrap();
+    let mut crosses = Vec::new();
+    for name in ["t0:l0", "t0:r0"] {
+        let e = o.edges.iter().find(|e| e.name == name).unwrap();
+        let Segment::Line { a, b } = e.segment else {
+            panic!("直線")
+        };
+        crosses.push(a[0] - a[1] * (b[0] - a[0]) / (b[1] - a[1]));
+    }
+    let thickness = (crosses[1] - crosses[0]).abs();
+    assert!(
+        (thickness - (PI * p.module / 2.0 - 0.15)).abs() < 1e-12,
+        "{thickness}"
+    );
+    let e = outline(&Params {
+        backlash: PI * p.module / 2.0 + 0.01,
+        ..params()
+    })
+    .unwrap_err();
+    assert!(e.contains("遊び"), "{e}");
+}

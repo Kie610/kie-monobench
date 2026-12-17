@@ -100,10 +100,16 @@ pub fn outline(p: &Params) -> Result<Outline, String> {
     }
     let root_y = -1.25 * m;
     let tip_y = m;
-    let root_half = pitch / 4.0 + 1.25 * m * p.pressure_angle.tan();
-    let tip_half = pitch / 4.0 - m * p.pressure_angle.tan();
+    // 歯の幅の半分(ピッチ線の上で遊びの半分だけ薄くする)
+    super::check_backlash(p.backlash, pitch / 2.0)?;
+    let thin = p.backlash / 4.0;
+    let root_half = pitch / 4.0 + 1.25 * m * p.pressure_angle.tan() - thin;
+    let tip_half = pitch / 4.0 - m * p.pressure_angle.tan() - thin;
     if root_half >= pitch / 2.0 || tip_half <= 0.0 {
-        return Err("圧力角が大きく歯溝が無くなります。圧力角を小さくしてください".into());
+        return Err(
+            "圧力角が大きく歯溝が無くなるか、歯先がとがります。圧力角か遊びを小さくしてください"
+                .into(),
+        );
     }
     let corner = |at, radius, name: String| Corner { at, radius, name };
     let mut corners = vec![corner([0.0, root_y], 0.0, "start".into())];
