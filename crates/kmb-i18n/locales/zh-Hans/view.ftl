@@ -11,6 +11,7 @@
 # view-sketch-corner-invalid = The selected corners cannot be processed. Select corners where two line segments meet at their endpoints. Nothing was changed.
 # view-sketch-corner-edge-limits = The selected corners cannot be processed. The available lengths along the two adjoining edges are { $first } and { $second }. Nothing was changed.
 # view-measure-job-running = Calculating body properties…
+# view-measure-job-shortest = Refining the shortest distance on the exact shape…
 # view-measure-job-cancel = Cancel calculation
 # view-measure-job-failed = The measurement could not finish. Select the geometry again.
 # view-candidate-edge = Edge ({ $faces })

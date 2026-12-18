@@ -121,6 +121,7 @@ view-sketch-corner-cannot-fit = 選んだ角を処理できません。使える
 view-sketch-corner-invalid = 選んだ角を処理できません。端でつながった2本の線分の角を選んでください(変更はしていません)
 view-sketch-corner-edge-limits = 選んだ角を処理できません。両側の辺で使える最大の長さは { $first } と { $second } です(変更はしていません)
 view-measure-job-running = 体積などを計算中…
+view-measure-job-shortest = 最短の距離を形そのもので詰めています…
 view-measure-job-cancel = 計算を中止
 view-measure-job-failed = 測定の仕事を続けられません。選び直してください
 view-candidate-edge = 辺({ $faces })

@@ -46,6 +46,8 @@ mod material_tests;
 #[cfg(test)]
 mod measure_curve_tests;
 #[cfg(test)]
+mod measure_shortest_tests;
+#[cfg(test)]
 mod modify_tests;
 #[cfg(test)]
 mod param_batch_tests;
