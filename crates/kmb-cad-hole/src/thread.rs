@@ -1151,7 +1151,7 @@ fn thread_on_face(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         .and_then(|v| v.as_u64())
         .map(FeatureId)
         .or_else(|| cx.picked.map(|p| p.feature))
-        .or_else(|| cx.visible_bodies().last().map(|b| b.0))
+        .or_else(|| kmb_cad::default_body(cx, &[], None))
         .ok_or("ボディがありません")?;
     let Some(Value::Shape(body)) = cx.output(feature, "body") else {
         return Err(format!("{feature} はボディではありません").into());

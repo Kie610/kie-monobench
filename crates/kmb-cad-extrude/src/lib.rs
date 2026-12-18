@@ -1323,14 +1323,13 @@ fn add_extrude(
     } else {
         Ok(chosen_profile(cx, sketch, &regions)?)
     };
-    // 面のスケッチなら、その面のボディ(の今の形)に結合する。原点の平面のスケッチは最後に見える
-    // ボディ
-    let bodies = cx.visible_bodies();
-    let target = cx
-        .reads_now(sketch)
-        .into_iter()
-        .find(|f| bodies.iter().any(|b| b.0 == *f))
-        .or(bodies.last().map(|b| b.0));
+    // 面のスケッチなら、その面のボディ(の今の形)に結合する。原点の平面のスケッチは、アクティブな部品か
+    // 見えていて目を開けているボディの最後([`kmb_cad::default_body`])
+    let target = kmb_cad::default_body(
+        cx,
+        &cx.reads_now(sketch),
+        profile.as_ref().ok().map(|p| &p.plane),
+    );
     let (d, to_face) = match stop_arg(cx)? {
         Some(t) => (stop_distance(cx, &t, &profile?)?, Some(t)),
         None => (cx.arg_f64("distance")?.unwrap_or(DISTANCE), None),
@@ -1975,11 +1974,14 @@ impl Extension for ExtrudeCommands {
                     Ok(p) => Handle {
                         // 前へ引くとボディに結合、逆へ引くと切り取り(ボディがなければ新しいボディ)。
                         // 線をその色で描く(add_extrude と同じ決め方)
-                        ops: Some(if cx.visible_bodies().is_empty() {
-                            [kmb_core::ToolOp::New; 2]
-                        } else {
-                            [kmb_core::ToolOp::Join, kmb_core::ToolOp::Cut]
-                        }),
+                        ops: Some(
+                            if kmb_cad::default_body(cx, &cx.reads_now(s), Some(&p.plane)).is_none()
+                            {
+                                [kmb_core::ToolOp::New; 2]
+                            } else {
+                                [kmb_core::ToolOp::Join, kmb_core::ToolOp::Cut]
+                            },
+                        ),
                         ..distance_handle(&p)
                     },
                     // 選んだ領域では押し出せない: 理由を手順の説明に出す(決めると同じ理由で断る)

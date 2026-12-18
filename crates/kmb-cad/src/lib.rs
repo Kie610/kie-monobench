@@ -15,6 +15,7 @@ pub use point_ref::{EndPoint, PointRef, point_choices, point_end_field};
 pub mod prism;
 pub mod regions;
 pub mod stop_at;
+mod target;
 pub mod thin;
 pub mod thread_size;
 mod timeline;
@@ -27,6 +28,7 @@ pub use face_profile::{
 };
 pub use flush::{EXTENSIONS, extend_flush};
 pub use inspect::{InspectCommands, MEASURE};
+pub use target::default_body;
 pub use visibility::SET_VISIBILITY;
 
 use kmb_core::{Descriptor, Field, category};
