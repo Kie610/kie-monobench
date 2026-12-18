@@ -2551,6 +2551,7 @@ version = "0.3.0"
 dependencies = [
  "kmb-cad",
  "kmb-core",
+ "kmb-interchange",
  "kmb-workspace-hack",
  "serde",
  "serde_json",
