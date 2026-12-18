@@ -43,5 +43,7 @@ pub use hole::{HOLE_OUTPUT, HoleInfo, HoleKind, HolePart, Tap};
 pub use segment::{SEGMENTS_OUTPUT, Segment, Segments, segment_axis, segments_now};
 
 pub mod drawing;
-pub use thread::{THREAD_MARKS_OUTPUT, ThreadMark, ThreadMarks};
+pub use thread::{
+    MarkSource, ShownBody, THREAD_MARKS_OUTPUT, ThreadMark, ThreadMarks, marks_by_body,
+};
 pub use wrap::{WRAP_OUTPUT, WrapKind, WrapSpec};
