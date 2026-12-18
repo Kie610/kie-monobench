@@ -546,7 +546,7 @@ const SCREEN_EDIT_KNOWN: &[(&str, &str, usize)] = &[
     ("kmb-ui", "src/frame_ui/sketch_band.rs", 1),
     ("kmb-ui", "src/live_ui.rs", 2),
     ("kmb-ui", "src/machining/reuse_ui.rs", 2),
-    ("kmb-ui", "src/menus_ui.rs", 17),
+    ("kmb-ui", "src/menus_ui.rs", 16),
     ("kmb-ui", "src/workspace/edits.rs", 6),
     ("kmb-ui", "src/workspace/selection.rs", 1),
 ];

@@ -700,15 +700,9 @@ impl Headless {
             .collect()
     }
 
-    /// 機能 `ids` を消す(1 回の取り消し単位)。つなぐ相手が消えるジョイントも一緒に消す
-    /// ([`crate::edit::remove_features`])。CLI・MCP の「機能を消す」が通る道。
-    pub fn remove_features(&mut self, ids: &[FeatureId]) -> Result<(), String> {
-        let (tx, _) = self.remove_tx(ids);
-        self.apply(tx)
-    }
-
-    /// 機能 `ids` を消す変更(まだ当てない。画面が自分の道で当てる)と、消える機能の全部
-    /// (`ids` と、つなぐ相手が消えて一緒に消えるジョイント)。
+    /// 機能 `ids` を消す変更(まだ当てない。画面は自分の道で、CLI・MCP は [`Self::apply`] で当てる)と、
+    /// 消える機能の全部(`ids` と、つなぐ相手が消えて一緒に消えるジョイント。
+    /// [`crate::edit::remove_features`])。画面・CLI・MCP の「機能を消す」が通る道。
     pub fn remove_tx(&self, ids: &[FeatureId]) -> (Transaction, Vec<FeatureId>) {
         let data = self.doc.data();
         let mut all = ids.to_vec();

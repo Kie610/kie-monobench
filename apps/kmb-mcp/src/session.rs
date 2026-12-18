@@ -438,7 +438,8 @@ impl Session {
     }
 
     pub fn remove_feature(&mut self, id: u64) -> Reply {
-        let r = self.work.remove_features(&[FeatureId(id)]);
+        let (tx, _) = self.work.remove_tx(&[FeatureId(id)]);
+        let r = self.work.apply(tx);
         self.then_status(r)
     }
 

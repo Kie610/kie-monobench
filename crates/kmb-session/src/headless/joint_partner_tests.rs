@@ -1,6 +1,6 @@
 //! 確かめること: 同じ部品を 2 つ置いてジョイントでつないだ組立で、片方を「これだけ消す」で消すと、
 //! つなぐ相手が無くなったジョイントも一緒に消え(計算の誤りが残らない)、1 回の取り消しで両方戻る。
-//! CLI・MCP の「機能を消す」は同じ `Headless::remove_features` を通る。消した物を直接使わない
+//! CLI・MCP の「機能を消す」は同じ `Headless::remove_tx` を通る。消した物を直接使わない
 //! ジョイントは残す。
 
 use super::*;
@@ -74,7 +74,9 @@ fn removing_one_placed_part_also_removes_its_joint_and_undo_brings_both_back() {
     );
     assert_eq!(work.joints_losing_partner(&[copy]), vec![joint]);
     let depth = work.doc().undo_depth();
-    work.remove_features(&[copy]).expect("消せる");
+    let (tx, all) = work.remove_tx(&[copy]);
+    assert_eq!(all, vec![copy, joint], "消える物の全部");
+    work.apply(tx).expect("消せる");
     let data = work.doc().data();
     assert!(data.feature(copy).is_none(), "出現が消える");
     assert!(
