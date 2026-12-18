@@ -132,9 +132,14 @@ impl Feature for Shell {
         };
         let tag = tag(ctx);
         let h = ctx.kernel().shell(body, &open, signed, &tag).map_err(|e| {
-            EvalError::InvalidData(format!(
-                "シェルを作れませんでした({e})。厚みを小さくするか、開ける面を選び直してください"
-            ))
+            // ボディを選んだ(面を開けない)時に、空洞ができない形を黙って返さず断る理由もここに来る
+            EvalError::InvalidData(if open.is_empty() {
+                format!("シェルを作れませんでした({e})。厚みを小さくしてください")
+            } else {
+                format!(
+                    "シェルを作れませんでした({e})。厚みを小さくするか、開ける面を選び直してください"
+                )
+            })
         })?;
         let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
         if let Some(p) = src.and_then(|m| removed(ctx.kernel(), &m, h, &tag, self.direction)) {

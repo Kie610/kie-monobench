@@ -74,6 +74,9 @@ pub struct Context<'a> {
     /// 操作が文書のデータから開くファイルを確かめる口(AI から動く時に許したフォルダの中に限る)。
     /// `None` なら確かめない(利用者が画面や CLI から動かす時)。開く所は [`Context::open_path`] を通す
     pub files: Option<&'a dyn FileGate>,
+    /// アクティブな部品(`None` は文書の直下)。相手を指さずに作る操作が、既定の相手の
+    /// ボディをこの部品から先に選ぶのに使う。文書には入らない、開いている間だけの状態
+    pub active_component: Option<u64>,
 }
 
 /// 操作が開いてよいファイルを決める口。ホスト(MCP・AI の頼みを流す画面)が渡す。
@@ -109,6 +112,7 @@ impl<'a> Context<'a> {
             args: &NO_ARGS,
             doc: 0,
             files: None,
+            active_component: None,
         }
     }
 

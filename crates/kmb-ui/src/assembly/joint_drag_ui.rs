@@ -70,6 +70,8 @@ pub(crate) struct JointDrag {
     offset: [f64; 3],
     /// 動き全部で付いてくる時([`DragMotion::Follow`])の様子
     follow: Option<Follow>,
+    /// 引いている途中で取り消した(離すまで何もしない)
+    cancelled: bool,
 }
 
 /// 動き全部でカーソルに付いてくる引き方の様子。欄は [`Drag::dofs`] の順。
@@ -339,6 +341,7 @@ impl Workspace {
             normal,
             offset: [0.0; 3],
             follow: None,
+            cancelled: false,
         }
     }
 
@@ -420,6 +423,7 @@ impl Workspace {
             normal: [0.0; 3],
             offset: [0.0; 3],
             follow: None,
+            cancelled: false,
             drag,
         })
     }
@@ -519,6 +523,7 @@ impl Workspace {
             normal: [0.0; 3],
             offset: [0.0; 3],
             follow: Some(Follow { fields, values, at }),
+            cancelled: false,
             drag,
         })
     }
@@ -613,7 +618,7 @@ impl Workspace {
     /// 画面の点 `pos` まで引いた時の値を出し、変わっていれば形を直す。
     fn joint_drag_move(&mut self, rect: Rect, pos: Pos2) {
         let cam = self.cur.camera;
-        let Some(d) = self.cur.joint_drag.as_mut() else {
+        let Some(d) = self.cur.joint_drag.as_mut().filter(|d| !d.cancelled) else {
             return;
         };
         let project = |p: [f64; 3]| cam.project(p.map(|c| c as f32), rect).0;
@@ -738,7 +743,7 @@ impl Workspace {
 
     /// 引いている量で形を直す。前のコマの変更を戻してから入れる(離した時に 1 つの取り消し単位で残る)。
     pub(crate) fn joint_drag_apply(&mut self) {
-        let Some(d) = self.cur.joint_drag.as_ref() else {
+        let Some(d) = self.cur.joint_drag.as_ref().filter(|d| !d.cancelled) else {
             return;
         };
         let (id, key, depth, label) = (
@@ -794,12 +799,38 @@ impl Workspace {
         self.apply(tx);
     }
 
+    /// 引いている途中の取り消し。引いた分だけを押す前に戻し(その前の変更は残す)、離すまで何もしない
+    /// ようにして真を返す。引いていなければ(取り消し済みも)偽を返し、いつもの取り消しに任せる。
+    pub(crate) fn cancel_joint_drag(&mut self) -> bool {
+        let Some(d) = self.cur.joint_drag.as_mut().filter(|d| !d.cancelled) else {
+            return false;
+        };
+        d.cancelled = true;
+        let (depth, label) = (d.depth, d.drag.label.clone());
+        let n = self.cur.work.rollback_to(depth);
+        log::info!("{label} を引いている途中で取り消したので、引いた分だけ戻す({n} 手)");
+        self.cur.drag_pose = None;
+        self.cur.scene.set_poses(Default::default());
+        if n > 0 {
+            self.supersede_job();
+            self.after_change(Ok(()));
+        }
+        true
+    }
+
     /// 離した時。動かしていれば、残すか戻すかを決めていない変更として覚える(前に引いた物があれば、
     /// 戻す所はそのまま)。
     pub(crate) fn joint_drag_end(&mut self) {
         let Some(mut d) = self.cur.joint_drag.take() else {
             return;
         };
+        if d.cancelled {
+            log::info!(
+                "{} を離した(引いている途中で取り消したので、何もしない)",
+                d.drag.label
+            );
+            return;
+        }
         if let Some(r) = d.rest {
             self.joint_drag_rest(&mut d, r);
         } else if self.cur.drag_pose.is_some()
@@ -979,7 +1010,7 @@ impl Workspace {
 
     /// 引いている間、カーソルの横に今の値を出す。
     fn joint_drag_label(&self, ui: &egui::Ui, rect: Rect) {
-        let Some(d) = &self.cur.joint_drag else {
+        let Some(d) = self.cur.joint_drag.as_ref().filter(|d| !d.cancelled) else {
             return;
         };
         let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {

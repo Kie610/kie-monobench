@@ -17,6 +17,7 @@ impl Headless {
             file,
             args,
             doc_path: self.path.as_deref(),
+            active_component: self.active.id,
             ..Context::new(
                 self.doc.data(),
                 &self.report,

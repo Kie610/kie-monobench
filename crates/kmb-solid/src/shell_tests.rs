@@ -480,3 +480,53 @@ fn the_tangent_chain_opens_the_faces_joined_smoothly() {
     let template = reg.descriptor(SHELL).unwrap().template.unwrap();
     assert_eq!(template["tangent_chain"], true);
 }
+
+/// 12-17 f1: ボディを選んで中を空洞にするシェルで、空洞ができないまま形を返さない。元から閉じた
+/// 空洞のある体(半径 10 の球の中に半径 6 の空洞)は、そのままでは内側の厚み付けで元の空洞の壁が
+/// 消え、外側の厚み付けで元の空洞が埋まっていた(どちらも何も言わずに形が返っていた)。
+/// 空洞の無い箱では今まで通り中が空洞になる(体積は外 20×20×10 から内 16×16×6 を引いた分)。
+#[test]
+fn shell_of_a_body_refuses_when_the_closed_void_is_not_made() {
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck はシェルに対応していない");
+    }
+    let reg = registry();
+    let status = |mut doc: kmb_core::Document, dir: ShellDirection| {
+        let body = doc.data().features.last().unwrap().id;
+        let sh = insert(
+            &mut doc,
+            SHELL,
+            serde_json::to_value(Shell {
+                faces: vec![Ref::Body(body)],
+                thickness: "0.5 mm".into(),
+                direction: dir,
+                tangent_chain: false,
+            })
+            .unwrap(),
+        );
+        let report = doc.recompute(&reg, &*k);
+        match report.feature(sh).unwrap() {
+            FeatureStatus::Ok { outputs, .. } => {
+                let kmb_core::Value::Shape(h) = &outputs["body"] else {
+                    panic!()
+                };
+                Ok(k.mass(*h).unwrap().volume)
+            }
+            FeatureStatus::Error { message } => Err(message.clone()),
+            s => panic!("{s:?}"),
+        }
+    };
+    let mut b = DocBuilder::new();
+    block(&mut b);
+    let v = status(b.finish("箱"), ShellDirection::Inside).expect("箱は空洞になる");
+    let want = 20.0 * 20.0 * 10.0 - 19.0 * 19.0 * 9.0;
+    assert!(close(v, want, 1e-4), "{v} vs {want}");
+    for dir in [ShellDirection::Inside, ShellDirection::Outside] {
+        let hollow = super::adopted_failure_tests::sphere_from(10.0, 6.0);
+        match status(hollow, dir) {
+            Err(m) => assert!(m.contains("空洞"), "{dir:?}: {m}"),
+            Ok(v) => panic!("{dir:?}: 空洞ができないまま形が返った(体積 {v})"),
+        }
+    }
+}

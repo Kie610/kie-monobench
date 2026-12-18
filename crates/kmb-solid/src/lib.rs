@@ -78,6 +78,7 @@ mod clutch_tests;
 mod curvature_tests;
 mod curve_extrude_tests;
 mod datum_tests;
+mod default_target_tests;
 mod edge_tests;
 mod extrude_revolve_hole_tests;
 mod face_edit_tests;

@@ -227,6 +227,23 @@ fn arity(name: &str, args: &[Quantity], n: usize) -> Result<(), ExprError> {
     }
 }
 
+/// 丸めの前に、刻みのごく近くの値を刻みへ寄せる幅(値の大きさに比べた割合)。
+/// 単位の換算(in → mm → in など)で入る誤差は f64 の 1 桁(約 2e-16)の数倍で、
+/// 式を何段か重ねても 1e-12 に届かない。一方、人が式に書く「整数でない値」
+/// (2.9999 など)はずっと離れている。この間を取って 1e-9 とする。
+const SNAP_RELATIVE: f64 = 1e-9;
+
+/// `step` の倍数のごく近く(値の大きさ、ただし 1 未満なら 1 に比べて
+/// `SNAP_RELATIVE` 以内)なら、その倍数に寄せる。離れていればそのまま返す。
+fn snap(v: f64, step: f64) -> f64 {
+    let near = (v / step).round() * step;
+    if (v - near).abs() <= SNAP_RELATIVE * v.abs().max(1.0) {
+        near
+    } else {
+        v
+    }
+}
+
 fn call(name: &str, args: &[Quantity]) -> Result<Quantity, ExprError> {
     match name {
         // 角度(か無次元)を受けて無次元を返す。無次元はラジアンとして読む
@@ -334,9 +351,10 @@ fn call(name: &str, args: &[Quantity]) -> Result<Quantity, ExprError> {
             let a = args[0];
             let v = match name {
                 "abs" => a.value.abs(),
-                "floor" => a.value.floor(),
-                "ceil" => a.value.ceil(),
-                _ => a.value.round(),
+                "floor" => snap(a.value, 1.0).floor(),
+                "ceil" => snap(a.value, 1.0).ceil(),
+                // ちょうど半分の判定がずれないよう 0.5 刻みに寄せてから丸める
+                _ => snap(a.value, 0.5).round(),
             };
             Ok(Quantity::new(v, a.dim))
         }

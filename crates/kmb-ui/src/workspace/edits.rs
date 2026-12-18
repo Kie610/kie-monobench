@@ -189,6 +189,10 @@ impl Workspace {
             self.undo_files();
             return;
         }
+        // 部品を引いている途中なら、引いた分だけを戻す(その前の変更は戻さない)
+        if self.cancel_joint_drag() {
+            return;
+        }
         if self.editor_undo_step() {
             return;
         }

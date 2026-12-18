@@ -500,9 +500,28 @@ impl SmlibKernel {
 
 /// シェルの結果を確かめる。SMLib は厚みで内側の面同士が重なる形(穴とポケットが近い等)で、
 /// 体積が 0 の不正な形を返すことがある。その時は崩れた形を出さずに理由を返す。
-fn check_shell(src: &ffi::Brep, r: &ffi::Brep, thickness: f64) -> Result<(), KernelError> {
+///
+/// 面を開けない(`closed`)時は、元の境界(外の殻と、元からある閉じた空洞の殻)がどれも厚みの壁に
+/// なるので、空洞は「元の空洞の数 + 元の立体の数」だけできる。足りなければ中に空洞ができていない
+/// (元から空洞のある体で、元の空洞の壁が消える・元の空洞が埋まる形を返すことがある)。
+fn check_shell(
+    src: &ffi::Brep,
+    r: &ffi::Brep,
+    thickness: f64,
+    closed: bool,
+) -> Result<(), KernelError> {
     let bad = || KernelError::Failed("厚みで内側の面同士が重なる所があります".into());
-    let (manifold, solids, _) = r.check().map_err(failed("立体の検査"))?;
+    let (manifold, solids, voids) = r.check().map_err(failed("立体の検査"))?;
+    if closed {
+        let (_, solids0, voids0) = src.check().map_err(failed("立体の検査"))?;
+        if voids < solids0 + voids0 {
+            return Err(KernelError::Failed(if voids0 > 0 {
+                "元からある空洞の壁が消えるか空洞が埋まり、中に閉じた空洞を作れません".into()
+            } else {
+                "中に閉じた空洞を作れません".into()
+            }));
+        }
+    }
     if !manifold || solids < 1 {
         return Err(bad());
     }
@@ -1422,7 +1441,7 @@ impl Kernel for SmlibKernel {
                 .brep
                 .shell(&idx, -thickness)
                 .map_err(|m| KernelError::Failed(format!("シェルを作れませんでした。{m}")))?;
-            check_shell(&src.brep, &r, thickness)?;
+            check_shell(&src.brep, &r, thickness, idx.is_empty())?;
             let f = src.brep.faces(0).map_err(failed("面の列挙"))?;
             (r, f, src.names.clone())
         };
