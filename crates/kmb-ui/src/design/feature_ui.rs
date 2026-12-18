@@ -346,6 +346,14 @@ fn marked_field_ui(
     newly_applies: bool,
     mark: bool,
 ) {
+    // 帯のボタンで直す窓を開いた時の欄は、今の手順と同じに目立たせ、見える所まで送る
+    let focused = ws.cur.editing == Some(entry.id)
+        && ws
+            .cur
+            .focus_field
+            .as_ref()
+            .is_some_and(|(id, key, _)| *id == entry.id && *key == f.key);
+    let mark = mark || focused;
     let text = if mark {
         egui::RichText::new(field_label(ws, f))
             .strong()
@@ -363,6 +371,11 @@ fn marked_field_ui(
     } else {
         ui.label(text)
     };
+    if let Some((_, _, scrolled)) = ws.cur.focus_field.as_ref().filter(|_| focused)
+        && !scrolled.replace(true)
+    {
+        label.scroll_to_me(Some(egui::Align::Center));
+    }
     if !f.help.is_empty() {
         label.on_hover_text(&f.help);
     }

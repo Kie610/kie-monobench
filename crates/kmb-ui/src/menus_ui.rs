@@ -149,20 +149,21 @@ impl Workspace {
         self.remove_features(&[id])
     }
 
-    /// 機能をまとめて消す(1 回の取り消し単位)。
+    /// 機能をまとめて消す(1 回の取り消し単位)。つなぐ相手が消えるジョイントも一緒に消す。
     pub fn remove_features(&mut self, ids: &[FeatureId]) -> bool {
         // 直している途中・作っている途中の機能を消す時は、先に直すのを終える(消えた機能を直し続けない。
         // 作っている途中の物は決めてから消すので、取り消すと作った形で戻る。10-22 a4)
-        if self.cur.editing.is_some_and(|e| ids.contains(&e))
-            || self.cur.creating.is_some_and(|(c, _)| ids.contains(&c))
+        // つなぐ相手が消えるジョイントも一緒に消えるので、それも直す途中・選びから外す
+        let (tx, all) = self.cur.work.remove_tx(ids);
+        if self.cur.editing.is_some_and(|e| all.contains(&e))
+            || self.cur.creating.is_some_and(|(c, _)| all.contains(&c))
         {
             self.finish_edit();
         }
-        if self.cur.selected.is_some_and(|s| ids.contains(&s)) {
+        if self.cur.selected.is_some_and(|s| all.contains(&s)) {
             self.clear_selection();
         }
-        self.cur.also.retain(|a| !ids.contains(a));
-        let tx = edit::remove_features(self.cur.work.doc().data(), ids);
+        self.cur.also.retain(|a| !all.contains(a));
         self.apply(tx)
     }
 
@@ -217,8 +218,12 @@ impl Workspace {
         };
         let data = self.cur.work.doc().data().clone();
         let direct = edit::users(&data, &self.win.registry, &ids);
-        let (direct, indirect): (Vec<FeatureId>, Vec<FeatureId>) =
-            users.iter().partition(|u| direct.contains(u));
+        // つなぐ相手が消えるジョイントは「削除」でも一緒に消えるので、計算できなくなる機能とは分けて出す
+        let joints = self.cur.work.joints_losing_partner(&ids);
+        let (direct, indirect): (Vec<FeatureId>, Vec<FeatureId>) = users
+            .iter()
+            .filter(|u| !joints.contains(u))
+            .partition(|u| direct.contains(u));
         let groups: Vec<String> = edit::groups_emptied(&data, &ids)
             .into_iter()
             .map(|g| g.name.clone())
@@ -241,10 +246,12 @@ impl Workspace {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                let what = if users.is_empty() {
-                    "次の部品の中身がなくなります"
-                } else {
+                let what = if !direct.is_empty() || !indirect.is_empty() {
                     "次の機能が計算できなくなります"
+                } else if !joints.is_empty() {
+                    "つなぐ相手が無くなる次のジョイントも一緒に消えます"
+                } else {
+                    "次の部品の中身がなくなります"
                 };
                 ui.label(format!(
                     "{}を消すと、{what}。消しますか?",
@@ -267,6 +274,15 @@ impl Workspace {
                         };
                         list(ui, "直接使っている機能", &direct);
                         list(ui, "それを通して使っている機能", &indirect);
+                        if !joints.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("一緒に消えるジョイント").small().strong(),
+                            );
+                            for j in &joints {
+                                ui.label(format!("ジョイント「{}」(つなぐ相手が無くなるため)", name(j)));
+                            }
+                        }
                         if !groups.is_empty() {
                             ui.add_space(4.0);
                             ui.label(egui::RichText::new("一緒になくなるもの").small().strong());
@@ -304,7 +320,7 @@ impl Workspace {
                     if ui
                         .button("削除")
                         .on_hover_text(
-                            "選んだ物だけを消す。使っていた機能は理由つきで止まり、部品の箱は残る",
+                            "選んだ物と、つなぐ相手が無くなるジョイントを消す。ほかの使っていた機能は理由つきで止まり、部品の箱は残る",
                         )
                         .clicked()
                     {

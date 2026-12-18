@@ -1367,6 +1367,7 @@ fn dof_fields(
 pub fn descriptor() -> Descriptor {
     let snap = |f: Field| f.only("how", "snap", "as_built");
     let d = Descriptor::new(JOINT, category::SOLID, "ジョイント")
+        .role(kmb_interchange::role::kind::JOINT)
         .menu("組立")
         .icon("joint")
         .hint("2 つの部品をつなぐ(固定・回転・スライダ・円柱・ピンスロット・平面・ボール)。値を変えると動く")
@@ -1587,6 +1588,51 @@ pub fn touching_alignment(from: &Frame, to: &Frame) -> Option<(f64, bool)> {
     // 裏返しは X を変えない)
     let a = k::dot(fx, ty).atan2(k::dot(fx, tx)).to_degrees();
     Some(((a * 1e6).round() / 1e6 + 0.0, c > 0.0))
+}
+
+/// 面 `at` のボディを固定のジョイントがつないでいて、引いても動かない時の説明([`kmb_core::DragMotion::Held`])。
+/// 画面は帯に理由と直し方を出し、ボタンでそのジョイントの種類の欄を開く。固定のジョイントが
+/// いくつもあれば、動かすボディのいちばん少ない物(部品のすぐ外のつなぎ)。
+pub fn held(cx: &kmb_core::Context<'_>, at: &kmb_core::FacePick) -> Option<kmb_core::Drag> {
+    let root = kmb_core::body_root(cx.data, cx.registry, at.feature);
+    let (id, name, _) = cx
+        .data
+        .features
+        .iter()
+        .filter(|e| e.type_id == JOINT && !e.suppressed)
+        .filter_map(|e| {
+            Some((
+                e.id,
+                e.name.clone(),
+                serde_json::from_value::<Joint>(e.data.clone()).ok()?,
+            ))
+        })
+        .filter(|(_, _, j)| {
+            j.kind == JointKind::Rigid
+                && j.bodies
+                    .iter()
+                    .any(|b| kmb_core::body_root(cx.data, cx.registry, *b) == root)
+        })
+        .min_by_key(|(_, _, j)| j.bodies.len())?;
+    log::debug!(
+        "{name} は固定のジョイントなので、引いても動かない(面 {} から)",
+        at.face
+    );
+    Some(kmb_core::Drag {
+        feature: id,
+        field: "kind".into(),
+        motion: kmb_core::DragMotion::Held,
+        label: held_text(&name),
+        dofs: Vec::new(),
+        still: Vec::new(),
+    })
+}
+
+/// 固定のジョイント `name` が部品を止めている時の、理由と直し方の文。
+pub fn held_text(name: &str) -> String {
+    format!(
+        "固定のジョイント「{name}」でつながっていて動きません。回すなら回転、滑らせるならスライダに替えます"
+    )
 }
 
 /// 面 `at` を 3D のビューで引いた時に動かすジョイント(ジョイントの自由度の中で部品を

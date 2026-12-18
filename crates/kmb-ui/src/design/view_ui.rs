@@ -256,6 +256,7 @@ impl Workspace {
         self.elsewhere_banner(ui, rect);
         self.ai_close_banner(ui, rect);
         self.moved_ui(ui, rect);
+        self.fixed_note_ui(ui, rect);
         let legend = overlay
             .shape
             .as_ref()

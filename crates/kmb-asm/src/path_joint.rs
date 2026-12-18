@@ -203,6 +203,7 @@ impl Feature for PathJoint {
 
 pub fn descriptor() -> Descriptor {
     Descriptor::new(PATH_JOINT, category::SOLID, "経路のジョイント")
+        .role(kmb_interchange::role::kind::JOINT)
         .menu("組立")
         .icon("joint")
         .hint("鎖の環やベルトの印のボディを、巻き掛けの経路に沿って動かす。値は経路の上の距離")

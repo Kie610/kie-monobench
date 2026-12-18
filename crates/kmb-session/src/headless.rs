@@ -700,6 +700,30 @@ impl Headless {
             .collect()
     }
 
+    /// 機能 `ids` を消す(1 回の取り消し単位)。つなぐ相手が消えるジョイントも一緒に消す
+    /// ([`crate::edit::remove_features`])。CLI・MCP の「機能を消す」が通る道。
+    pub fn remove_features(&mut self, ids: &[FeatureId]) -> Result<(), String> {
+        let (tx, _) = self.remove_tx(ids);
+        self.apply(tx)
+    }
+
+    /// 機能 `ids` を消す変更(まだ当てない。画面が自分の道で当てる)と、消える機能の全部
+    /// (`ids` と、つなぐ相手が消えて一緒に消えるジョイント)。
+    pub fn remove_tx(&self, ids: &[FeatureId]) -> (Transaction, Vec<FeatureId>) {
+        let data = self.doc.data();
+        let mut all = ids.to_vec();
+        all.extend(self.joints_losing_partner(ids));
+        (
+            crate::edit::remove_features(data, &self.modules.registry, ids),
+            all,
+        )
+    }
+
+    /// 機能 `ids` を消すと、つなぐ相手が消えて一緒に消えるジョイント(消す前の確かめに名前を出す)。
+    pub fn joints_losing_partner(&self, ids: &[FeatureId]) -> Vec<FeatureId> {
+        crate::edit::joints_losing_partner(self.doc.data(), &self.modules.registry, ids)
+    }
+
     /// 機能 `ids` を、使う機能と中身がなくなる部品と一緒に消す変更(まだ当てない。画面が自分の道で
     /// 当てる)と、消える機能の全部。
     pub fn remove_with_users_tx(&self, ids: &[FeatureId]) -> (Transaction, Vec<FeatureId>) {
@@ -1205,3 +1229,5 @@ impl Headless {
 
 #[cfg(test)]
 mod hole_visibility_tests;
+#[cfg(test)]
+mod joint_partner_tests;

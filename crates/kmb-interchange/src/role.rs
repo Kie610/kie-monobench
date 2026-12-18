@@ -146,6 +146,10 @@ pub mod kind {
     /// (平面の上の中心の式)・`anchor`(中心の点のあるスケッチ。あれば中心はその点で決まる)を読み書きできる。
     /// 組立の歯車のかみ合わせが、2 つ目の歯車の回す角と中心を直すのに使う
     pub const GEAR_OUTLINE: KindRole = KindRole("gear_outline");
+    /// 2 つの部品をつなぐジョイント。つなぐ相手(入力の機能)のどちらかを消す時は、相手の無いまま
+    /// 残さず一緒に消す(kmb-session の `edit::joints_losing_partner`)。いくつの種類に付いてもよい
+    /// ([`KIND_MARKERS`])
+    pub const JOINT: KindRole = KindRole("joint");
 
     /// 全部(名前の重なりの試験に使う)。
     pub const ALL: &[KindRole] = &[
@@ -156,6 +160,7 @@ pub mod kind {
         DECAL,
         OCCURRENCE,
         GEAR_OUTLINE,
+        JOINT,
     ];
 }
 
@@ -181,6 +186,9 @@ pub const MARKERS: &[ActionRole] = &[
     action::AUTO_EXPLODE,
 ];
 
+/// 機能の種類の役割のうち、1 つを探すためでなく種類の性質を示す印(いくつの種類に付いてもよい)。
+pub const KIND_MARKERS: &[KindRole] = &[kind::JOINT];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +203,6 @@ mod tests {
         let s: BTreeSet<_> = settings::ALL.iter().map(|r| r.0).collect();
         assert_eq!(s.len(), settings::ALL.len());
         assert!(MARKERS.iter().all(|m| action::ALL.contains(m)));
+        assert!(KIND_MARKERS.iter().all(|m| kind::ALL.contains(m)));
     }
 }

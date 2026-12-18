@@ -14,7 +14,8 @@
 //! 取り消し単位になる。離した後は、ビューの上に「位置を残す/元に戻す」の帯を出す。残すか戻すかを決めずに
 //! 別のコマンドを始めると、先に窓で聞く。
 //!
-//! 動かせない物(部品に入っていないボディ、固定のジョイント)の左ドラッグは範囲で選ぶ。値を式
+//! 動かせない物(部品に入っていないボディ)の左ドラッグは範囲で選ぶ。固定のジョイントでつないだ
+//! 部品は、範囲で選ばず、動かない理由と直し方の帯を出す(`fixed`)。値を式
 //! (パラメータの名前など)で決めているジョイントは、式を数で上書きしないよう引かない。
 //! 戻る位置を決めたジョイントは、離すとその値に戻す(押した時と違う値に戻った
 //! 時だけ帯を出す)。
@@ -24,7 +25,10 @@ use egui::{Pos2, Rect, Vec2};
 use kmb_core::{Drag, DragMotion, kernel as k};
 use kmb_ui_view3d::view3d;
 
+mod fixed;
 mod moved;
+
+pub(crate) use fixed::FixedNote;
 
 /// 回転のジョイントの回し方(押した時に決め、離すまで変えない)。
 #[derive(Clone, Copy, Debug)]
@@ -229,7 +233,7 @@ impl Workspace {
 
     /// 引いている間は範囲で選ばない(ビューを描く前に聞く)。
     pub(crate) fn joint_dragging(&self) -> bool {
-        self.cur.joint_drag.is_some()
+        self.cur.joint_drag.is_some() || self.cur.fixed_note.as_ref().is_some_and(|n| n.pressing)
     }
 
     /// ビューを描いた後に呼ぶ。左ドラッグを始めた面が動かせる部品なら引いて動かし、
@@ -237,6 +241,11 @@ impl Workspace {
     pub(crate) fn joint_drag_events(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect) {
         let pointer = ui.input(|i| i.pointer.clone());
         let mods = ui.input(|i| i.modifiers);
+        if let Some(n) = self.cur.fixed_note.as_mut().filter(|n| n.pressing)
+            && !pointer.button_down(egui::PointerButton::Primary)
+        {
+            n.pressing = false;
+        }
         if self.cur.joint_drag.is_none() {
             if !self.joint_drag_allowed() || mods.any() {
                 return;
@@ -249,9 +258,14 @@ impl Workspace {
                 && !pointer.any_down()
                 && let Some(p) = resp.hover_pos()
                 && let Some(pick) = view3d::pick_at(&self.cur.scene, &self.cur.camera, rect, p)
-                && self.joint_drag_for(&pick).is_some()
+                && let Some(d) = self.joint_drag_for(&pick)
             {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                ui.ctx()
+                    .set_cursor_icon(if matches!(d.motion, DragMotion::Held) {
+                        egui::CursorIcon::NotAllowed
+                    } else {
+                        egui::CursorIcon::Grab
+                    });
             }
             return;
         }
@@ -276,6 +290,13 @@ impl Workspace {
         let Some(drag) = self.joint_drag_for(&pick) else {
             return;
         };
+        if matches!(drag.motion, DragMotion::Held) {
+            // 固定のジョイントで止まっている: 動かさず、範囲でも選ばずに理由を出す
+            ui.ctx()
+                .data_mut(|m| m.remove::<(Pos2, Pos2)>(resp.id.with("box")));
+            self.show_fixed_note(drag);
+            return;
+        }
         let grab = f64s(at);
         let started = if matches!(drag.motion, DragMotion::Free) {
             let (_, dir) = self.cur.camera.ray(press, rect);

@@ -68,7 +68,7 @@ pub fn run(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         let (_, jname, d) = drives(cx)
             .into_iter()
             .find(|(id, _, _)| *id == joint)
-            .ok_or_else(|| format!("機能 {j} は回転かスライダのジョイントではありません"))?;
+            .ok_or_else(|| not_drivable(cx, joint))?;
         let step = match cx.arg_f64("step")? {
             None => 0,
             Some(s) if (0.0..=STUDY_STEPS as f64).contains(&s) && s.fract() == 0.0 => s as u32,
@@ -113,4 +113,21 @@ fn change(
         label,
         edits: vec![cx.data.set_section(&doc)?],
     })
+}
+
+/// 機能 `joint` を動かせない理由。固定のジョイントなら、その名前と、動かすための直し方を言う。
+fn not_drivable(cx: &Context<'_>, joint: FeatureId) -> String {
+    match cx.data.feature(joint) {
+        Some(e)
+            if e.type_id == crate::joint::JOINT
+                && serde_json::from_value::<crate::joint::Joint>(e.data.clone())
+                    .is_ok_and(|j| j.kind == crate::joint::JointKind::Rigid) =>
+        {
+            crate::joint::held_text(&e.name)
+        }
+        _ => format!(
+            "機能 {} は回転かスライダのジョイントではありません",
+            joint.0
+        ),
+    }
 }

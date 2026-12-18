@@ -133,6 +133,7 @@ impl Workspace {
     pub fn finish_edit(&mut self) {
         self.commit_creation();
         self.cur.editing = None;
+        self.cur.focus_field = None;
         self.cur.multi_edit = false;
         if let Some(id) = self.cur.selected {
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));

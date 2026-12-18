@@ -90,6 +90,11 @@ pub(crate) struct DocState {
     pub(crate) moved: Option<joint_drag_ui::Moved>,
     /// 残すか戻すかを聞いている間、止めているコマンド
     pub(crate) moved_ask: Option<joint_drag_ui::Held>,
+    /// 固定のジョイントでつないだ部品を引いた時に出す、動かない理由と直し方の帯(`joint_drag_ui`)
+    pub(crate) fixed_note: Option<joint_drag_ui::FixedNote>,
+    /// 編集パネルで目立たせ、見える所まで送る欄(機能と欄の名前)。帯のボタンで直す窓を開いた時
+    /// (送るのは開いた最初の 1 回だけ。`.2` が送り済みの印)
+    pub(crate) focus_field: Option<(kmb_core::FeatureId, String, std::cell::Cell<bool>)>,
     /// 再生の間に隠す線の描き方の役割
     pub(crate) hidden_lines: Vec<kmb_core::LineInk>,
     /// 読むための文の窓(題と行。G-code の確認など)
@@ -280,6 +285,8 @@ impl DocState {
             drag_pose: None,
             moved: None,
             moved_ask: None,
+            fixed_note: None,
+            focus_field: None,
             hidden_lines: Vec::new(),
             viewer: None,
             table_view: None,

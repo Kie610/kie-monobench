@@ -1610,9 +1610,10 @@ impl Extension for AsmCommands {
     }
 
     fn drag(&self, cx: &Context<'_>, at: &kmb_core::FacePick) -> Option<kmb_core::Drag> {
+        // 動かせる物が無く、固定のジョイントが止めているなら、引かずに理由を出す
         match joint::drag(cx, at) {
             Some(d) => Some(position::after_positions(cx, d, at.feature)),
-            None => position::drag(cx, at),
+            None => position::drag(cx, at).or_else(|| joint::held(cx, at)),
         }
     }
 
