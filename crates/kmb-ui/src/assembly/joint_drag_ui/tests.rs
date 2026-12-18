@@ -492,3 +492,118 @@ fn joint_drag_hides_the_edge_under_the_cursor() {
 fn joint_drag_hides_the_vertex_under_the_cursor() {
     drag_hover_case(kmb_core::RefKind::Vertex, [30., 0., 10.]);
 }
+
+/// 前の変更として、機能 `id` の欄 `key` を `value` にする(1 つの取り消し単位)。
+fn change_field(ws: &mut Workspace, id: kmb_core::FeatureId, key: &str, value: &str) {
+    let mut data = ws.cur.work.doc().data().feature(id).unwrap().data.clone();
+    data[key] = json!(value);
+    let tx = kmb_session::edit::set_feature_data(ws.cur.work.doc().data(), id, data);
+    assert!(ws.apply(tx));
+    ws.wait();
+}
+
+/// 回転のジョイントを引いている途中(見た目だけ動かしている間)に取り消すと、引いた分だけが戻り、
+/// その前の変更は残る。離しても何も残さない。
+#[test]
+fn undo_while_turning_drops_only_the_drag() {
+    let (mut ws, j, lid) = cylinder(json!({"kind": "revolute"}));
+    change_field(&mut ws, j, "angle", "20 deg");
+    let depth = ws.cur.work.doc().undo_depth();
+    let d = ws
+        .win
+        .extensions
+        .drag(
+            &ws.context(),
+            &kmb_core::FacePick {
+                feature: lid,
+                face: "f".into(),
+            },
+        )
+        .expect("蓋は引ける");
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let mut jd = ws
+        .field_drag(d, [70.0, 10.0, 2.0], Pos2::new(400.0, 300.0), rect)
+        .expect("引ける");
+    jd.value = 45.0;
+    ws.cur.joint_drag = Some(jd);
+    ws.joint_drag_show();
+    assert!(ws.cur.scene.is_posed());
+    ws.undo();
+    ws.wait();
+    let angle = |ws: &Workspace| ws.cur.work.doc().data().feature(j).unwrap().data["angle"].clone();
+    assert_eq!(ws.cur.work.doc().undo_depth(), depth, "前の変更は残る");
+    assert_eq!(angle(&ws), json!("20 deg"));
+    assert!(!ws.cur.scene.is_posed(), "見せていた動きを外す");
+    // まだ押したまま動かしても、離しても、何も変えない
+    ws.joint_drag_move(rect, Pos2::new(300.0, 200.0));
+    ws.joint_drag_end();
+    ws.wait();
+    assert_eq!(ws.cur.work.doc().undo_depth(), depth);
+    assert_eq!(angle(&ws), json!("20 deg"));
+    assert!(!ws.moved_pending());
+    assert!(!ws.cur.scene.is_posed());
+}
+
+/// 部品を自由に引いている途中(引くたびに形を直している間)に取り消すと、引いた分だけが戻り、
+/// その前の変更は残る。押したまま動かしても、離しても、引いた分は戻らない。
+#[test]
+fn undo_while_moving_a_component_drops_only_the_drag() {
+    let mut ws = two_plates();
+    let roots = ws.body_roots();
+    let (boxed, lid) = (roots[0].1, roots[1].1);
+    crate::assembly::components_tests::make_component(&mut ws, &[lid], "蓋の部品", None)
+        .expect("作れる");
+    ws.wait();
+    change_field(&mut ws, boxed, "distance", "12 mm");
+    let depth = ws.cur.work.doc().undo_depth();
+    let d = ws
+        .win
+        .extensions
+        .drag(
+            &ws.context(),
+            &kmb_core::FacePick {
+                feature: lid,
+                face: "f".into(),
+            },
+        )
+        .expect("蓋の部品は引ける");
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let press = Pos2::new(400.0, 300.0);
+    let normal = k::normalize(f64s(ws.cur.camera.ray(press, rect).1));
+    ws.cur.joint_drag = Some(ws.free_drag(d, [0.0; 3], press, normal));
+    ws.joint_drag_move(rect, Pos2::new(450.0, 300.0));
+    ws.wait();
+    assert_eq!(
+        ws.cur.work.doc().undo_depth(),
+        depth + 1,
+        "引く間は形を直す"
+    );
+    ws.undo();
+    ws.wait();
+    let distance =
+        |ws: &Workspace| ws.cur.work.doc().data().feature(boxed).unwrap().data["distance"].clone();
+    let positions = |ws: &Workspace| {
+        ws.cur
+            .work
+            .doc()
+            .data()
+            .features
+            .iter()
+            .filter(|e| e.type_id == "asm.position@1")
+            .count()
+    };
+    assert_eq!(ws.cur.work.doc().undo_depth(), depth, "引いた分だけが戻る");
+    assert_eq!(distance(&ws), json!("12 mm"), "前の変更は残る");
+    assert_eq!(positions(&ws), 0);
+    ws.joint_drag_move(rect, Pos2::new(500.0, 320.0));
+    ws.joint_drag_end();
+    ws.wait();
+    assert_eq!(
+        ws.cur.work.doc().undo_depth(),
+        depth,
+        "取り消した後は引かない"
+    );
+    assert_eq!(positions(&ws), 0);
+    assert_eq!(distance(&ws), json!("12 mm"));
+    assert!(!ws.moved_pending());
+}
