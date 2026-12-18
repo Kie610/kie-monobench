@@ -607,3 +607,84 @@ fn undo_while_moving_a_component_drops_only_the_drag() {
     assert_eq!(distance(&ws), json!("12 mm"));
     assert!(!ws.moved_pending());
 }
+
+/// 確かめること: 固定のジョイントでつないだ部品を実入力で引くと、動かさず範囲でも選ばずに、
+/// どのジョイントが止めているかと直し方の帯を出す。帯の「ジョイントを直す」でそのジョイントを
+/// 直す窓が開き、種類の欄に移る。
+#[test]
+fn dragging_a_fixed_part_tells_why_and_opens_the_joint() {
+    use egui_kittest::Harness;
+    let (mut ws, j, lid) = cylinder(json!({"kind": "rigid"}));
+    let d = ws
+        .win
+        .extensions
+        .drag(
+            &ws.context(),
+            &kmb_core::FacePick {
+                feature: lid,
+                face: "f".into(),
+            },
+        )
+        .expect("固定の部品にも理由を答える");
+    assert_eq!(d.motion, DragMotion::Held);
+    assert_eq!((d.feature, d.field.as_str()), (j, "kind"));
+    ws.set_view(0., 90.);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280., 800.))
+        .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
+    h.run();
+    let fit = h.state_mut().run_script("click 全体表示").unwrap();
+    for _ in 0..100 {
+        h.step();
+        if h.state_mut().script_result(fit).is_some() {
+            break;
+        }
+    }
+    h.run();
+    let depth = h.state().cur.work.doc().undo_depth();
+    let batch = h.state_mut().run_script("drag f4:end 80 0").unwrap();
+    let mut noted = false;
+    for _ in 0..100 {
+        h.step();
+        if !noted && h.state().fixed_note_text().is_some() {
+            noted = true;
+            assert!(h.state().joint_dragging(), "押している間は範囲で選ばない");
+        }
+        if h.state_mut().script_result(batch).is_some() {
+            break;
+        }
+    }
+    assert!(noted, "引くと帯が出る");
+    h.run();
+    assert_eq!(
+        h.state().fixed_note_text(),
+        Some(
+            "固定のジョイント「ジョイント1」でつながっていて動きません。回すなら回転、滑らせるならスライダに替えます"
+        )
+    );
+    assert!(!h.state().joint_dragging(), "離せば普通に戻る");
+    assert_eq!(
+        h.state().cur.work.doc().undo_depth(),
+        depth,
+        "部品は動かさない"
+    );
+    let open = h.state_mut().run_script("click ジョイントを直す").unwrap();
+    for _ in 0..100 {
+        h.step();
+        if let Some(r) = h.state_mut().script_result(open) {
+            assert!(r.ok, "{r:?}");
+            break;
+        }
+    }
+    h.run();
+    assert_eq!(h.state().cur.editing, Some(j), "直す窓が開く");
+    assert!(
+        h.state()
+            .cur
+            .focus_field
+            .as_ref()
+            .is_some_and(|(id, k, _)| *id == j && k == "kind"),
+        "種類の欄に移る"
+    );
+    assert!(h.state().fixed_note_text().is_none(), "帯は閉じる");
+}

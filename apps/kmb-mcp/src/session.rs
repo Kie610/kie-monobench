@@ -438,7 +438,7 @@ impl Session {
     }
 
     pub fn remove_feature(&mut self, id: u64) -> Reply {
-        let tx = edit::remove_features(self.work.doc().data(), &[FeatureId(id)]);
+        let (tx, _) = self.work.remove_tx(&[FeatureId(id)]);
         let r = self.work.apply(tx);
         self.then_status(r)
     }

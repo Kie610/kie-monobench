@@ -526,6 +526,7 @@ impl RingSolve for Solver {
 
 pub fn descriptor() -> Descriptor {
     Descriptor::new(CLOSING_JOINT, category::SOLID, "輪を閉じるジョイント")
+        .role(kmb_interchange::role::kind::JOINT)
         .icon("joint")
         .hint("輪になってつながる部品(四節リンク・スライダクランクなど)の、輪の最後のつなぎ。輪の中で値を決めていないジョイントの値を、輪が閉じるように決める")
         .aliases("わをとじる 輪を閉じる わ 輪 りんく リンク よんせつ 四節 くらんく クランク すらいだくらんく スライダクランク じょいんと ジョイント loop closing joint")

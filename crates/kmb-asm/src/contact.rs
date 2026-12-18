@@ -126,7 +126,7 @@ pub fn limit(cx: &Context<'_>, drag: &Drag, from: f64, to: f64) -> Option<f64> {
     let step = match drag.motion {
         DragMotion::Rotate { .. } => STEP_DEG,
         DragMotion::Slide { .. } => STEP_MM,
-        DragMotion::Free | DragMotion::Follow => return None,
+        DragMotion::Free | DragMotion::Follow | DragMotion::Held => return None,
     };
     match sweep(cx, drag.feature, step, from, to) {
         Ok(Swept::Stopped { at, .. }) => {

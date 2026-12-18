@@ -511,6 +511,9 @@ pub enum DragMotion {
     /// 視線にいちばん近づくよう動かす(kmb-interchange の `animation::follow`)。画面は欄ごとの値を直す。
     /// [`Drag::field`] は代表の欄(札の単位に使う)
     Follow,
+    /// 動かない(固定のつなぎで止まっている)。画面は引かず、範囲でも選ばず、[`Drag::label`] の
+    /// 理由と直し方を出す。[`Drag::feature`] は止めている機能、[`Drag::field`] は直す時に開く欄
+    Held,
 }
 
 /// 複数のモジュールの操作をまとめたもの。

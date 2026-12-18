@@ -491,13 +491,38 @@ pub fn names(data: &DocumentData, ids: &[FeatureId]) -> String {
     }
 }
 
-/// 機能を消す(取り消せる)。使っていた機能は理由つきで止まる。
-/// 取り消しの履歴でどれを消したか分かるよう、名前を入れる。
-pub fn remove_features(data: &DocumentData, ids: &[FeatureId]) -> Transaction {
+/// 機能を消す(取り消せる)。使っていた機能は理由つきで止まる。ただし、つなぐ相手が消えるジョイント
+/// ([`joints_losing_partner`])は相手の無いまま残さず一緒に消す(同じ取り消し単位)。
+/// 取り消しの履歴でどれを消したか分かるよう、名前を入れる。画面・CLI・MCP はこれを通す。
+pub fn remove_features(data: &DocumentData, registry: &Registry, ids: &[FeatureId]) -> Transaction {
+    let mut all = ids.to_vec();
+    all.extend(joints_losing_partner(data, registry, ids));
     Transaction::new(
         format!("{}を消す", names(data, ids)),
-        ids.iter().map(|&id| Op::RemoveFeature { id }).collect(),
+        all.iter().map(|&id| Op::RemoveFeature { id }).collect(),
     )
+}
+
+/// `ids` を消すと、つなぐ相手(入力に使う機能)が消えるジョイント(`ids` 自身を除く。タイムラインの順)。
+/// ジョイントかどうかは種類の役割の印(`kmb_interchange::role::kind::JOINT`)で見分ける。相手が消えた
+/// ジョイントは計算できず、直しても付ける先が無いので、部品を消す時に一緒に消す。消す物を直接使う
+/// ジョイントだけを選び、消した物の先で計算できなくなった機能を通しては広げない(消していない部品を
+/// つなぐジョイントは、計算できなくても利用者が直せるよう残す)。
+pub fn joints_losing_partner(
+    data: &DocumentData,
+    registry: &Registry,
+    ids: &[FeatureId],
+) -> Vec<FeatureId> {
+    data.features
+        .iter()
+        .filter(|f| !ids.contains(&f.id))
+        .filter(|f| {
+            registry.descriptor(&f.type_id).and_then(|d| d.role)
+                == Some(kmb_interchange::role::kind::JOINT)
+        })
+        .map(|f| f.id)
+        .filter(|&f| uses(data, registry, f).iter().any(|u| ids.contains(u)))
+        .collect()
 }
 
 /// `gone` の機能が消えると、入っているボディが全部なくなる部品(消す前の確かめに名前を出す)。

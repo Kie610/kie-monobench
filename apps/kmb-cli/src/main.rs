@@ -656,7 +656,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 apply(&file, |_| edit::set_suppressed(&[FeatureId(id)], !off))?
             }
             FeatureCommand::Rm { file, id } => {
-                apply(&file, |d| edit::remove_features(d, &[FeatureId(id)]))?
+                change(&file, |w| w.apply(w.remove_tx(&[FeatureId(id)]).0))?
             }
             FeatureCommand::Paste { file, ids } => {
                 let ids: Vec<FeatureId> = ids.into_iter().map(FeatureId).collect();

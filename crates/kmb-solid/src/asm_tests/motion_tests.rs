@@ -835,3 +835,26 @@ fn planetary_link_drives_the_ring_and_planet_from_the_sun_and_carrier() {
         serde_json::from_value(back.data().feature(j_planet).unwrap().data.clone()).unwrap();
     assert_eq!((j.linked(), j.linked2()), (Some(j_arm), Some(j_sun)));
 }
+
+/// 確かめること: 固定のジョイントをモーション スタディで動かそうとすると、どのジョイントが固定かと、
+/// 動かすための直し方(回転かスライダに替える)を返す。
+#[test]
+fn driving_a_fixed_joint_tells_how_to_make_it_move() {
+    let (mut t, _, hinge, _, _) = lid_and_knob();
+    t.set_joint(hinge, |j| j.kind = kmb_asm::joint::JointKind::Rigid);
+    t.recompute();
+    let name = t.doc.data().feature(hinge).unwrap().name.clone();
+    let args = json!({"joint": hinge.0, "step": 0, "value": 0.0});
+    let cx = Context {
+        args: &args,
+        ..t.cx()
+    };
+    let Some(Err(e)) = AsmCommands.run(kmb_asm::motion::MOTION_STUDY, &cx) else {
+        panic!("固定のジョイントは動かせない");
+    };
+    assert_eq!(e.to_string(), kmb_asm::joint::held_text(&name));
+    assert!(
+        e.to_string()
+            .contains(&format!("固定のジョイント「{name}」"))
+    );
+}
