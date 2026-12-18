@@ -107,6 +107,7 @@ mod occurrence_tests;
 mod origin_tests;
 mod pattern_axis_point_tests;
 mod pattern_tests;
+mod pattern_thread_tests;
 mod point_loft_tests;
 mod segment_tests;
 mod shell_tests;

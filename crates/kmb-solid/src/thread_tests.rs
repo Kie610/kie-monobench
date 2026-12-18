@@ -468,3 +468,72 @@ fn modeled_threads_run_to_the_shoulder_so_a_nut_seats_against_it() {
     );
     assert!(overlap.abs() < 1e-3, "ナットとボルトの重なり {overlap} mm³");
 }
+
+#[test]
+fn a_thread_stays_on_its_shaft_when_the_shaft_diameter_changes() {
+    // 確かめること: 軸の太さを後で変えても、属性のみのねじは同じ円筒の面に付いたまま、
+    // 新しい径の印と呼びの提案になる(外れたり、ほかの面へ付け替わったりしない)。
+    let kernel = TestKernel::new();
+    let (mut doc, target) = cylinder(8.0, 20.0);
+    let id = insert_thread(&mut doc, &kernel, target, "", json!({"form":"cosmetic"}));
+    let face = doc.data().feature(id).unwrap().data["face"].clone();
+    for diameter in [8.0, 10.0, 6.0] {
+        let p = doc.data().param_by_name("diameter").unwrap().id;
+        doc.apply(kmb_core::Transaction::new(
+            "軸の太さ",
+            vec![kmb_core::Op::SetParamExpr {
+                id: p,
+                expr: format!("{diameter} mm"),
+            }],
+        ))
+        .unwrap();
+        let report = doc.recompute(&registry(), &*kernel);
+        assert_ok(&report);
+        assert_eq!(doc.data().feature(id).unwrap().data["face"], face);
+        let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(id) else {
+            panic!("{diameter}: {:?}", report.feature(id));
+        };
+        let marks = <kmb_interchange::ThreadMarks as kmb_core::Payload>::from_value(
+            &outputs[kmb_interchange::THREAD_MARKS_OUTPUT],
+        )
+        .expect("ねじの印");
+        let [m] = marks.marks[..] else {
+            panic!("{marks:?}");
+        };
+        assert!(
+            (m.radius - diameter / 2.0).abs() < 1e-6,
+            "{diameter}: {m:?}"
+        );
+        assert!((m.length - 20.0).abs() < 1e-6, "{m:?}");
+        let sizes = format!("{:?}", outputs["sizes"]);
+        assert!(sizes.contains(&format!("M{diameter}")), "{sizes}");
+    }
+}
+
+#[test]
+fn a_thread_on_a_flat_face_points_to_the_tapped_hole() {
+    // 確かめること: 平らな面にねじを付けようとすると、穴の機能でねじ穴を作る道を案内する。
+    let kernel = TestKernel::new();
+    let (mut doc, target) = cylinder(8.0, 20.0);
+    let report = doc.recompute(&registry(), &*kernel);
+    let flat = kernel
+        .faces(shape(&report, target))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.planar.is_some())
+        .unwrap()
+        .name;
+    let id = doc
+        .apply_edits(
+            "ねじ",
+            vec![kmb_core::Edit::Insert {
+                type_id: THREAD.into(),
+                name: "ねじ".into(),
+                data: json!({"target": target.0, "face": flat, "size": "M8"}),
+            }],
+        )
+        .unwrap()[0];
+    let report = doc.recompute(&registry(), &*kernel);
+    let text = format!("{:?}", report.feature(id));
+    assert!(text.contains(kmb_cad_hole::thread::FLAT_FACE), "{text}");
+}

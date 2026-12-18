@@ -545,6 +545,23 @@ fn mismatch(c: &Cylinder, size: &Size, near: &Size) -> Option<String> {
 
 pub use kmb_cad::cylinder::{Cylinder, cylinder_of};
 
+/// 平らな面を選んだ時の案内。ねじ穴は穴の機能で作る。
+pub const FLAT_FACE: &str = "平らな面にはねじを付けられません。平らな面にねじ穴をあける時は、穴の機能で「ねじ穴のタイプ」をねじ穴にしてください";
+
+/// ねじを付ける円筒の面。平らな面なら、穴の機能でねじ穴を作る道を案内する。
+fn thread_cylinder(
+    kernel: &dyn kmb_core::Kernel,
+    body: ShapeHandle,
+    face: &str,
+) -> Result<Cylinder, String> {
+    cylinder_of(kernel, body, face).map_err(|why| {
+        let flat = kernel
+            .faces(body)
+            .is_ok_and(|fs| fs.iter().any(|f| f.name == face && f.planar.is_some()));
+        if flat { FLAT_FACE.to_string() } else { why }
+    })
+}
+
 /// 3D のビューにねじ山の陰影を付ける印。ねじは開いた端(穴の口・ボスの先。出っ張りの円の辺)から
 /// `length`(省くと面の全長)だけ続く。両端とも開いていれば(貫通の穴)軸の向きの手前の端から。
 /// 両端の分からない面(円の辺が片側だけ)は印を出さない。
@@ -939,6 +956,43 @@ pub(crate) fn cut_modeled(
     Ok((result, warnings))
 }
 
+/// 写したねじの山の形の決め([`Recipe::Thread`] の `modeled`)。式は元のねじで値にしてある。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ModeledSpec {
+    size: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<f64>,
+    clearance: f64,
+    end: End,
+    flip: bool,
+    hand: Hand,
+}
+
+/// 写した位置の面に、山の形を作るねじを切る([`kmb_cad::ThreadCut`])。
+fn cut_copy(
+    kernel: &dyn kmb_core::Kernel,
+    body: ShapeHandle,
+    face: &str,
+    spec: &serde_json::Value,
+    tag: &str,
+) -> Result<(ShapeHandle, Vec<String>), EvalError> {
+    let spec: ModeledSpec = parse(spec)?;
+    let size =
+        parse_size(&spec.size).ok_or_else(|| EvalError::InvalidData(unknown_size(&spec.size)))?;
+    cut_modeled(
+        kernel,
+        body,
+        face,
+        size,
+        spec.length,
+        spec.clearance,
+        spec.end,
+        spec.flip,
+        spec.hand,
+        tag,
+    )
+}
+
 /// 円筒の面にねじの属性を付けるか、山の形を作る。
 /// 例: `{"target": 3, "face": "f3:side", "size": "M6x1"}`。`size` を省くと面の径に近い呼び。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1013,7 +1067,7 @@ impl Feature for Thread {
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         let body = body_of(ctx, self.target)?;
-        let c = cylinder_of(ctx.kernel(), body, &self.face).map_err(EvalError::InvalidData)?;
+        let c = thread_cylinder(ctx.kernel(), body, &self.face).map_err(EvalError::InvalidData)?;
         let (size, mut warn) = resolve(self, &c).map_err(EvalError::InvalidData)?;
         let mut thread_length = None;
         if let Some(src) = &self.length {
@@ -1055,6 +1109,7 @@ impl Feature for Thread {
                 ),
             })
             .collect();
+        let mut modeled = None;
         let result = if self.form == Form::Modeled {
             let clearance = self
                 .clearance
@@ -1062,6 +1117,17 @@ impl Feature for Thread {
                 .map(|s| length(ctx, s, "すき間"))
                 .transpose()?
                 .unwrap_or(0.0);
+            modeled = Some(
+                serde_json::to_value(ModeledSpec {
+                    size: size.name(),
+                    length: thread_length,
+                    clearance,
+                    end: self.end,
+                    flip: self.flip,
+                    hand: self.hand,
+                })
+                .map_err(|e| EvalError::Other(e.to_string()))?,
+            );
             let (result, warnings) = cut_modeled(
                 ctx.kernel(),
                 body,
@@ -1085,21 +1151,37 @@ impl Feature for Thread {
         ]
         .into();
         kmb_core::add_warnings(&mut out, warn);
-        if self.form == Form::Cosmetic
-            && let Some(mark) = mark_of(
-                ctx.kernel(),
-                body,
-                &self.face,
-                &c,
-                size.pitch,
-                thread_length,
-            )
-        {
+        let marks: Vec<_> = (self.form == Form::Cosmetic)
+            .then(|| {
+                mark_of(
+                    ctx.kernel(),
+                    body,
+                    &self.face,
+                    &c,
+                    size.pitch,
+                    thread_length,
+                )
+            })
+            .flatten()
+            .into_iter()
+            .collect();
+        if !marks.is_empty() {
             out.insert(
                 kmb_interchange::THREAD_MARKS_OUTPUT.into(),
-                kmb_core::Payload::to_value(&kmb_interchange::ThreadMarks { marks: vec![mark] }),
+                kmb_core::Payload::to_value(&kmb_interchange::ThreadMarks {
+                    marks: marks.clone(),
+                }),
             );
         }
+        // パターン・ミラーが、写した位置の同じ円筒の面に同じねじを付け直せるように
+        out.insert(
+            "recipe".into(),
+            kmb_core::Payload::to_value(&Recipe::Thread {
+                face: (&c).into(),
+                modeled,
+                marks,
+            }),
+        );
         Ok(out)
     }
 
@@ -1132,6 +1214,7 @@ pub fn register(reg: &mut Registry) {
             .retarget(kmb_core::Retarget::Face { key: "face".into() }),
         |d| Ok(Box::new(parse::<Thread>(d)?)),
     );
+    reg.provide(std::sync::Arc::new(kmb_cad::ThreadCut(cut_copy)));
 }
 
 /// ねじの操作。
@@ -1156,7 +1239,7 @@ fn thread_on_face(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let Some(Value::Shape(body)) = cx.output(feature, "body") else {
         return Err(format!("{feature} はボディではありません").into());
     };
-    let c = cylinder_of(cx.kernel.as_ref(), *body, &face)?;
+    let c = thread_cylinder(cx.kernel.as_ref(), *body, &face)?;
     let mut data = Thread {
         target: feature,
         face,
@@ -1261,7 +1344,7 @@ impl Extension for ThreadCommands {
                 .menu("作成")
                 .icon("thread")
                 .aliases("ねじ ネジ thread タップ おねじ めねじ")
-                .hint("押してから円筒の面(ボスの外側か穴の内側)をクリックすると、面の径に近いねじの呼びとピッチが入る。呼び・長さ・向き・ねじ山は欄で直し、OK か Enter で決める")
+                .hint("押してから円筒の面(ボスの外側か穴の内側)をクリックすると、面の径に近いねじの呼びとピッチが入る。呼び・長さ・向き・ねじ山は欄で直し、OK か Enter で決める。平らな面のねじ穴は、穴の機能で「ねじ穴のタイプ」をねじ穴にして作る")
                 // 円筒の面を指定する操作はメニューから始める。
                 .at(&[Place::Menu])
                 .disabled_if(none.then_some("ボディがありません")),
