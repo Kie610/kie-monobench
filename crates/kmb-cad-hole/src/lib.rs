@@ -814,7 +814,7 @@ impl Feature for Hole {
                 kmb_core::add_warnings(&mut out, warnings);
             } else {
                 let axis = k::scale(k::normalize(plane.normal()), -1.0);
-                let marks = centers
+                let marks: Vec<kmb_interchange::ThreadMark> = centers
                     .iter()
                     .map(|(_, c)| kmb_interchange::ThreadMark {
                         start: plane.to_world(*c),
@@ -825,6 +825,17 @@ impl Feature for Hole {
                         internal: true,
                     })
                     .collect();
+                // パターン・ミラーの写しにも同じ印を付けるため、道具の作り方にも印を足す
+                if let Some(r) = out.get("recipe").and_then(Recipe::from_value) {
+                    let mut parts = match r {
+                        Recipe::Many { parts } => parts,
+                        r => vec![r],
+                    };
+                    parts.push(Recipe::Marks {
+                        marks: marks.clone(),
+                    });
+                    out.insert("recipe".into(), Payload::to_value(&Recipe::Many { parts }));
+                }
                 out.insert(
                     kmb_interchange::THREAD_MARKS_OUTPUT.into(),
                     Payload::to_value(&kmb_interchange::ThreadMarks { marks }),
@@ -940,7 +951,12 @@ impl Hole {
                         }
                     }
                 }
-                Recipe::Sweep { .. } | Recipe::Loft { .. } | Recipe::Many { .. } => {}
+                Recipe::Sweep { .. }
+                | Recipe::Loft { .. }
+                | Recipe::Many { .. }
+                | Recipe::Thread { .. }
+                | Recipe::OffsetFaces { .. }
+                | Recipe::Marks { .. } => {}
             }
         }
         (i.count > 0).then_some(i)

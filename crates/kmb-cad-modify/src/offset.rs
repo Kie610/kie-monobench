@@ -82,7 +82,23 @@ impl Feature for OffsetFaces {
                 ))
             })?;
         log::info!("面 {names:?} を {d} mm オフセットした");
-        Ok([("body".to_string(), Value::Shape(h))].into())
+        let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
+        // パターン・ミラーが、写した位置の同じ形の面を探し直して同じ距離だけ動かせるように
+        // (平らな面か円筒の面だけ。ほかの面を含む時は写せる機能にしない)
+        let faces: Result<Vec<_>, _> = names
+            .iter()
+            .map(|n| kmb_cad::refind::FaceAt::of(ctx.kernel(), body, n))
+            .collect();
+        match faces {
+            Ok(faces) => {
+                out.insert(
+                    "recipe".into(),
+                    kmb_core::Payload::to_value(&Recipe::OffsetFaces { faces, distance: d }),
+                );
+            }
+            Err(why) => log::debug!("面のオフセットの作り方を出さない: {why}"),
+        }
+        Ok(out)
     }
 
     fn rename_param(&self, old: &str, new: &str) -> Result<Option<serde_json::Value>, EvalError> {

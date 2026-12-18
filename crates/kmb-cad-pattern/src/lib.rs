@@ -250,7 +250,8 @@ fn copies_preview(
     let kernel = ctx.kernel();
     let mut faces = Vec::new();
     let mut lines = Vec::new();
-    for (recipe, _) in recipes {
+    // ねじ・面のオフセットは道具を作らないので、予告には道具の部分だけを描く
+    for recipe in recipes.iter().filter_map(|(r, _)| r.tools_only()) {
         let tool = recipe.moved(&k::IDENTITY, Operation::New);
         let h = apply_recipe(ctx, &tool, None, &format!("{}:preview", tag(ctx))).ok()?;
         let mesh = kernel.mesh(h, PREVIEW_TOLERANCE).ok()?;
@@ -395,7 +396,15 @@ fn repeat(
     for (i, m) in transforms.iter().enumerate() {
         for (f, recipe, op) in &recipes {
             let r = recipe.moved(m, *op);
-            body = misses.apply(ctx, &r, *op, body, &format!("f{}@{}", f.0, i + 1))?;
+            body = misses.apply(
+                ctx,
+                &r,
+                *op,
+                body,
+                &format!("f{}@{}", f.0, i + 1),
+                *f,
+                i + 1,
+            )?;
             parts.push(r);
         }
     }
@@ -406,15 +415,21 @@ fn repeat(
     Ok(out)
 }
 
-/// 切り取りの写しのうち、本体に当たらず何も削らなかった数(本体の外に並んだ穴に気付けるように)。
+/// 切り取りの写しのうち、本体に当たらず何も削らなかった数(本体の外に並んだ穴に気付けるように)と、
+/// 写した位置に面が無くて写せなかったねじ・面のオフセット、写した先のねじ山の陰影の印。
 #[derive(Default)]
 struct Misses {
     cuts: usize,
     missed: usize,
+    skipped: Vec<String>,
+    warnings: Vec<String>,
+    marks: Vec<kmb_interchange::ThreadMark>,
 }
 
 impl Misses {
     /// 写し `r` を `body` に効かせる。切り取りなら体積が減ったかを見る(体積を測れなければ数えない)。
+    /// 機能 `feature` の `copy` 番目の写し。
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
         ctx: &EvalCtx<'_>,
@@ -422,12 +437,24 @@ impl Misses {
         op: Operation,
         body: kmb_core::ShapeHandle,
         tag: &str,
+        feature: FeatureId,
+        copy: usize,
     ) -> Result<kmb_core::ShapeHandle, EvalError> {
+        let before = (op == Operation::Cut)
+            .then(|| ctx.kernel().mass(body).ok().map(|m| m.volume))
+            .flatten();
+        let (after, applied) = apply_recipe_copy(ctx, r, body, tag)?;
+        self.skipped.extend(
+            applied
+                .skipped
+                .into_iter()
+                .map(|why| format!("{feature} の写し {copy}: {why}")),
+        );
+        self.warnings.extend(applied.warnings);
+        self.marks.extend(applied.marks);
         if op != Operation::Cut {
-            return apply_recipe(ctx, r, Some(body), tag);
+            return Ok(after);
         }
-        let before = ctx.kernel().mass(body).ok().map(|m| m.volume);
-        let after = apply_recipe(ctx, r, Some(body), tag)?;
         if let (Some(b), Ok(m)) = (before, ctx.kernel().mass(after)) {
             self.cuts += 1;
             // 体積の誤差より小さい変化は削っていないとみなす
@@ -438,8 +465,20 @@ impl Misses {
         Ok(after)
     }
 
-    /// 当たらなかった写しがあれば注意を足す。
+    /// 当たらなかった写し・写せなかった部分があれば注意を足し、写した先のねじの印を出す。
     fn warn(&self, out: &mut Outputs) {
+        if !self.marks.is_empty() {
+            out.insert(
+                kmb_interchange::THREAD_MARKS_OUTPUT.into(),
+                kmb_core::Payload::to_value(&kmb_interchange::ThreadMarks {
+                    marks: self.marks.clone(),
+                }),
+            );
+        }
+        kmb_core::add_warnings(
+            out,
+            self.skipped.iter().chain(&self.warnings).cloned().collect(),
+        );
         if self.missed > 0 {
             kmb_core::add_warnings(
                 out,
@@ -1001,7 +1040,7 @@ impl Feature for Mirror {
         let mut misses = Misses::default();
         for (f, r) in copies {
             let op = r.operation();
-            body = misses.apply(ctx, &r, op, body, &format!("f{}@m", f.0))?;
+            body = misses.apply(ctx, &r, op, body, &format!("f{}@m", f.0), f, 1)?;
             parts.push(r);
         }
         let mut out = outputs(body, parts);

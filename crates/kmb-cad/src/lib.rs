@@ -11,6 +11,7 @@ mod flush;
 mod inspect;
 pub mod plane;
 mod point_ref;
+pub mod refind;
 pub use point_ref::{EndPoint, PointRef, point_choices, point_end_field};
 pub mod prism;
 pub mod regions;
@@ -337,6 +338,61 @@ pub enum Recipe {
     },
     /// 複数の道具を順に効かせる(ザグリのある穴を複数の点にあける時など)。演算はどれも同じ
     Many { parts: Vec<Recipe> },
+    /// 円筒の面に付けたねじ。写した位置の同じ軸・径・長さの円筒の面を探し直し、同じねじを付ける
+    /// (写しても右ねじは右ねじのまま)。道具は作らず、対象のボディに効かせる
+    Thread {
+        face: refind::FaceAt,
+        /// 山の形を作るねじの決め(読むのはねじの機能が置く [`ThreadCut`] だけ)。属性だけなら無い
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modeled: Option<serde_json::Value>,
+        /// 3D のビューのねじ山の陰影の印(属性だけのねじ)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        marks: Vec<kmb_interchange::ThreadMark>,
+    },
+    /// 面のオフセット。写した位置の同じ形の面を探し直し、同じ距離(mm。正で外へ)だけ動かす
+    OffsetFaces {
+        faces: Vec<refind::FaceAt>,
+        distance: f64,
+    },
+    /// 形は変えず、ねじ山の陰影の印だけを運ぶ(ねじ穴の写しにも印を付けるため)
+    Marks {
+        marks: Vec<kmb_interchange::ThreadMark>,
+    },
+}
+
+/// 山の形を作るねじを、ボディの面に切る(ねじの機能が組み立てに置く)。写したねじ
+/// ([`Recipe::Thread`])が使う。引数は カーネル・ボディ・面の名前・ねじの決め・面の名前の頭。
+/// 返すのは切った形と注意の文。
+pub struct ThreadCut(
+    #[allow(clippy::type_complexity)]
+    pub  fn(
+        &dyn kmb_core::Kernel,
+        ShapeHandle,
+        &str,
+        &serde_json::Value,
+        &str,
+    ) -> Result<(ShapeHandle, Vec<String>), EvalError>,
+);
+
+/// 写しの作り方を効かせた結果([`apply_recipe_copy`])。
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// 写せなかった部分の理由(写した位置に同じ面が無い時など)
+    pub skipped: Vec<String>,
+    /// 写した先のねじ山の陰影の印
+    pub marks: Vec<kmb_interchange::ThreadMark>,
+    /// 写せたが知らせたいこと(ねじの長さを縮めた時など)
+    pub warnings: Vec<String>,
+}
+
+/// ねじ山の陰影の印を動かす。
+fn moved_mark(m: &k::Matrix4, mark: &kmb_interchange::ThreadMark) -> kmb_interchange::ThreadMark {
+    let o = k::transform_point(m, [0.0; 3]);
+    kmb_interchange::ThreadMark {
+        start: k::transform_point(m, mark.start),
+        axis: k::normalize(k::sub(k::transform_point(m, mark.axis), o)),
+        ..*mark
+    }
 }
 
 /// 押し出しの道具を切る平面。道具のうち、点 `point` を通る平面の、法線 `normal` の側を捨てる。
@@ -429,7 +485,36 @@ impl Recipe {
             | Recipe::Revolve { operation, .. }
             | Recipe::Sweep { operation, .. }
             | Recipe::Loft { operation, .. } => *operation,
-            Recipe::Many { parts } => parts.first().map_or(Operation::Cut, Recipe::operation),
+            // 道具の部分の演算(ねじや印だけなら最初の部分)
+            Recipe::Many { parts } => parts
+                .iter()
+                .find(|p| p.is_tool())
+                .or(parts.first())
+                .map_or(Operation::Cut, Recipe::operation),
+            // 道具を作らず対象のボディに効かせるので、並べる時は結合と同じに扱う
+            Recipe::Thread { .. } | Recipe::OffsetFaces { .. } | Recipe::Marks { .. } => {
+                Operation::Join
+            }
+        }
+    }
+
+    /// 道具の形を作るか(ねじ・面のオフセット・印は、対象のボディの面を探して効かせる)。
+    pub fn is_tool(&self) -> bool {
+        match self {
+            Recipe::Many { parts } => parts.iter().any(Recipe::is_tool),
+            Recipe::Thread { .. } | Recipe::OffsetFaces { .. } | Recipe::Marks { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// 道具の形を作る部分だけ(予告の形に使う)。無ければ `None`。
+    pub fn tools_only(&self) -> Option<Recipe> {
+        match self {
+            Recipe::Many { parts } => {
+                let parts: Vec<Recipe> = parts.iter().filter_map(Recipe::tools_only).collect();
+                (!parts.is_empty()).then_some(Recipe::Many { parts })
+            }
+            r => r.is_tool().then(|| r.clone()),
         }
     }
 
@@ -487,6 +572,8 @@ impl Recipe {
                 }
             }
             Recipe::Many { .. } => unreachable!("先に部品ごとに写した"),
+            // 面は写した位置で探し直す。ねじは同じねじを付け直すので巻く向きは変えない
+            Recipe::Thread { .. } | Recipe::OffsetFaces { .. } | Recipe::Marks { .. } => {}
         }
         r
     }
@@ -553,6 +640,22 @@ impl Recipe {
                     *p = p.moved(m, op);
                 }
             }
+            Recipe::Thread { face, marks, .. } => {
+                *face = face.moved(m);
+                for mark in marks {
+                    *mark = moved_mark(m, mark);
+                }
+            }
+            Recipe::OffsetFaces { faces, .. } => {
+                for f in faces {
+                    *f = f.moved(m);
+                }
+            }
+            Recipe::Marks { marks } => {
+                for mark in marks {
+                    *mark = moved_mark(m, mark);
+                }
+            }
         }
         r
     }
@@ -612,6 +715,101 @@ pub fn apply_recipe(
     target: Option<ShapeHandle>,
     tag: &str,
 ) -> Result<ShapeHandle, EvalError> {
+    let mut applied = Applied::default();
+    let body = apply_part(ctx, recipe, target, tag, &mut applied)?;
+    if !applied.skipped.is_empty() {
+        return Err(EvalError::InvalidData(applied.skipped.join("。")));
+    }
+    Ok(body)
+}
+
+/// 写しの作り方を効かせる([`apply_recipe`] と同じ)。ねじ・面のオフセットの面が写した位置に
+/// 無い時は誤りにせず、その部分を飛ばして理由を `skipped` に入れる(パターン・ミラーが注意に出す)。
+pub fn apply_recipe_copy(
+    ctx: &EvalCtx<'_>,
+    recipe: &Recipe,
+    target: ShapeHandle,
+    tag: &str,
+) -> Result<(ShapeHandle, Applied), EvalError> {
+    let mut applied = Applied::default();
+    let body = apply_part(ctx, recipe, Some(target), tag, &mut applied)?;
+    Ok((body, applied))
+}
+
+/// 面を探し直して効かせる部分(ねじ・面のオフセット・印)。
+fn apply_on_faces(
+    ctx: &EvalCtx<'_>,
+    recipe: &Recipe,
+    target: Option<ShapeHandle>,
+    tag: &str,
+    applied: &mut Applied,
+) -> Result<ShapeHandle, EvalError> {
+    let kernel = ctx.kernel();
+    let body = target.ok_or_else(|| {
+        EvalError::InvalidData("ねじ・面のオフセットを効かせるボディがありません".into())
+    })?;
+    match recipe {
+        Recipe::Thread {
+            face,
+            modeled,
+            marks,
+        } => {
+            let name = match face.find(kernel, body) {
+                Ok(n) => n,
+                Err(why) => {
+                    applied.skipped.push(format!(
+                        "ねじを写せません({why}。穴や軸も一緒に選んでください)"
+                    ));
+                    return Ok(body);
+                }
+            };
+            let Some(spec) = modeled else {
+                applied.marks.extend(marks.iter().copied());
+                return Ok(body);
+            };
+            let cut = ctx.service::<ThreadCut>().ok_or_else(|| {
+                EvalError::InvalidData("ねじ山の形を作る機能が組み立てにありません".into())
+            })?;
+            let (out, warnings) = (cut.0)(kernel, body, &name, spec, tag)?;
+            applied.warnings.extend(warnings);
+            Ok(out)
+        }
+        Recipe::OffsetFaces { faces, distance } => {
+            let mut names = Vec::new();
+            for f in faces {
+                match f.find(kernel, body) {
+                    Ok(n) => names.push(n),
+                    Err(why) => {
+                        applied
+                            .skipped
+                            .push(format!("面のオフセットを写せません({why})"));
+                        return Ok(body);
+                    }
+                }
+            }
+            kernel
+                .offset_faces(body, &names, *distance, tag)
+                .map_err(|e| {
+                    EvalError::InvalidData(format!(
+                        "写した位置の面をオフセットできませんでした({e})"
+                    ))
+                })
+        }
+        Recipe::Marks { marks } => {
+            applied.marks.extend(marks.iter().copied());
+            Ok(body)
+        }
+        _ => unreachable!("面を探し直す部分だけ"),
+    }
+}
+
+fn apply_part(
+    ctx: &EvalCtx<'_>,
+    recipe: &Recipe,
+    target: Option<ShapeHandle>,
+    tag: &str,
+    applied: &mut Applied,
+) -> Result<ShapeHandle, EvalError> {
     let kernel = ctx.kernel();
     let op = recipe.operation();
     let boolean = |tool: ShapeHandle| -> Result<ShapeHandle, EvalError> {
@@ -629,14 +827,17 @@ pub fn apply_recipe(
             let mut body = target.filter(|_| op != Operation::New);
             for p in parts {
                 body = Some(match body {
-                    // 新しいボディを作る時は、2 つ目からを足し合わせる
-                    Some(b) if op == Operation::New => kernel
-                        .boolean(BooleanOp::Union, b, apply_recipe(ctx, p, None, tag)?)
+                    // 新しいボディを作る時は、2 つ目の道具からを足し合わせる
+                    Some(b) if op == Operation::New && p.is_tool() => kernel
+                        .boolean(BooleanOp::Union, b, apply_part(ctx, p, None, tag, applied)?)
                         .map_err(kernel_err)?,
-                    _ => apply_recipe(ctx, p, body, tag)?,
+                    _ => apply_part(ctx, p, body, tag, applied)?,
                 });
             }
             body.ok_or_else(|| EvalError::InvalidData("道具がありません".into()))
+        }
+        Recipe::Thread { .. } | Recipe::OffsetFaces { .. } | Recipe::Marks { .. } => {
+            apply_on_faces(ctx, recipe, target, tag, applied)
         }
         Recipe::Revolve {
             profile,
