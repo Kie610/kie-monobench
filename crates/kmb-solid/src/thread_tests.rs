@@ -474,6 +474,9 @@ fn a_thread_stays_on_its_shaft_when_the_shaft_diameter_changes() {
     // 確かめること: 軸の太さを後で変えても、属性のみのねじは同じ円筒の面に付いたまま、
     // 新しい径の印と呼びの提案になる(外れたり、ほかの面へ付け替わったりしない)。
     let kernel = TestKernel::new();
+    if kernel.is_truck() {
+        kmb_contract::skip!("truck は円の辺を返さない(軸の円筒を見分けられない)");
+    }
     let (mut doc, target) = cylinder(8.0, 20.0);
     let id = insert_thread(&mut doc, &kernel, target, "", json!({"form":"cosmetic"}));
     let face = doc.data().feature(id).unwrap().data["face"].clone();

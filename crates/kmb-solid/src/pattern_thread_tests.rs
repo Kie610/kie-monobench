@@ -94,6 +94,9 @@ fn mirror(doc: &mut Document, features: &[FeatureId]) -> FeatureId {
 #[test]
 fn a_hole_and_its_thread_are_mirrored_together() {
     let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は円の辺を返さない(穴の壁の円筒を見分けられない)");
+    }
     let (mut doc, hole) = plate(5.0, 10.0);
     let t = thread(&mut doc, &k, hole, "cosmetic");
     let m = mirror(&mut doc, &[hole, t]);
@@ -123,6 +126,9 @@ fn a_hole_and_its_thread_are_mirrored_together() {
 #[test]
 fn a_hole_and_its_thread_are_patterned_around_an_axis() {
     let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は円の辺を返さない(穴の壁の円筒を見分けられない)");
+    }
     // 板の中心 (15, 10) を通る Z の軸のまわりに 3 つ(穴は中心から 10 mm)
     let (mut doc, hole) = plate(5.0, 10.0);
     let t = thread(&mut doc, &k, hole, "cosmetic");
