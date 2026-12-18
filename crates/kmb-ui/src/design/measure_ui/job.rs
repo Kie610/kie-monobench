@@ -2,20 +2,21 @@
 
 use super::*;
 use kmb_core::{
-    DocumentData, FeatureId, JobControl, JobProgress, KernelError, Problem, ProblemKind,
+    DocumentData, FeatureId, JobControl, JobProgress, KernelError, Mesh, Problem, ProblemKind,
     ShapeHandle,
 };
+use kmb_measure::Meshes;
 use std::sync::{
     Arc,
     mpsc::{Receiver, channel},
 };
 
-/// 1 つ選んだ物について、カーネルに聞く形そのものの値。
+/// 選んだ物について、カーネルに聞く形そのものの値。
 #[derive(Clone, PartialEq)]
 pub(super) struct BodyKey {
     generation: u64,
-    feature: FeatureId,
-    shape: ShapeHandle,
+    /// 聞くボディ(2 つ選んだ時は両方。同じボディなら 1 つ)
+    bodies: Vec<(FeatureId, ShapeHandle)>,
     ask: Ask,
 }
 
@@ -28,25 +29,87 @@ enum Ask {
     },
     /// 曲線の辺を 1 つ: 点 `at`(網の稜線の真ん中)を通る辺の長さ
     Edge { at: [f64; 3] },
+    /// 2 つ: 網で見つけた最短を形そのもので詰める
+    Pair { picks: [Target; 2] },
+}
+
+/// 2 つ選んだ時に仕事へ持ち込む、選んだ物の網の形と選んだボディの網の写し。仕事を始める時に写し、
+/// 画面の場面を仕事へ持ち込まない(網の世代は鍵が決める)。
+pub(super) struct Copied {
+    geos: [measure::Geo; 2],
+    meshes: Vec<(FeatureId, Mesh)>,
 }
 
 impl BodyKey {
-    /// カーネルに聞く。カーネルの呼び出しの区切りで中止を調べる。
-    pub(super) fn read(
+    /// 2 つ選んだ時の鍵か(裏の計算を使わない時は、その場で [`measure::measure_exact`] に任せる)。
+    pub(super) fn is_pair(&self) -> bool {
+        matches!(self.ask, Ask::Pair { .. })
+    }
+
+    /// 仕事へ持ち込む写し(2 つ選んだ時だけ)。網から選んだ物が見つからなければ `None`。
+    fn copy(&self, scene: &(impl Meshes + ?Sized)) -> Option<Copied> {
+        let Ask::Pair { picks } = &self.ask else {
+            return None;
+        };
+        let geos = [
+            measure::resolve(scene, &picks[0])?,
+            measure::resolve(scene, &picks[1])?,
+        ];
+        let meshes = self
+            .bodies
+            .iter()
+            .map(|(f, _)| Some((*f, scene.mesh(*f)?.clone())))
+            .collect::<Option<_>>()?;
+        Some(Copied { geos, meshes })
+    }
+
+    /// カーネルに聞く。カーネルの呼び出しの区切りで中止を調べる。2 つ選んだ時は `copied` の網で
+    /// 最短を見つけ、形そのもので詰める(詰められなければ `None`。窓は網の値と注のまま)。
+    fn read(
         &self,
         kernel: &dyn kmb_core::Kernel,
+        copied: Option<&Copied>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<measure::Facts>, KernelError> {
+        let shape = self.bodies[0].1;
         match &self.ask {
             Ask::Face { face, material } => Ok(measure::BodyFacts::of_cancellable(
                 kernel,
-                self.shape,
+                shape,
                 material.clone(),
                 cancelled,
             )?
-            .map(|b| measure::Facts::Body(Box::new(b.with_face_area(kernel, self.shape, face))))),
-            Ask::Edge { at } => Ok(measure::Facts::edge(kernel, self.shape, *at)),
+            .map(|b| measure::Facts::Body(Box::new(b.with_face_area(kernel, shape, face))))),
+            Ask::Edge { at } => Ok(measure::Facts::edge(kernel, shape, *at)),
+            Ask::Pair { picks } => {
+                let Some(Copied { geos, meshes }) = copied else {
+                    return Ok(None);
+                };
+                let exact = measure::Exact {
+                    kernel,
+                    bodies: &self.bodies,
+                };
+                Ok(measure::closest(&geos[0], &geos[1])
+                    .and_then(|start| {
+                        measure::refine(
+                            &exact,
+                            meshes,
+                            [&picks[0], &picks[1]],
+                            [&geos[0], &geos[1]],
+                            start,
+                        )
+                    })
+                    .map(|(d, p, q)| measure::Facts::Shortest(d, p, q)))
+            }
         }
+    }
+
+    /// 裏の計算を使わない時に、その場で聞く(2 つ選んだ時は聞かない)。
+    pub(super) fn read_now(&self, kernel: &dyn kmb_core::Kernel) -> Option<measure::Facts> {
+        if self.is_pair() {
+            return None;
+        }
+        self.read(kernel, None, || false).ok().flatten()
     }
 }
 enum ReadError {
@@ -69,16 +132,17 @@ impl Drop for BodyReadTask {
 }
 
 impl Workspace {
-    /// 選んだ物(面 1 つか曲線の辺 1 つ)について、カーネルに聞く値。網が変わった後は聞かない。
+    /// 選んだ物(面 1 つか曲線の辺 1 つ、または 2 つ)について、カーネルに聞く値。網が変わった後は
+    /// 聞かない。
     pub(super) fn measure_key(&self) -> Option<BodyKey> {
         let m = self.cur.measure.as_ref()?;
         let generation = self.cur.scene.generation();
         if m.generation != generation {
             return None;
         }
-        let (feature, ask) = match m.picks.as_slice() {
+        let (features, ask) = match m.picks.as_slice() {
             [Target::Face(p)] => (
-                p.feature,
+                vec![p.feature],
                 Ask::Face {
                     face: p.face.clone(),
                     material: kmb_session::body_material(
@@ -96,19 +160,41 @@ impl Workspace {
                     return None;
                 };
                 (
-                    *feature,
+                    vec![*feature],
                     Ask::Edge {
                         at: measure::edge_point(&self.cur.scene, *feature, *edge)?,
                     },
                 )
             }
+            // 2 つとも動かない点(頂点・円の中心)なら網の値が形の値
+            [a, b] if !(fixed(a) && fixed(b)) => {
+                let mut features = vec![feature_of(a)];
+                if feature_of(b) != features[0] {
+                    features.push(feature_of(b));
+                }
+                (
+                    features,
+                    Ask::Pair {
+                        picks: [a.clone(), b.clone()],
+                    },
+                )
+            }
             _ => return None,
         };
-        let shape = self.cur.scene.key().iter().find(|(f, _)| *f == feature)?.1;
+        let bodies = features
+            .into_iter()
+            .map(|feature| {
+                self.cur
+                    .scene
+                    .key()
+                    .iter()
+                    .find(|(f, _)| *f == feature)
+                    .copied()
+            })
+            .collect::<Option<Vec<_>>>()?;
         Some(BodyKey {
             generation,
-            feature,
-            shape,
+            bodies,
             ask,
         })
     }
@@ -171,7 +257,7 @@ impl Workspace {
             task.control.cancel();
         }
     }
-    pub(super) fn measure_is_waiting(&self) -> bool {
+    pub(crate) fn measure_is_waiting(&self) -> bool {
         self.cur
             .measure
             .as_ref()
@@ -236,10 +322,11 @@ impl Workspace {
             return;
         };
         if key.generation != self.cur.scene.generation()
-            || !self.cur.scene.key().contains(&(key.feature, key.shape))
+            || !key.bodies.iter().all(|b| self.cur.scene.key().contains(b))
         {
             return;
         }
+        let copied = key.copy(&self.cur.scene);
         let control = Arc::new(JobControl::new());
         control.progress(JobProgress::default());
         let (tx, receiver) = channel();
@@ -248,11 +335,11 @@ impl Workspace {
         let read = Box::new(
             move |kernel: &dyn kmb_core::Kernel, bodies: &[(FeatureId, ShapeHandle)]| {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if !bodies.contains(&(requested.feature, requested.shape)) {
+                    if !requested.bodies.iter().all(|b| bodies.contains(b)) {
                         return Ok(None);
                     }
                     requested
-                        .read(kernel, || c.cancelled())
+                        .read(kernel, copied.as_ref(), || c.cancelled())
                         .map_err(ReadError::Kernel)
                 }))
                 .unwrap_or(Err(ReadError::Panicked));
@@ -277,5 +364,18 @@ impl Workspace {
         self.cur.measure_job = Some(task);
         self.cur.work.start_recompute(after, wake);
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+fn fixed(t: &Target) -> bool {
+    matches!(t, Target::Vertex { .. } | Target::Center { .. })
+}
+
+fn feature_of(t: &Target) -> FeatureId {
+    match t {
+        Target::Vertex { feature, .. }
+        | Target::Center { feature, .. }
+        | Target::Edge { feature, .. } => *feature,
+        Target::Face(p) => p.feature,
     }
 }

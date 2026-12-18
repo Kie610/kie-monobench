@@ -69,12 +69,14 @@ impl Workspace {
         // 面を 1 つ選んだ時は、そのボディの体積・表面積・外形・重心と、材料があれば質量も出す
         // (状態の帯より見やすい所に)。選んだ面の面積も形そのもので求める。曲線の辺を 1 つ選んだ時は、
         // 辺の長さを形そのもので求める(網の折れ線は弦の分だけ短い)
+        // 2 つ選んだ時は、最短を形そのもので詰める。裏の計算を使う時は仕事で詰めた値を後から受け取り
+        // (受け取るまでは網の値と注)、使わない時はその場でカーネルに聞く
         let key = self.measure_key();
-        let body = if self.win.background {
-            self.measure_body_request(key)
+        let kernel = self.cur.work.kernel().clone();
+        let (body, exact) = if self.win.background {
+            (self.measure_body_request(key), false)
         } else {
-            let kernel = self.cur.work.kernel();
-            key.and_then(|k| k.read(kernel.as_ref(), || false).ok().flatten())
+            (key.as_ref().and_then(|k| k.read_now(kernel.as_ref())), true)
         };
         let Some(m) = &mut self.cur.measure else {
             return;
@@ -85,12 +87,17 @@ impl Workspace {
             m.generation = generation;
         }
         m.unit = kmb_core::display_unit();
-        m.report = measure::measure(
+        let exact = exact.then(|| measure::Exact {
+            kernel: kernel.as_ref(),
+            bodies: self.cur.scene.key(),
+        });
+        m.report = measure::measure_exact(
             &self.cur.scene,
             &m.picks,
             m.basis,
             self.win.layout.measure_xyz,
             body,
+            exact.as_ref(),
         );
     }
 
@@ -400,7 +407,11 @@ impl Workspace {
                         if waiting {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spinner();
-                                ui.label(words.t("view-measure-job-running"));
+                                ui.label(words.t(if two {
+                                    "view-measure-job-shortest"
+                                } else {
+                                    "view-measure-job-running"
+                                }));
                                 if ui.button(words.t("view-measure-job-cancel")).clicked() {
                                     clear = true;
                                 }

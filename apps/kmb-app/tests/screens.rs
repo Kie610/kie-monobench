@@ -1948,6 +1948,77 @@ fn write_view3d_screens() {
     s.write(&dir, "95-基準部品の断面");
 }
 
+/// 中心 (0, 0, 5)・半径 10 の球と、球の中心から 8° の向きに 12 離れた面を持つ板(隙間 2)。
+fn sphere_and_plate_document() -> kmb_core::Document {
+    use kmb_samples::sample::{DocBuilder, SketchBuilder};
+    let mut b = DocBuilder::new();
+    let mut s = SketchBuilder::zx();
+    let c = s.fixed_point(5.0, 0.0);
+    let (p0, p1) = (s.fixed_point(15.0, 0.0), s.fixed_point(-5.0, 0.0));
+    s.arc(c, p0, p1);
+    s.line(p1, p0);
+    let half = b.feature("cad.sketch@1", "半円", s.build());
+    b.feature(
+        "solid.revolve@1",
+        "球",
+        serde_json::json!({"profile": half, "axis": {"kind": "sketch_x"}, "angle": "360 deg"}),
+    );
+    let turn = 8.0_f64.to_radians();
+    let (n, t) = ([turn.cos(), turn.sin()], [-turn.sin(), turn.cos()]);
+    let at = |d: f64, w: f64| [n[0] * d + t[0] * w, n[1] * d + t[1] * w];
+    let mut s = SketchBuilder::xy();
+    let corners = [
+        at(12.0, -15.0),
+        at(12.0, 15.0),
+        at(17.0, 15.0),
+        at(17.0, -15.0),
+    ]
+    .map(|p| s.fixed_point(p[0], p[1]));
+    for i in 0..4 {
+        s.line(corners[i], corners[(i + 1) % 4]);
+    }
+    let rect = b.feature("cad.sketch@1", "板の輪郭", s.build());
+    b.feature(
+        "solid.extrude@1",
+        "板",
+        serde_json::json!({"profile": rect, "distance": "10 mm"}),
+    );
+    b.finish("球と板")
+}
+
+/// 確かめること: 計測で球と平らな面を選んだ時の窓の行(最短の距離・精度の注)と寸法の線。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT に計測の窓の写真を書く(目で見る確かめ)"]
+fn write_measure_shortest_screens() {
+    let Ok(dir) = std::env::var("JC_SCREENS_OUT") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Screen::new(Workspace::new(
+        sphere_and_plate_document(),
+        None,
+        kmb_bundle::modules(),
+    ));
+    // 球の後ろの上から、板の球に向く面を見る
+    s.h.state_mut().set_view(-172.0, 50.0);
+    s.settle();
+    let batch =
+        s.h.state_mut()
+            .run_script("pick f2:side:e4\npick f4:side:e5 ctrl\nkey I\nuntil \"最短の距離\" 60s")
+            .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        s.h.step();
+        if let Some(result) = s.h.state_mut().script_result(batch) {
+            assert!(result.ok, "{}", result.report());
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 120, "計測の窓が出ない");
+    }
+    s.settle();
+    s.write(&dir, "計測-球と板の最短");
+}
+
 /// 写真 103: AI が変えた所。Claude が MCP で幅を変えた直後の画面で、変えた
 /// 機能がタイムラインとブラウザで、そのボディが 3D のビューで光り、下の帯に道具の名前が出る。
 #[test]

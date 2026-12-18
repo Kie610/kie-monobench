@@ -594,6 +594,9 @@ pub enum Facts {
     Body(Box<BodyFacts>),
     /// 曲線の辺を 1 つ選んだ時の、辺の長さ(mm。[`Facts::edge`])
     EdgeLength(f64),
+    /// 2 つ選んだ時の、形そのもので詰めた最短(距離 mm・こちらの点・相手の点)。呼ぶ側が同じ 2 つと網で
+    /// [`refine`] した値(画面は裏の計算の仕事で求めて後から渡す)
+    Shortest(f64, P, P),
 }
 
 impl Facts {
@@ -614,7 +617,7 @@ impl Facts {
     fn body(&self) -> Option<&BodyFacts> {
         match self {
             Facts::Body(b) => Some(b.as_ref()),
-            Facts::EdgeLength(_) => None,
+            Facts::EdgeLength(_) | Facts::Shortest(..) => None,
         }
     }
 }
@@ -640,7 +643,8 @@ pub fn measure(
 }
 
 /// [`measure`] の、2 つ選んだ時の最短を形そのもの(`exact` のカーネル)で詰める形。詰められない時
-/// (対応していないカーネル、網だけのボディなど)は網で測り、精度の注を付ける。
+/// (対応していないカーネル、網だけのボディなど)は網で測り、精度の注を付ける。呼ぶ側が詰めた最短を
+/// `facts`([`Facts::Shortest`])で渡した時は、カーネルに聞かずにそれを使う。
 pub fn measure_exact(
     scene: &(impl Meshes + ?Sized),
     picks: &[Target],
@@ -657,7 +661,10 @@ pub fn measure_exact(
         let Some(min) = closest(a, b) else {
             return Report::default();
         };
-        let found = exact.and_then(|e| refine(e, scene, [*ta, *tb], [a, b], min));
+        let found = match &facts {
+            Some(Facts::Shortest(d, p, q)) => Some((*d, *p, *q)),
+            _ => exact.and_then(|e| refine(e, scene, [*ta, *tb], [a, b], min)),
+        };
         return compare_from(a, b, basis, xyz_rows, found.unwrap_or(min), found.is_some());
     }
     let geos: Vec<Geo> = resolved.into_iter().map(|(_, g)| g).collect();
