@@ -546,7 +546,7 @@ fn mismatch(c: &Cylinder, size: &Size, near: &Size) -> Option<String> {
 pub use kmb_cad::cylinder::{Cylinder, cylinder_of};
 
 /// 平らな面を選んだ時の案内。ねじ穴は穴の機能で作る。
-pub const FLAT_FACE: &str = "平らな面にはねじを付けられません。平らな面にねじ穴をあける時は、穴の機能で「ねじ穴のタイプ」をねじ穴にしてください";
+pub const FLAT_FACE: &str = "平らな面にはねじを付けられません(ねじは円筒の面に付けます)。平らな面にねじ穴をあける時は、穴の機能で「ねじ穴のタイプ」をねじ穴にしてください";
 
 /// ねじを付ける円筒の面。平らな面なら、穴の機能でねじ穴を作る道を案内する。
 fn thread_cylinder(
