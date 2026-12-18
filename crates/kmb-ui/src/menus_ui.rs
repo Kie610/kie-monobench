@@ -473,19 +473,42 @@ impl Workspace {
             })
             .collect();
         self.cur.scene.set_face_looks(faces);
-        // ねじの陰影(ねじ・ねじ穴の機能の印を、そのボディの最後の機能へ)
+        // ねじの陰影(ねじ・ねじ穴の機能の印を、そのボディと、同じ形を置き直したボディの最後の機能へ)
+        let shown: Vec<kmb_interchange::ShownBody> = self
+            .visible_bodies()
+            .into_iter()
+            .map(|(last, h)| (last, h, kmb_core::body_root(data, &self.win.registry, last)))
+            .collect();
+        let marks: Vec<(
+            FeatureId,
+            Option<kmb_core::ShapeHandle>,
+            kmb_interchange::ThreadMarks,
+        )> = data
+            .features
+            .iter()
+            .filter(|f| !f.suppressed)
+            .filter_map(|f| {
+                let marks = self
+                    .output(f.id, kmb_interchange::THREAD_MARKS_OUTPUT)
+                    .and_then(<kmb_interchange::ThreadMarks as kmb_core::Payload>::from_value)?;
+                let made = match self.output(f.id, "body") {
+                    Some(kmb_core::Value::Shape(h)) => Some(*h),
+                    _ => None,
+                };
+                Some((
+                    kmb_core::body_root(data, &self.win.registry, f.id),
+                    made,
+                    marks,
+                ))
+            })
+            .collect();
+        let sources: Vec<kmb_interchange::MarkSource<'_>> =
+            marks.iter().map(|(r, h, m)| (*r, *h, m)).collect();
         let mut threads = kmb_ui_view3d::view3d::ThreadMarks::new();
-        for f in data.features.iter().filter(|f| !f.suppressed) {
-            let Some(marks) = self
-                .output(f.id, kmb_interchange::THREAD_MARKS_OUTPUT)
-                .and_then(<kmb_interchange::ThreadMarks as kmb_core::Payload>::from_value)
-            else {
-                continue;
-            };
-            let root = kmb_core::body_root(data, &self.win.registry, f.id);
-            if let Some(&(last, _)) = roots.iter().find(|r| r.1 == root) {
-                threads.entry(last).or_default().extend(marks.marks);
-            }
+        for (last, m) in
+            kmb_interchange::marks_by_body(self.cur.work.kernel().as_ref(), &shown, &sources)
+        {
+            threads.entry(last).or_default().extend(m);
         }
         self.cur.scene.set_thread_marks(threads);
         self.cur.scene.set_lamps(kmb_render::lamp::lamps_of(

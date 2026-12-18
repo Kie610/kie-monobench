@@ -22,6 +22,7 @@ use std::sync::Arc;
 mod look_inherit_tests;
 mod mech_link_tests;
 mod motion_tests;
+mod occurrence_places_tests;
 mod occurrence_tests;
 mod path_joint_tests;
 mod ring_tests;
