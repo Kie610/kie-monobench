@@ -26,7 +26,7 @@ fn half_ring(b: &mut DocBuilder, outer: f64, inner: f64) -> kmb_core::FeatureId 
     b.feature(kmb_sketch::SKETCH, "半円", s.build())
 }
 
-fn sphere_from(outer: f64, inner: f64) -> Document {
+pub(crate) fn sphere_from(outer: f64, inner: f64) -> Document {
     let mut b = DocBuilder::new();
     let s = half_ring(&mut b, outer, inner);
     b.feature(
