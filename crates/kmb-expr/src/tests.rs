@@ -340,3 +340,27 @@ fn unitless_numbers_are_told_apart_by_how_they_are_used() {
         Err(ExprError::UnknownName(_))
     ));
 }
+
+/// 単位の換算の誤差で、ちょうど整数になるはずの値の丸めが 1 つずれない
+#[test]
+fn rounding_snaps_values_that_are_integers_up_to_conversion_error() {
+    let v = |src: &str| ev(src).unwrap().value;
+    // 76.2 / 25.4 は f64 では 3 よりわずかに大きい
+    assert_eq!(v("ceil(3 in / 1 in)"), 3.0);
+    assert_eq!(v("floor(3 in / 1 in)"), 3.0);
+    assert_eq!(v("round(3 in / 1 in)"), 3.0);
+    assert_eq!(v("floor(0.3 / 0.1)"), 3.0);
+    assert_eq!(v("ceil(0.7 / 0.1)"), 7.0);
+    // ちょうど半分は今まで通り 0 から遠い方へ
+    assert_eq!(v("round(2.5)"), 3.0);
+    assert_eq!(v("round(-2.5)"), -3.0);
+    assert_eq!(v("round(5 in / 2 in)"), 3.0);
+    // はっきり整数でない値は寄せずに丸める
+    assert_eq!(v("ceil(2.9999)"), 3.0);
+    assert_eq!(v("floor(2.9999)"), 2.0);
+    assert_eq!(v("floor(3.0001)"), 3.0);
+    assert_eq!(v("ceil(3.0001)"), 4.0);
+    assert_eq!(v("round(2.4999)"), 2.0);
+    assert_eq!(v("ceil(0.000001)"), 1.0);
+    assert_eq!(v("floor(-0.000001)"), -1.0);
+}
