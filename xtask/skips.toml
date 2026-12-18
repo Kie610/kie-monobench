@@ -119,6 +119,7 @@ draft_tilts_side_faces_about_the_neutral_plane = "truck の回(面の置き換�
 edited_faces_keep_their_names_so_sketches_stay_on_them = "truck の回(面の置き換えに使う箱の積)"
 replace_face_moves_a_face_onto_another_plane = "truck の回(面の置き換えに使う箱の積)"
 the_tangent_chain_opens_the_faces_joined_smoothly = "truck の回(シェル)"
+shell_of_a_body_refuses_when_the_closed_void_is_not_made = "truck の回(シェル)"
 a_loft_joins_a_square_to_a_circle_and_refuses_sections_on_one_plane = "truck の回(ロフト)"
 a_loft_of_sections_with_holes_stays_hollow = "truck の回(ロフト)"
 a_bevel_gear_body_is_a_frustum_toward_the_apex_with_a_boss = "truck の回(ロフト。対応していない誤りだけ確かめる)"
