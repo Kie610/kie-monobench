@@ -356,3 +356,57 @@ fn a_body_hidden_with_the_browser_body_eye_is_not_a_reference_in_the_sketch() {
     h.run();
     assert!(refs(&mut h) > 1, "出すと戻る");
 }
+
+/// 前の機能に、板の上面の上を通る線分を 1 本持つスケッチを置いた作業場。
+fn with_earlier_sketch_line(a: [f64; 2], b: [f64; 2]) -> Harness<'static, Workspace> {
+    let earlier = move |_: u64| {
+        let mut s = Sketch::default();
+        let p = s.add_point(a[0], a[1]);
+        let q = s.add_point(b[0], b[1]);
+        s.add_line(p, q);
+        (kmb_sketch::SKETCH, serde_json::to_value(&s).unwrap())
+    };
+    later_sketch_after(Some(&earlier), |_, _| {})
+}
+
+/// 別のスケッチの線を投影の道具で押すと、その線を写す(ボディの面の上にあっても、面の縁に
+/// 取り替えたり「もう写してあります」と断ったりしない)。
+#[test]
+fn a_line_of_another_sketch_is_projected_even_over_a_body_face() {
+    // 板の上面(ポケットとボスの無い所)の上を通る線と、板の外の線
+    for (a, b) in [
+        ([25.0, 34.0], [40.0, 34.0]),
+        ([-40.0, -20.0], [-25.0, -20.0]),
+    ] {
+        let mut h = with_earlier_sketch_line(a, b);
+        editor(h.state_mut()).set_tool(Tool::Project);
+        h.run();
+        click_at(&mut h, [(a[0] + b[0]) / 2.0, a[1]]);
+        h.run();
+        h.run();
+        let s = current_sketch(h.state());
+        let from_sketch: Vec<_> = s
+            .projections
+            .iter()
+            .filter(|p| matches!(p.source, kmb_sketch::ProjectionSource::Sketch { .. }))
+            .filter(|p| matches!(s.entity(p.entity), Some(kmb_sketch::Entity::Line { .. })))
+            .collect();
+        assert_eq!(
+            from_sketch.len(),
+            1,
+            "別のスケッチの線を写す: {:?}",
+            s.projections
+        );
+        assert_eq!(
+            projected_kinds(&h).0,
+            1,
+            "面の縁は写さない: {:?}",
+            s.projections
+        );
+        assert!(
+            editor(h.state_mut()).editor.notice.is_none(),
+            "{:?}",
+            editor(h.state_mut()).editor.notice
+        );
+    }
+}

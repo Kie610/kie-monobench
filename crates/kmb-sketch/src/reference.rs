@@ -115,6 +115,8 @@ pub fn body_edge_refs(
     for e in kernel.curve_edges(shape).unwrap_or_default() {
         out.extend(curve_refs(&e, feature, plane));
     }
+    // 平面に垂直な面の縁の円は、写すと重なる線にする(面の縁が欠けない)
+    out.extend(flat_circle_refs(kernel, feature, shape, plane));
     out
 }
 
@@ -164,6 +166,14 @@ pub(crate) fn curve_refs(
             shape: RefShape::Line(a, b),
         }];
     }
+    // 平面に垂直な面の上の曲線: 写すと 1 本の線に重なるので、その線にする
+    let local: Vec<P2> = pts.iter().map(|p| plane.to_local(*p)).collect();
+    if let Some((a, b)) = flat_span(&local, tol) {
+        return vec![RefItem {
+            source: source(),
+            shape: RefShape::Line(a, b),
+        }];
+    }
     // 円か: どの点も平面から同じ高さで、平面の上で 1 つの円に乗る(斜めの円は楕円になるので写さない)
     let n = plane.normal();
     let h0 = dot(sub(a3, plane.origin), n);
@@ -173,7 +183,6 @@ pub(crate) fn curve_refs(
     {
         return vec![];
     }
-    let local: Vec<P2> = pts.iter().map(|p| plane.to_local(*p)).collect();
     let k = local.len();
     if k < 3 {
         return vec![];
@@ -217,6 +226,98 @@ pub(crate) fn curve_refs(
 /// 曲がった辺の折れ線が直線・円に乗っているとみなす外れの、辺の大きさに対する比。カーネルの折れ線は
 /// 曲線の上の点なので、丸めの誤差より大きく、作図の寸法の桁より十分小さい値にする。
 const CURVE_FIT: f64 = 1e-7;
+
+/// 平面へ写した点 `pts` がどれも 1 本の直線から `tol` 以内に乗るなら、その両端(写した長さが 0 なら `None`)。
+/// 平面に垂直な面の上の曲線は、写すとこの線に重なる。
+fn flat_span(pts: &[P2], tol: f64) -> Option<(P2, P2)> {
+    let d2 = |p: P2, q: P2| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let far = |from: P2| {
+        pts.iter()
+            .copied()
+            .max_by(|a, b| d2(from, *a).total_cmp(&d2(from, *b)))
+    };
+    let p = far(*pts.first()?)?;
+    let q = far(p)?;
+    let len = d2(p, q);
+    if len < 1e-6 {
+        return None;
+    }
+    let u = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for r in pts {
+        let v = [r[0] - p[0], r[1] - p[1]];
+        if (v[0] * u[1] - v[1] * u[0]).abs() > tol {
+            return None;
+        }
+        let t = v[0] * u[0] + v[1] * u[1];
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    let at = |t: f64| [p[0] + u[0] * t, p[1] + u[1] * t];
+    Some((at(lo), at(hi)))
+}
+
+/// 軸が平面に平行な円・円弧の辺(平面に垂直な面の上にある)を写すと重なる線の両端。円弧の向きと
+/// 回る角から、法線と軸の両方に垂直な向きの上の、いちばん手前と奥を求める。
+fn flat_arc_span(
+    e: &kmb_core::EdgeInfo,
+    arc: &kmb_core::ArcEdge,
+    plane: &Plane,
+) -> Option<(P2, P2)> {
+    let n = plane.normal();
+    let d = kmb_core::kernel::cross(n, arc.axis);
+    let dl = dot(d, d).sqrt();
+    if dl < 1e-9 {
+        return None;
+    }
+    let d = [d[0] / dl, d[1] / dl, d[2] / dl];
+    let al = dot(arc.axis, arc.axis).sqrt();
+    let axis = [arc.axis[0] / al, arc.axis[1] / al, arc.axis[2] / al];
+    let s = sub(e.a, arc.center);
+    let w = kmb_core::kernel::cross(axis, s);
+    // 始点から角 t 回った点の、向き d の上の位置は A cos t + B sin t
+    let (ca, cb) = (dot(s, d), dot(w, d));
+    let along = |t: f64| ca * t.cos() + cb * t.sin();
+    let sweep = arc.sweep;
+    let full =
+        (sweep.abs() - std::f64::consts::TAU).abs() < 1e-6 || sweep.abs() > std::f64::consts::TAU;
+    let (lo, hi) = if full {
+        let r = ca.hypot(cb);
+        (-r, r)
+    } else {
+        let (t0, t1) = if sweep >= 0.0 {
+            (0.0, sweep)
+        } else {
+            (sweep, 0.0)
+        };
+        let mut ts = vec![t0, t1];
+        // 端のほか、いちばん手前・奥になる角(A cos t + B sin t の山と谷)が範囲に入れば足す
+        let peak = cb.atan2(ca);
+        for k in -3..=3 {
+            let t = peak + k as f64 * std::f64::consts::PI;
+            if t > t0 && t < t1 {
+                ts.push(t);
+            }
+        }
+        let vals: Vec<f64> = ts.into_iter().map(along).collect();
+        (
+            vals.iter().copied().fold(f64::INFINITY, f64::min),
+            vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    if hi - lo < 1e-6 {
+        return None;
+    }
+    let at = |t: f64| {
+        plane.to_local([
+            arc.center[0] + d[0] * t,
+            arc.center[1] + d[1] * t,
+            arc.center[2] + d[2] * t,
+        ])
+    };
+    Some((at(lo), at(hi)))
+}
 
 fn refs_of(
     kernel: &dyn Kernel,
@@ -333,6 +434,43 @@ fn refs_of(
                 });
             }
         }
+    }
+    out
+}
+
+/// 軸がスケッチの平面に平行な円・円弧の辺(平面に垂直な面の縁)を、写すと重なる線と中心の点にする。
+/// 面の縁を写す時と、投影の道具で押す先に使う。シルエットの元([`body_refs`])には入れない(外形の
+/// 参照番号を変えない)。
+pub fn flat_circle_refs(
+    kernel: &dyn Kernel,
+    feature: FeatureId,
+    shape: ShapeHandle,
+    plane: &Plane,
+) -> Vec<RefItem> {
+    let n = plane.normal();
+    let mut out = Vec::new();
+    for e in kernel.arc_edges(shape).unwrap_or_default() {
+        let Some(arc) = e.arc else { continue };
+        if dot(arc.axis, n).abs() > 1e-6 * dot(arc.axis, arc.axis).sqrt() {
+            continue;
+        }
+        let Some((a, b)) = flat_arc_span(&e, &arc, plane) else {
+            continue;
+        };
+        out.push(RefItem {
+            source: ProjectionSource::Edge {
+                feature,
+                faces: e.faces.clone(),
+            },
+            shape: RefShape::Line(a, b),
+        });
+        out.push(RefItem {
+            source: ProjectionSource::Center {
+                feature,
+                faces: e.faces,
+            },
+            shape: RefShape::Point(plane.to_local(arc.center)),
+        });
     }
     out
 }
