@@ -1944,6 +1944,8 @@ mod project_tests;
 #[cfg(test)]
 mod redefine_tests;
 #[cfg(test)]
+mod reopen_timeline_tests;
+#[cfg(test)]
 mod sketch_aids_tests;
 #[cfg(test)]
 mod space_view_tests;
