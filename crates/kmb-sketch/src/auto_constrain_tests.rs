@@ -250,3 +250,87 @@ fn a_drawing_of_a_hundred_lines_is_handled() {
     // 位置の基準が無いので、長方形ごとに位置の 2 だけ残る
     assert_eq!(r.dof_after, 2 * 25);
 }
+
+/// 式 `a` の値(mm)を返す読み手。
+fn param_a(a: f64) -> impl Fn(&str) -> Option<kmb_core::Quantity> {
+    move |name: &str| (name == "a").then(|| kmb_core::Quantity::mm(a))
+}
+
+/// 原点からの横の寸法をパラメータ `a`(今は 0)で決めた点 1 つ。縦は自由で、今はたまたま 0。
+fn point_placed_by_a_parameter() -> (Sketch, EntityId, EntityId) {
+    let mut s = Sketch::default();
+    let origin = s.add_projection(&origin_ref(&kmb_core::Plane::XY));
+    let p = s.add_point(0.0, 0.0);
+    s.add_constraint(K::HorizontalDistance {
+        a: origin,
+        b: p,
+        value: "a".into(),
+    });
+    (s, origin, p)
+}
+
+// 確かめること: パラメータの式で置いた点は、値が 0 で原点に重なっていても、自動の拘束で
+// 原点との一致を付けない。付けた後にパラメータを 10 にすると、点は x = 10 へ動く。
+#[test]
+fn a_point_placed_by_a_zero_parameter_is_not_tied_to_the_origin() {
+    let (s, origin, p) = point_placed_by_a_parameter();
+    let values = crate::dimension_values(&s, &param_a(0.0)).unwrap();
+    let sol = solve(&s, &values).unwrap();
+    let r = auto_constrain(
+        &s,
+        &sol,
+        &values,
+        &AutoOptions {
+            datum: Some(origin),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !r.suggestions.iter().any(|x| matches!(
+            x.kind,
+            K::Coincident { a, b } if [a, b].contains(&p) && [a, b].contains(&origin)
+        )),
+        "{:#?}",
+        r.suggestions
+    );
+    eprintln!("DBG {:#?} {:?}", r.suggestions, sol.status);
+    let t = apply_suggestions(&s, &sol, &r.suggestions);
+    let values = crate::dimension_values(&t, &param_a(10.0)).unwrap();
+    let moved = solve(&t, &values).unwrap();
+    assert!(
+        (moved.points[&p][0] - 10.0).abs() < 1e-6,
+        "{:?} {:?}",
+        moved.points[&p],
+        moved.status
+    );
+}
+
+// 確かめること: 両方の座標を式で置いた点(どちらも 0)も、原点との一致を足さず、値を変えると動く。
+#[test]
+fn a_point_with_both_coordinates_from_parameters_moves_when_they_change() {
+    let (mut s, origin, p) = point_placed_by_a_parameter();
+    s.add_constraint(K::VerticalDistance {
+        a: origin,
+        b: p,
+        value: "a".into(),
+    });
+    let values = crate::dimension_values(&s, &param_a(0.0)).unwrap();
+    let sol = solve(&s, &values).unwrap();
+    let r = auto_constrain(&s, &sol, &values, &AutoOptions::default()).unwrap();
+    assert!(
+        r.suggestions
+            .iter()
+            .all(|x| !matches!(x.kind, K::Coincident { .. })),
+        "{:#?}",
+        r.suggestions
+    );
+    let t = apply_suggestions(&s, &sol, &r.suggestions);
+    let values = crate::dimension_values(&t, &param_a(5.0)).unwrap();
+    let moved = solve(&t, &values).unwrap();
+    assert!(
+        (moved.points[&p][0] - 5.0).abs() < 1e-6 && (moved.points[&p][1] - 5.0).abs() < 1e-6,
+        "{:?}",
+        moved.points[&p]
+    );
+}
