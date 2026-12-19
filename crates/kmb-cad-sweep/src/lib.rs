@@ -12,6 +12,8 @@ use kmb_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+mod walls;
+
 pub const SWEEP: &str = "solid.sweep@1";
 pub const LOFT: &str = "solid.loft@1";
 /// 輪郭 → 経路をクリックで選んでスイープを作る操作(ツールバーの「スイープ」)。
@@ -248,6 +250,10 @@ impl Feature for Sweep {
             })?
             .resolve(ctx, "経路")?;
         let (twist, scale) = self.shape(ctx)?;
+        // 行きと帰りの壁が交わる形は、カーネルが交わった面のまま返すので作る前に断る
+        if let Some(why) = walls::crossing(&profile, &path, twist, scale) {
+            return Err(EvalError::InvalidData(why));
+        }
         finish(
             ctx,
             Recipe::Sweep {
