@@ -189,6 +189,8 @@ pub(crate) struct DocState {
     pub(crate) measure_job: Option<measure_ui::BodyReadTask>,
     /// 断面で切って見る平面(開いている時だけ。M48)
     pub(crate) section: Option<section_ui::SectionView>,
+    /// 断面を今回開く前に覚えていた物(取り消しで戻す。初めて開いた時は無し)
+    pub(crate) section_before: Option<section_ui::SectionView>,
     /// キャンバス内レンダリング(レンダリングの作業空間で押している時だけ)
     pub(crate) canvas_render: Option<render_ui::CanvasRender>,
     /// アニメーションのストーリーボードの時刻と再生(作業空間「アニメーション」)
@@ -333,6 +335,7 @@ impl DocState {
             measure: None,
             measure_job: None,
             section: None,
+            section_before: None,
             canvas_render: None,
             anim: Default::default(),
             review: None,
