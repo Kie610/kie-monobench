@@ -135,15 +135,16 @@ pub(crate) fn augment_with_crossings(
             _ => false,
         })
         .collect();
-    let projected =
-        |s: &Sketch, r: &RefItem| s.projections.iter().any(|p| p.source.same(&r.source));
+    // 解いた位置で比べる(同じ名前の辺が幾つもある時は位置で見分ける)
+    let solved = s.clone();
+    let projected = |r: &RefItem| solved.projection_of(r).is_some();
     let before: BTreeSet<EntityId> = s.entities.iter().map(|e| e.id()).collect();
     // 点(原点・角・中心)を先に足し、辺の端はそれを使い回す
     if wants.points || wants.edges {
         for (r, near) in refs.iter().zip(&near_real) {
             if matches!(r.shape, RefShape::Point(_))
                 && (!near || r.source.datum_axis().is_some())
-                && !projected(sketch, r)
+                && !projected(r)
             {
                 let id = s.add_projection(r);
                 virtuals.insert(id, kind_of(&r.source));
@@ -152,7 +153,7 @@ pub(crate) fn augment_with_crossings(
     }
     if wants.edges {
         for r in refs {
-            if !matches!(r.shape, RefShape::Point(_)) && !projected(sketch, r) {
+            if !matches!(r.shape, RefShape::Point(_)) && !projected(r) {
                 let id = s.add_projection(r);
                 let kind = if r.source.sketch().is_some() {
                     Kind::SketchCurve
