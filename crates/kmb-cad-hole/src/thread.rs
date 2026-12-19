@@ -682,6 +682,67 @@ pub(crate) fn validate_modeled_size(size: Size) -> Result<(), String> {
 }
 
 /// 円筒の両端。出っ張りの端を優先し、両端が自由なら軸の正の側から始める。
+/// ねじの溝の始まりの向き(軸に直角)。円筒の面の端の閉じた辺の継ぎ目の点の向きを使う。継ぎ目は
+/// ボディと一緒に動くので、回して置いた軸や、回して写した軸でも、溝の始まりが軸の同じ所に来る
+/// (世界の向きで決めると、軸を回しても溝の始まりが回らない)。始まりの端 `start` の辺を先に見る。
+/// 継ぎ目の点が無ければ、軸に直角な世界の向きを使う。
+fn start_direction(
+    kernel: &dyn kmb_core::Kernel,
+    body: ShapeHandle,
+    face: &str,
+    c: &Cylinder,
+    start: P3,
+) -> Result<P3, EvalError> {
+    let across = |p: P3, center: P3| {
+        let d = k::sub(p, center);
+        let d = k::sub(d, k::scale(c.axis, k::dot(d, c.axis)));
+        (k::dot(d, d) > 1e-12).then(|| k::normalize(d))
+    };
+    let mut seams: Vec<(f64, P3)> = Vec::new();
+    for e in kernel.arc_edges(body).map_err(kernel_err)? {
+        let Some(arc) = e
+            .arc
+            .filter(|a| a.sweep.abs() > std::f64::consts::TAU - 1e-6)
+        else {
+            continue;
+        };
+        if e.faces[1] == face
+            && let Some(dir) = across(e.a, arc.center)
+        {
+            let gap = k::sub(arc.center, start);
+            seams.push((k::dot(gap, gap), dir));
+        }
+    }
+    if seams.is_empty() {
+        // 面取りと円筒の境のように平らな面を持たない端は、閉じた曲がった辺の始まりの点を使う
+        for e in kernel.curve_edges(body).map_err(kernel_err)? {
+            let closed = k::dot(k::sub(e.a, e.b), k::sub(e.a, e.b)) <= 1e-12;
+            if closed && e.faces.iter().any(|n| n == face) {
+                let t = k::dot(k::sub(e.a, c.center), c.axis);
+                let center = k::add(c.center, k::scale(c.axis, t));
+                if let Some(dir) = across(e.a, center) {
+                    let gap = k::sub(center, start);
+                    seams.push((k::dot(gap, gap), dir));
+                }
+            }
+        }
+    }
+    seams.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(seams.first().map_or_else(
+        || {
+            k::normalize(k::cross(
+                c.axis,
+                if c.axis[2].abs() < 0.9 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                },
+            ))
+        },
+        |s| s.1,
+    ))
+}
+
 fn modeled_ends(
     kernel: &dyn kmb_core::Kernel,
     body: ShapeHandle,
@@ -859,14 +920,7 @@ pub(crate) fn cut_modeled(
         length
     };
     let turns = (distance + p) / p;
-    let radial = k::normalize(k::cross(
-        axis,
-        if axis[2].abs() < 0.9 {
-            [0.0, 0.0, 1.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        },
-    ));
+    let radial = start_direction(kernel, body, face, &c, start)?;
     let origin = k::add(start, k::scale(axis, -p));
     let profile = k::Profile {
         plane: k::Plane {

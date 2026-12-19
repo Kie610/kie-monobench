@@ -145,3 +145,73 @@ fn arc_extend_ignores_an_intersection_within_endpoint_tolerance() {
         assert_eq!(serde_json::to_value(&s).unwrap(), before);
     }
 }
+
+/// 中心の長方形の対角線を、中心を通る線(もう 1 本の対角線)の所で切ると、切った端は元の中心の
+/// 点のまま残り、新しい点を作らない。隅の大きさを変えても、中心は長方形の中心に付いてくる(Claude 099)。
+#[test]
+fn trimming_a_line_through_the_center_keeps_the_center_point_as_the_end() {
+    let mut s = Sketch::default();
+    let l = s
+        .add_center_rectangle((None, [0.0, 0.0]), (None, [20.0, 10.0]))
+        .expect("中心の長方形");
+    let (diag, center) = s
+        .constraints
+        .iter()
+        .find_map(|c| match c.kind {
+            ConstraintKind::Midpoint { point, line } => Some((line, point)),
+            _ => None,
+        })
+        .expect("中心は対角線の中点");
+    let corner = |s: &Sketch, line: EntityId| match s.entity(line) {
+        Some(Entity::Line { a, .. }) => *a,
+        _ => unreachable!(),
+    };
+    let p = l.map(|line| corner(&s, line));
+    // もう 1 本の対角線(補助線)を、残りの 2 隅の間に引く
+    let other = s.add_line(p[1], p[3]);
+    s.set_construction(other, true);
+    let points_before = s
+        .entities
+        .iter()
+        .filter(|e| matches!(e, Entity::Point { .. }))
+        .count();
+    // 中心と隅 p[0] の間を押して切る
+    assert!(s.trim(diag, [-10.0, -5.0]));
+    let points_after = s
+        .entities
+        .iter()
+        .filter(|e| matches!(e, Entity::Point { .. }))
+        .count();
+    assert_eq!(points_after, points_before, "新しい点を作らない");
+    let piece = s.entities.iter().find_map(|e| match e {
+        Entity::Line { id, a, b, .. }
+            if e.is_construction() && *id != other && (*a == center || *b == center) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    });
+    assert!(
+        piece.is_some(),
+        "残した片の端が元の中心の点: {:?}",
+        s.entities
+    );
+    // 幅と高さを変えても、中心は長方形の中心に付いてくる
+    s.add_constraint(ConstraintKind::Fix { point: p[0] });
+    let w = s.add_constraint(ConstraintKind::Length {
+        line: l[0],
+        value: "30 mm".into(),
+    });
+    let h = s.add_constraint(ConstraintKind::Length {
+        line: l[1],
+        value: "16 mm".into(),
+    });
+    let sol = solve(&s, &std::collections::HashMap::from([(w, 30.0), (h, 16.0)])).unwrap();
+    let (a, c) = (sol.points[&p[0]], sol.points[&p[2]]);
+    let m = sol.points[&center];
+    let mid = [(a[0] + c[0]) / 2.0, (a[1] + c[1]) / 2.0];
+    assert!(
+        (m[0] - mid[0]).hypot(m[1] - mid[1]) < 1e-6,
+        "中心が浮かない: 中心 {m:?} 長方形の中心 {mid:?}"
+    );
+}

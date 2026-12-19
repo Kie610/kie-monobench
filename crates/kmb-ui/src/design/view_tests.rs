@@ -586,6 +586,69 @@ fn the_section_button_opens_the_panel_and_esc_closes_it() {
 }
 
 #[test]
+fn ok_on_the_section_panel_ends_the_cut_and_keeps_the_plane_for_next_time() {
+    // 断面を見終えて OK を押すと、切り口が消えて普段の見え方に戻る。置いた平面と位置は
+    // 次に開く時の始まりに覚える。取り消し(Esc も)は今回の変更を捨てて切り口を消す
+    let part = kmb_samples::reference_part();
+    let mut ws = Workspace::new(part.doc, None, reg());
+    ws.clear_selection();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
+    h.run();
+    let open = |h: &mut Harness<'static, Workspace>| {
+        h.get_all_by_label("断面解析").next().unwrap().click();
+        h.run();
+        h.run();
+        assert!(h.state().cur.scene.section.is_some(), "3D のビューに渡る");
+    };
+    open(&mut h);
+    h.get_by_label("YZ 平面").click();
+    h.run();
+    h.run();
+    let kept = h.state().cur.section.clone().unwrap();
+    h.get_by_label("OK").click();
+    h.run();
+    h.run();
+    assert!(!h.state().is_sectioning());
+    assert!(h.state().cur.scene.section.is_none(), "OK で普段の見え方");
+    // 開き直すと OK の時の平面から。ZX 平面に替えて取り消すと、切り口は消え、平面は YZ のまま
+    open(&mut h);
+    assert_eq!(h.state().cur.section.as_ref(), Some(&kept));
+    h.get_by_label("ZX 平面").click();
+    h.run();
+    h.run();
+    h.get_by_label("取り消し").click();
+    h.run();
+    h.run();
+    assert!(!h.state().is_sectioning());
+    assert!(
+        h.state().cur.scene.section.is_none(),
+        "取り消しでも普段の見え方"
+    );
+    let mut closed = kept.clone();
+    closed.open = false;
+    assert_eq!(
+        h.state().cur.section.as_ref(),
+        Some(&closed),
+        "今回の変更は捨てる"
+    );
+    // OK の無い初めての断面を Esc でやめると、何も残さない(次は ZX 平面の真ん中から)
+    let mut ws = Workspace::new(kmb_samples::reference_part().doc, None, reg());
+    ws.clear_selection();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
+    h.run();
+    open(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.run();
+    assert!(h.state().cur.scene.section.is_none());
+    assert!(h.state().cur.section.is_none(), "取り消しは何も残さない");
+}
+
+#[test]
 fn window_and_crossing_boxes_pick_differently() {
     // U30: 左から右は全部入った物、右から左はかかった物
     let part = kmb_samples::reference_part();

@@ -224,3 +224,60 @@ fn dragging_one_slot_center_with_the_mouse_leaves_the_other_center() {
     );
     assert_eq!(h.state().report().error_count(), 0);
 }
+
+/// 中心から描いた長方形の中心を引くと、大きさを保って長方形ごと動く(Claude 098)。
+#[test]
+fn dragging_the_center_of_a_center_rectangle_moves_the_whole_rectangle() {
+    let mut h = empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::CenterRectangle);
+    h.run();
+    click_at(&mut h, [3.13, 8.07]);
+    click_at(&mut h, [9.21, 11.03]);
+    press_key(&mut h, egui::Key::Escape);
+    assert_eq!(editor(h.state_mut()).editor.tool, Tool::Select);
+    let s = current_sketch(h.state());
+    let center = s
+        .constraints
+        .iter()
+        .find_map(|c| match c.kind {
+            ConstraintKind::Midpoint { point, .. } => Some(point),
+            _ => None,
+        })
+        .expect("中心は対角線の中点");
+    let size = |sol: &kmb_sketch::Solution| {
+        let pts: Vec<[f64; 2]> = s
+            .entities
+            .iter()
+            .filter_map(|e| match e {
+                kmb_sketch::Entity::Line { a, .. } if !e.is_construction() => Some(sol.points[a]),
+                _ => None,
+            })
+            .collect();
+        let span = |k: usize| {
+            pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max)
+                - pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min)
+        };
+        [span(0), span(1)]
+    };
+    let before = solved(h.state());
+    let tf = editor(h.state_mut()).view.last.clone().unwrap();
+    let at = tf.to_screen(before.points[&center]);
+    drag_px(
+        &mut h,
+        at,
+        at + egui::vec2(40.0, -30.0),
+        egui::Modifiers::NONE,
+    );
+    let after = solved(h.state());
+    let (was, now) = (before.points[&center], after.points[&center]);
+    assert!(
+        (now[0] - was[0]).hypot(now[1] - was[1]) > 1.0,
+        "中心が動く: {was:?} → {now:?}"
+    );
+    let (a, b) = (size(&before), size(&after));
+    assert!(
+        (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6,
+        "大きさは変わらない: {a:?} → {b:?}"
+    );
+    assert_eq!(h.state().report().error_count(), 0);
+}

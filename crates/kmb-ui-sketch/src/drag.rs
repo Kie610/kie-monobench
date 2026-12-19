@@ -484,4 +484,59 @@ mod tests {
         let g = grab(&s, &sol, &BTreeSet::new(), [5.0, 0.0], 0.5).expect("線");
         assert_eq!(g.blocked, Some(STUCK));
     }
+
+    /// 中心から描いた長方形の中心を引くと、大きさを保って長方形ごと動く(Claude 098)。
+    /// 中心は補助線の対角線の中点に拘束されている。寸法の付いていない辺も、引く前の長さを保つ。
+    #[test]
+    fn dragging_the_center_of_a_center_rectangle_moves_it_without_resizing() {
+        let mut s = Sketch::default();
+        let lines = s
+            .add_center_rectangle((None, [0.0, 0.0]), (None, [20.0, 10.0]))
+            .expect("中心の長方形");
+        let values = HashMap::new();
+        let sol = kmb_sketch::solve(&s, &values).unwrap();
+        let center = s
+            .entities
+            .iter()
+            .find_map(|e| match e {
+                Entity::Point { id, .. } if sol.points[id] == [0.0, 0.0] => Some(*id),
+                _ => None,
+            })
+            .expect("中心の点");
+        let g = grab(&s, &sol, &BTreeSet::new(), [0.0, 0.0], 0.5).expect("中心を掴む");
+        assert_eq!(g.point, Some(center), "中心の点を掴む");
+        assert_eq!(g.blocked, None);
+        let mut start = s.clone();
+        start.adopt_solution(&sol);
+        let mut last: Option<Solution> = None;
+        // 少しずつ引く(画面のドラッグと同じく前のフレームの解から続ける)
+        for k in 1..=10 {
+            let w = [k as f64 * 0.7, k as f64 * 0.4];
+            let moved = g.moved(&start, w);
+            let got = kmb_sketch::solve_dragging(&start, &moved, &values, &g.held, last.as_ref())
+                .expect("解ける");
+            last = Some(got);
+        }
+        let got = last.unwrap();
+        let c = got.points[&center];
+        assert!(
+            (c[0] - 7.0).abs() < 1e-3 && (c[1] - 4.0).abs() < 1e-3,
+            "中心がついてくる: {c:?}"
+        );
+        let corners: Vec<[f64; 2]> = lines
+            .iter()
+            .map(|l| match s.entity(*l) {
+                Some(Entity::Line { a, .. }) => got.points[a],
+                _ => unreachable!(),
+            })
+            .collect();
+        let xs = corners.iter().map(|p| p[0]);
+        let ys = corners.iter().map(|p| p[1]);
+        let w = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
+        let h = ys.clone().fold(f64::MIN, f64::max) - ys.fold(f64::MAX, f64::min);
+        assert!(
+            (w - 40.0).abs() < 1e-3 && (h - 20.0).abs() < 1e-3,
+            "大きさは変わらない: 幅 {w} 高さ {h} 隅 {corners:?}"
+        );
+    }
 }

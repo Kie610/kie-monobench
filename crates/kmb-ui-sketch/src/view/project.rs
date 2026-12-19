@@ -26,16 +26,18 @@ pub(crate) struct BodyMesh {
 }
 
 /// 投影の道具で `w` を押すと写す物(面の縁・シルエット・ボディの辺と角)と、そのボディ。
-/// `hit` は押した所にある写した物のボディ(角や辺の上なら)。面・辺・点を写す時に角や辺の
-/// 上を押したなら、それ自体を写すので空を返す。
+/// `part` は押した所に写せる物(ボディの角や辺、別のスケッチの線、原点など)があるか、`feature` は
+/// 押した所にある写した物のボディ。面・辺・点を写す時に写せる物の上を押したなら、それ自体を写すので
+/// 空を返す(別のスケッチの線はボディを持たないが、下の面の縁に取り替えない)。
 pub(crate) fn project_items(
     pick: ProjectPick,
     refs: &[kmb_sketch::RefItem],
     bodies: &[BodyMesh],
-    hit: Option<(kmb_core::FeatureId, bool)>,
+    part: bool,
+    feature: Option<kmb_core::FeatureId>,
     w: [f64; 2],
 ) -> Vec<kmb_sketch::RefItem> {
-    if pick == ProjectPick::Parts && hit.is_some_and(|(_, part)| part) {
+    if pick == ProjectPick::Parts && part {
         return Vec::new();
     }
     // カーソルの真上に見える面(手前の面)
@@ -97,7 +99,7 @@ pub(crate) fn project_items(
                 .collect()
         }
         ProjectPick::Silhouette | ProjectPick::Body => {
-            let Some(f) = hit.map(|(f, _)| f).or(face.map(|(f, _, _)| f)) else {
+            let Some(f) = feature.or(face.map(|(f, _, _)| f)) else {
                 return Vec::new();
             };
             if pick == ProjectPick::Silhouette {

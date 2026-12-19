@@ -722,7 +722,7 @@ impl Workspace {
             } else if self.cur.measure.is_some() {
                 self.cur.measure = None;
             } else if self.is_sectioning() {
-                self.close_section();
+                self.cancel_section();
             } else if self.view_menu.candidates.is_some() {
                 self.view_menu.candidates = None;
             } else if self.leave_pick_field() {
