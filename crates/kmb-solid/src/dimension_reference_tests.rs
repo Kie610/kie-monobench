@@ -48,6 +48,11 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-4
 }
 
+/// 外形の箱の端が `b` か。truck は外形の箱の各軸の両側に 0.05 mm の余白を足す。
+fn near_box(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.06
+}
+
 /// 幅 `w`・高さ `h` の箱(奥行き 20)の右の面(法線 +X)に四角を置いて 3 mm 押し出す。幅と高さを
 /// 1 回の変更でまとめて変えても、押し出しは右の面の同じ所(下の角から同じ距離)に付いて来る。
 #[test]
@@ -105,7 +110,10 @@ fn a_sketch_on_a_face_stays_when_two_sizes_change_at_once() {
     let report = doc.recompute(&reg, &*k);
     assert_ok(&report);
     let (lo0, hi0) = k.bounds(body(&report, up)).unwrap();
-    assert!(near(lo0[0], 30.0) && near(hi0[0], 33.0), "{lo0:?} {hi0:?}");
+    assert!(
+        near_box(lo0[0], 30.0) && near_box(hi0[0], 33.0),
+        "{lo0:?} {hi0:?}"
+    );
     for (w, h) in [(40.0, 14.0), (25.0, 8.0)] {
         set_params(
             &mut doc,
@@ -115,12 +123,12 @@ fn a_sketch_on_a_face_stays_when_two_sizes_change_at_once() {
         assert_ok(&report);
         let (lo, hi) = k.bounds(body(&report, up)).unwrap();
         assert!(
-            near(lo[0], w) && near(hi[0], w + 3.0),
+            near_box(lo[0], w) && near_box(hi[0], w + 3.0),
             "幅 {w}・高さ {h}: 右の面から離れた {lo:?} {hi:?}"
         );
         for i in 1..3 {
             assert!(
-                near(lo[i], lo0[i]) && near(hi[i], hi0[i]),
+                near_box(lo[i], lo0[i]) && near_box(hi[i], hi0[i]),
                 "幅 {w}・高さ {h}: 右の面の上で位置がずれた {lo:?} {hi:?}(前 {lo0:?} {hi0:?})"
             );
         }
@@ -134,7 +142,7 @@ fn a_sketch_on_a_face_stays_when_two_sizes_change_at_once() {
 fn both_edges_between_two_faces_that_meet_twice_project_and_keep_their_side() {
     let k = TestKernel::new();
     if k.is_truck() {
-        kmb_contract::skip!("truck は円柱を横切る溝の切り取りで面が分かれ方が違う");
+        kmb_contract::skip!("truck は円の辺を返さない");
     }
     let reg = registry();
     let mut b = DocBuilder::new();
