@@ -804,15 +804,30 @@ impl Sketch {
                     return true;
                 }
                 let mut pieces = vec![];
+                // 切る所に既にある点(線の中点・線の上の点)は、そのまま片の端にする(Claude 099)
+                let mut kept = vec![];
                 if let Some(&(_, p, by)) = lo {
-                    let m = self.add_point(p[0], p[1]);
-                    self.attach(m, by);
+                    let m = self.cut_end(p, target, by, &mut kept);
                     pieces.push(self.add_line(a, m));
                 }
                 if let Some(&(_, p, by)) = hi {
-                    let m = self.add_point(p[0], p[1]);
-                    self.attach(m, by);
+                    let m = self.cut_end(p, target, by, &mut kept);
                     pieces.push(self.add_line(m, b));
+                }
+                // 中点の拘束は切ると外れるので、片が 1 本だけ残る時は、切り落とした側の元の端を
+                // 残した片の延長の上に保つ(中心の点が元の線から浮かない)
+                if let [piece] = pieces[..] {
+                    let gone = if lo.is_none() { a } else { b };
+                    let midpoint = self.constraints.iter().any(|c| {
+                        matches!(c.kind, K::Midpoint { point, line }
+                            if line == target && kept.contains(&point))
+                    });
+                    if midpoint {
+                        self.add_constraint(K::PointOnLine {
+                            point: gone,
+                            line: piece,
+                        });
+                    }
                 }
                 let constr = self.is_construction(target);
                 for p in &pieces {
@@ -850,10 +865,8 @@ impl Sketch {
                 }
                 // 押した所から反時計回りに最初の交点が残す円弧の始点、最後の交点が終点
                 let (s, e) = (angles[0], angles[angles.len() - 1]);
-                let ms = self.add_point(s.1[0], s.1[1]);
-                let me = self.add_point(e.1[0], e.1[1]);
-                self.attach(ms, s.2);
-                self.attach(me, e.2);
+                let ms = self.cut_end(s.1, target, s.2, &mut vec![]);
+                let me = self.cut_end(e.1, target, e.2, &mut vec![]);
                 let arc = self.add_arc(center, ms, me);
                 let constr = self.is_construction(target);
                 self.set_construction(arc, constr);
@@ -888,13 +901,11 @@ impl Sketch {
                 }
                 let mut pieces = vec![];
                 if let Some(&(_, p, by)) = lo {
-                    let m = self.add_point(p[0], p[1]);
-                    self.attach(m, by);
+                    let m = self.cut_end(p, target, by, &mut vec![]);
                     pieces.push(self.add_arc(center, start, m));
                 }
                 if let Some(&(_, p, by)) = hi {
-                    let m = self.add_point(p[0], p[1]);
-                    self.attach(m, by);
+                    let m = self.cut_end(p, target, by, &mut vec![]);
                     pieces.push(self.add_arc(center, m, end));
                 }
                 let constr = self.is_construction(target);
@@ -927,6 +938,57 @@ impl Sketch {
             return false;
         };
         self.is_construction(other) && (a == center || b == center)
+    }
+
+    /// 曲線 `target` を `p` で切る時の端の点。`p` に、`target` か交わった曲線 `by` の上に拘束した点
+    /// (中点・線の上・円周の上・端)が既にあれば、その点を使って `kept` に入れ、`target` の上に置く
+    /// 拘束は外す(片の端になるので要らない)。なければ新しい点を作って `by` の上に拘束する。
+    pub(crate) fn cut_end(
+        &mut self,
+        p: [f64; 2],
+        target: EntityId,
+        by: EntityId,
+        kept: &mut Vec<EntityId>,
+    ) -> EntityId {
+        let on = |c: &K, point: EntityId, curve: EntityId| match *c {
+            K::Midpoint { point: q, line } | K::PointOnLine { point: q, line } => {
+                q == point && line == curve
+            }
+            K::PointOnCircle { point: q, circle } => q == point && circle == curve,
+            K::PointOnCurve { point: q, curve: k } => q == point && k == curve,
+            _ => false,
+        };
+        let tied = |s: &Sketch, point: EntityId, curve: EntityId| {
+            s.entity(curve)
+                .and_then(Entity::ends)
+                .is_some_and(|(a, b)| a == point || b == point)
+                || s.constraints.iter().any(|c| on(&c.kind, point, curve))
+        };
+        let found = self.entities.iter().find_map(|e| match e {
+            Entity::Point { id, x, y }
+                if (x - p[0]).hypot(y - p[1]) < 1e-6
+                    && !self.is_projected(*id)
+                    && (tied(self, *id, target) || tied(self, *id, by)) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        });
+        let Some(m) = found else {
+            let m = self.add_point(p[0], p[1]);
+            self.attach(m, by);
+            return m;
+        };
+        if !tied(self, m, by) {
+            self.attach(m, by);
+        }
+        self.constraints.retain(|c| {
+            !matches!(c.kind, K::PointOnLine { point, line } if point == m && line == target)
+                && !matches!(c.kind, K::PointOnCircle { point, circle } if point == m && circle == target)
+                && !matches!(c.kind, K::PointOnCurve { point, curve } if point == m && curve == target)
+        });
+        kept.push(m);
+        m
     }
 
     /// 交点の点 `p` を、交わった曲線 `by` の上に拘束する。
