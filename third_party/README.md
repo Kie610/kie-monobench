@@ -17,6 +17,7 @@
   (1.0.0 のブーリアンは、これが無いと解放済みのメモリに書き込む)
 - 許諾: 写しそのものは元と同じ Apache License 2.0(変えた所はファイルの先頭と `smlibpy patch` の注記)。smlibpy は MIT(`smlibpy-patches/LICENSE`)
 - 直した中身の説明: `smlibpy-patches/README-upstream.md`(smlibpy の原文)
+- このリポジトリで足した直し(印 `kie-monobench patch`、ファイルの先頭に説明): `SmProtoTopology.cpp` の `GlueCoincidentBrepVertices` は、重なった 2 つの頂点を結ぶ辺のうち先の辺で相手の頂点を消した(縮めた・つないだ)後は、残りの辺でその頂点をもう一度つながない。つなぐと消えた頂点を読み、時々落ちる(縦の辺を壁より少し大きく丸めた箱の上を開けるシェル)。確かめ方は `kmb-solid` の試験 `shell_round_a_fillet_as_thick_as_the_wall_keeps_the_wall` を `--exact … --nocapture` で 1 つずつ何十回か流し、落ちないこと(valgrind やアドレスの検査つきでは落ちる道を通らないので使えない)。smlibpy の版を上げる時はこの印の所も移す
 
 ## smlib-patches/(このリポジトリで直した SMLib)
 

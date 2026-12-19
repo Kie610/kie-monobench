@@ -57,6 +57,8 @@ fn main() {
     let mut sources = cpp_files(&smlib.join("src"));
     // 直した写しを、同じ名前の元のファイルの代わりに並べる
     let mut apply = |dir: &Path| {
+        // フォルダも見る。ファイルごとの印だけだと、写しを新しく足した時に組み立て直さない
+        println!("cargo:rerun-if-changed={}", dir.display());
         for p in cpp_files(dir) {
             let name = p.file_name().unwrap().to_owned();
             let before = sources.len();

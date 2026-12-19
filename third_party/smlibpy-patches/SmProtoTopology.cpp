@@ -9,6 +9,14 @@
 //   EdgeDefinitions of the short Edges it deletes. Destruct() deleted the curves the Breps had
 //   taken from them, also those the other Brep's Edge still used: freed curves were read later
 //   in Booleans that glue vertices (AddressSanitizer: fillet removal on an imported valve body).
+// kie-monobench patch -- further changed for kie-monobench (third_party/README.md). Changes are
+// marked "kie-monobench patch":
+//   SmProtoTopologyManager::GlueCoincidentBrepVertices no longer glues a pair of coincident
+//   Vertices again after an earlier common Edge of the pair was squeezed or glued, which had
+//   already deleted the second Vertex. When two Edges join the pair, one shorter than the
+//   tolerance and one long, squeezing the short one deletes the Vertex and the long one then
+//   handed it to SmBrep::GlueVertices: a call through freed memory that crashed now and then
+//   (inner shell of a box with a rounded vertical edge just larger than the wall).
 // The original notices follow unchanged.
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -6033,7 +6041,9 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
                       // If any to-be-deleted topology is mated, remove the relationship when done.
                       // (They shouldn't be mated at this point though, but just in case.)
                       SmEdge   *pEdgeMate     = SM_CAST_PTR( SmEdge,   m_pTI->GetOtherMate( pE1 ));
-                      SmVertex *pOtherVtxMate = SM_CAST_PTR( SmVertex, m_pTI->GetOtherMate( pBrep1Vtx2 ));
+                      // kie-monobench patch: an earlier common Edge may already have deleted pBrep1Vtx2.
+                      SmVertex *pOtherVtxMate = sDeletedVertices1[jj] == pBrep1Vtx2 ? NULL
+                                              : SM_CAST_PTR( SmVertex, m_pTI->GetOtherMate( pBrep1Vtx2 ));
 
                       SmVertex *pOtherVtx = pE1->GetOtherVertex( pBrep1Vtx1) ;
                       SmCurve  *pCurve    = pE1->GetCurve();
@@ -6087,7 +6097,10 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
                   {
                       // Here we have coincident Vertices connected by a long Edge.
                       // We should Glue these.
-                      if(pBrep1Vtx1 != pBrep1Vtx2 )
+                      // kie-monobench patch: not when an earlier common Edge already squeezed or glued
+                      // pBrep1Vtx2 away. Its Edges now end at pBrep1Vtx1, and GlueVertices would read
+                      // the deleted Vertex.
+                      if(pBrep1Vtx1 != pBrep1Vtx2  &&  sDeletedVertices1[jj] != pBrep1Vtx2 )
                       {
                           GetWhichBrep(1)->GlueVertices( pBrep1Vtx1, pBrep1Vtx2) ;
                           sDeletedVertices1[jj] = pBrep1Vtx2;
@@ -6125,7 +6138,9 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
                       // If any to-be-deleted topology is mated, remove the relationship when done.
                       // (Note, they shouldn't be mated at this point though, but just in case.)
                       SmEdge   *pEdgeMate     = SM_CAST_PTR( SmEdge,   m_pTI->GetOtherMate( pE2 ));
-                      SmVertex *pOtherVtxMate = SM_CAST_PTR( SmVertex, m_pTI->GetOtherMate( pBrep2Vtx2 ));
+                      // kie-monobench patch: an earlier common Edge may already have deleted pBrep2Vtx2.
+                      SmVertex *pOtherVtxMate = sDeletedVertices2[jj] == pBrep2Vtx2 ? NULL
+                                              : SM_CAST_PTR( SmVertex, m_pTI->GetOtherMate( pBrep2Vtx2 ));
 
                       SmVertex *pOtherVtx = pE2->GetOtherVertex( pBrep2Vtx1) ;
                       if(pOtherVtx == pBrep2Vtx1 )
@@ -6179,7 +6194,10 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
                   {
                       // Here we have coincident Vertices connected by a long Edge.
                       // We should Glue these.
-                      if(pBrep2Vtx1 != pBrep2Vtx2 )
+                      // kie-monobench patch: not when an earlier common Edge already squeezed or glued
+                      // pBrep2Vtx2 away. Its Edges now end at pBrep2Vtx1, and GlueVertices would read
+                      // the deleted Vertex.
+                      if(pBrep2Vtx1 != pBrep2Vtx2  &&  sDeletedVertices2[jj] != pBrep2Vtx2 )
                       {
                           GetWhichBrep(2)->GlueVertices( pBrep2Vtx1, pBrep2Vtx2) ;
                           sDeletedVertices2[jj] = pBrep2Vtx2;
