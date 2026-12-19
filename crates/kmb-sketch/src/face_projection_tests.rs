@@ -315,3 +315,92 @@ fn curved_edges_on_lines_and_flat_circles_become_lines_and_arcs_at_any_size() {
         assert!(super::reference::curve_refs(&tilted, f, &plane).is_empty());
     }
 }
+
+/// スケッチの平面に垂直な面の上の曲がった辺は、平面へ写すと 1 本の線に重なる。その線として写す
+/// (欠けさせない)。斜めの円(写すと楕円)は今まで通り写さない。
+#[test]
+fn a_curve_on_a_face_perpendicular_to_the_plane_projects_to_the_line_it_covers() {
+    use std::f64::consts::PI;
+    let plane = Plane::XY.offset(5.0);
+    let f = FeatureId(1);
+    for s in [0.1, 1.0, 10.0] {
+        // XZ の平面の半円(上に膨らむ)。写すと x = -s〜s の線
+        let half = curve_edge(polyline(|t| {
+            let a = PI * t;
+            [s * a.cos(), 2.0, 5.0 + s * a.sin()]
+        }));
+        let refs = super::reference::curve_refs(&half, f, &plane);
+        let [
+            RefItem {
+                shape: RefShape::Line(a, b),
+                ..
+            },
+        ] = refs[..]
+        else {
+            panic!("{refs:?}");
+        };
+        let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+        assert!(
+            (lo + s).abs() < 1e-9 * s && (hi - s).abs() < 1e-9 * s,
+            "{refs:?}"
+        );
+        assert!((a[1] - 2.0).abs() < 1e-12 && (b[1] - 2.0).abs() < 1e-12);
+        // 平面に垂直な波の線も、写ると線
+        let wave = curve_edge(polyline(|t| [s * t, s * t, 5.0 + s * (2.0 * PI * t).sin()]));
+        assert!(
+            matches!(
+                super::reference::curve_refs(&wave, f, &plane)[..],
+                [RefItem {
+                    shape: RefShape::Line(..),
+                    ..
+                }]
+            ),
+            "{s}"
+        );
+    }
+}
+
+/// X の向きに寝た円柱(YZ の平面の円を押し出した物)の端の面は、XY の平面に垂直。その縁の円は
+/// XY の平面へ写すと直径の長さの線になり、投影の参照に入る(面の縁を写すと欠けない)。
+#[test]
+fn the_circle_of_a_cap_perpendicular_to_the_plane_projects_to_a_line() {
+    let mut circle = Sketch {
+        plane: SketchPlane::Yz,
+        ..Sketch::default()
+    };
+    let c = circle.add_point(0.0, 10.0);
+    circle.add_circle(c, 5.0);
+    let mut doc = Document::new();
+    let profile = insert(&mut doc, SKETCH, serde_json::to_value(circle).unwrap());
+    let body = insert(
+        &mut doc,
+        "solid.extrude@1",
+        json!({"profile": profile, "distance": "20 mm"}),
+    );
+    let modules = kmb_bundle::modules();
+    let report = doc.recompute(&modules.registry, modules.kernel.as_ref());
+    assert_eq!(report.error_count(), 0, "{report:?}");
+    let (_, shape) = kmb_core::visible_bodies_before(doc.data(), &modules.registry, &report, None)
+        .into_iter()
+        .find(|(f, _)| *f == body)
+        .expect("円柱");
+    for refs in [
+        flat_circle_refs(modules.kernel.as_ref(), body, shape, &Plane::XY),
+        body_edge_refs(modules.kernel.as_ref(), body, shape, &Plane::XY),
+    ] {
+        // 両端の面の円が、x = 0 と x = 20 の y = -5〜5 の線になる
+        for x in [0.0, 20.0] {
+            let found = refs.iter().any(|r| match r.shape {
+                RefShape::Line(a, b) => {
+                    (a[0] - x).abs() < 1e-6
+                        && (b[0] - x).abs() < 1e-6
+                        && (a[1].min(b[1]) + 5.0).abs() < 1e-6
+                        && (a[1].max(b[1]) - 5.0).abs() < 1e-6
+                        && matches!(r.source, ProjectionSource::Edge { .. })
+                }
+                _ => false,
+            });
+            assert!(found, "x = {x} の端の円: {refs:?}");
+        }
+    }
+}

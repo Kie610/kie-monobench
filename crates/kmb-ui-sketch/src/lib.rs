@@ -1120,6 +1120,13 @@ impl FeatureEditor for SketchEditor {
                     let mut items = vec![kmb_sketch::origin_ref(&plane)];
                     for (f, h) in &key.0.1 {
                         items.extend(kmb_sketch::body_refs(host.kernel.as_ref(), *f, *h, &plane));
+                        // 平面に垂直な面の縁の円(写すと線)も押せる
+                        items.extend(kmb_sketch::flat_circle_refs(
+                            host.kernel.as_ref(),
+                            *f,
+                            *h,
+                            &plane,
+                        ));
                     }
                     // 前のスケッチの線・円・点(寸法・拘束の道具で押すと写す。K8)
                     for (f, it) in &key.1 {
