@@ -7,6 +7,11 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+offsetting_a_torus_face_past_its_hole_is_refused = "truck の回(面のオフセットに対応していない)"
+shell_of_a_rib_exactly_twice_the_wall_thick_does_not_leave_a_zero_gap = "truck の回(シェルに対応していない)"
+shell_opening_a_face_that_meets_a_smooth_fillet_stops_or_opens_the_fillet_too = "truck の回(シェルに対応していない)"
+shell_round_a_fillet_as_thick_as_the_wall_keeps_the_wall = "truck の回(シェルに対応していない)"
+shell_wall_keeps_its_thickness_through_a_step = "truck の回(シェルに対応していない)"
 a_hole_and_its_thread_are_mirrored_together = "truck の回(円の辺を返さないので、穴の壁の円筒を見分けられない)"
 a_hole_and_its_thread_are_patterned_around_an_axis = "truck の回(円の辺を返さないので、穴の壁の円筒を見分けられない)"
 a_thread_stays_on_its_shaft_when_the_shaft_diameter_changes = "truck の回(円の辺を返さないので、軸の円筒を見分けられない)"

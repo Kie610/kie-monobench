@@ -1158,14 +1158,27 @@ mod tests {
                 );
                 assert_eq!(kernel.body_kind(thick).unwrap(), BodyKind::Solid);
             }
-            let error = kernel
-                .thicken(sheet, 25., k::ThickenSide::Back, "bad")
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("半径") || error.contains("閉じ") || error.contains("対応"),
-                "{error}"
-            );
+            // 曲がりの内側へ半径(20)を越える厚み、ちょうど半径の厚み(内側の面が軸に縮む)、両側に
+            // 半分ずつで内側が半径に届く厚みは、どれも内側の面がつぶれるので断る
+            for (t, side) in [
+                (25., k::ThickenSide::Back),
+                (20., k::ThickenSide::Back),
+                (40., k::ThickenSide::Both),
+            ] {
+                let error = match kernel.thicken(sheet, t, side, "bad") {
+                    Err(e) => e.to_string(),
+                    Ok(h) => panic!(
+                        "kind={kind}, t={t}, side={side:?}: 内側がつぶれた形が返った(体積 {:?})",
+                        kernel.volume(h)
+                    ),
+                };
+                assert!(
+                    ["半径", "閉じ", "対応", "厚みを小さく"]
+                        .iter()
+                        .any(|w| error.contains(w)),
+                    "{error}"
+                );
+            }
         }
     }
     #[test]
