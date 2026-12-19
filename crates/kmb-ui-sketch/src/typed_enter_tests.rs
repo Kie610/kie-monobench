@@ -209,3 +209,38 @@ fn a_typed_rectangle_size_wins_over_a_resting_cursor() {
         assert!(near(*got, want), "{xs:?}");
     }
 }
+
+// 確かめること: 点の道具で座標をパラメータの式で打ち、置いた時の値が 0 でも(カーソルが
+// 原点の上で止まっていても)原点との一致は付かず、後でパラメータを変えると点が動く。
+#[test]
+fn a_point_typed_with_a_zero_parameter_follows_the_parameter_later() {
+    let mut h = empty_sketch();
+    assert!(h.state_mut().add_param("a", "0 mm"));
+    h.run();
+    editor(h.state_mut()).set_tool(Tool::Point);
+    h.run();
+    move_to(&mut h, [0.0, 0.0]);
+    h.run();
+    type_and_enter(&mut h, "(a), (a)");
+    let s = current_sketch(h.state());
+    assert!(
+        !s.constraints
+            .iter()
+            .any(|c| matches!(c.kind, ConstraintKind::Coincident { .. })),
+        "{:?}",
+        s.constraints
+    );
+    // 置いた点(写した原点でない方)
+    let p = s
+        .entities
+        .iter()
+        .map(|e| e.id())
+        .find(|id| !s.is_projected(*id))
+        .expect("置いた点");
+    assert!(near(solved(h.state()).points[&p], [0.0, 0.0]));
+    let id = h.state().document().data().param_by_name("a").unwrap().id;
+    assert!(h.state_mut().set_param_expr(id, "10 mm"));
+    h.run();
+    let at = solved(h.state()).points[&p];
+    assert!(near(at, [10.0, 10.0]), "パラメータに付いて動かない: {at:?}");
+}
