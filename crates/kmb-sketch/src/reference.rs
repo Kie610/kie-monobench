@@ -115,6 +115,8 @@ pub fn body_edge_refs(
     for e in kernel.curve_edges(shape).unwrap_or_default() {
         out.extend(curve_refs(&e, feature, plane));
     }
+    // 平面に垂直な面の縁の円は、写すと重なる線にする(面の縁が欠けない)
+    out.extend(flat_circle_refs(kernel, feature, shape, plane));
     out
 }
 
@@ -164,6 +166,14 @@ pub(crate) fn curve_refs(
             shape: RefShape::Line(a, b),
         }];
     }
+    // 平面に垂直な面の上の曲線: 写すと 1 本の線に重なるので、その線にする
+    let local: Vec<P2> = pts.iter().map(|p| plane.to_local(*p)).collect();
+    if let Some((a, b)) = flat_span(&local, tol) {
+        return vec![RefItem {
+            source: source(),
+            shape: RefShape::Line(a, b),
+        }];
+    }
     // 円か: どの点も平面から同じ高さで、平面の上で 1 つの円に乗る(斜めの円は楕円になるので写さない)
     let n = plane.normal();
     let h0 = dot(sub(a3, plane.origin), n);
@@ -173,7 +183,6 @@ pub(crate) fn curve_refs(
     {
         return vec![];
     }
-    let local: Vec<P2> = pts.iter().map(|p| plane.to_local(*p)).collect();
     let k = local.len();
     if k < 3 {
         return vec![];
@@ -217,6 +226,98 @@ pub(crate) fn curve_refs(
 /// 曲がった辺の折れ線が直線・円に乗っているとみなす外れの、辺の大きさに対する比。カーネルの折れ線は
 /// 曲線の上の点なので、丸めの誤差より大きく、作図の寸法の桁より十分小さい値にする。
 const CURVE_FIT: f64 = 1e-7;
+
+/// 平面へ写した点 `pts` がどれも 1 本の直線から `tol` 以内に乗るなら、その両端(写した長さが 0 なら `None`)。
+/// 平面に垂直な面の上の曲線は、写すとこの線に重なる。
+fn flat_span(pts: &[P2], tol: f64) -> Option<(P2, P2)> {
+    let d2 = |p: P2, q: P2| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let far = |from: P2| {
+        pts.iter()
+            .copied()
+            .max_by(|a, b| d2(from, *a).total_cmp(&d2(from, *b)))
+    };
+    let p = far(*pts.first()?)?;
+    let q = far(p)?;
+    let len = d2(p, q);
+    if len < 1e-6 {
+        return None;
+    }
+    let u = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for r in pts {
+        let v = [r[0] - p[0], r[1] - p[1]];
+        if (v[0] * u[1] - v[1] * u[0]).abs() > tol {
+            return None;
+        }
+        let t = v[0] * u[0] + v[1] * u[1];
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    let at = |t: f64| [p[0] + u[0] * t, p[1] + u[1] * t];
+    Some((at(lo), at(hi)))
+}
+
+/// 軸が平面に平行な円・円弧の辺(平面に垂直な面の上にある)を写すと重なる線の両端。円弧の向きと
+/// 回る角から、法線と軸の両方に垂直な向きの上の、いちばん手前と奥を求める。
+fn flat_arc_span(
+    e: &kmb_core::EdgeInfo,
+    arc: &kmb_core::ArcEdge,
+    plane: &Plane,
+) -> Option<(P2, P2)> {
+    let n = plane.normal();
+    let d = kmb_core::kernel::cross(n, arc.axis);
+    let dl = dot(d, d).sqrt();
+    if dl < 1e-9 {
+        return None;
+    }
+    let d = [d[0] / dl, d[1] / dl, d[2] / dl];
+    let al = dot(arc.axis, arc.axis).sqrt();
+    let axis = [arc.axis[0] / al, arc.axis[1] / al, arc.axis[2] / al];
+    let s = sub(e.a, arc.center);
+    let w = kmb_core::kernel::cross(axis, s);
+    // 始点から角 t 回った点の、向き d の上の位置は A cos t + B sin t
+    let (ca, cb) = (dot(s, d), dot(w, d));
+    let along = |t: f64| ca * t.cos() + cb * t.sin();
+    let sweep = arc.sweep;
+    let full =
+        (sweep.abs() - std::f64::consts::TAU).abs() < 1e-6 || sweep.abs() > std::f64::consts::TAU;
+    let (lo, hi) = if full {
+        let r = ca.hypot(cb);
+        (-r, r)
+    } else {
+        let (t0, t1) = if sweep >= 0.0 {
+            (0.0, sweep)
+        } else {
+            (sweep, 0.0)
+        };
+        let mut ts = vec![t0, t1];
+        // 端のほか、いちばん手前・奥になる角(A cos t + B sin t の山と谷)が範囲に入れば足す
+        let peak = cb.atan2(ca);
+        for k in -3..=3 {
+            let t = peak + k as f64 * std::f64::consts::PI;
+            if t > t0 && t < t1 {
+                ts.push(t);
+            }
+        }
+        let vals: Vec<f64> = ts.into_iter().map(along).collect();
+        (
+            vals.iter().copied().fold(f64::INFINITY, f64::min),
+            vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    if hi - lo < 1e-6 {
+        return None;
+    }
+    let at = |t: f64| {
+        plane.to_local([
+            arc.center[0] + d[0] * t,
+            arc.center[1] + d[1] * t,
+            arc.center[2] + d[2] * t,
+        ])
+    };
+    Some((at(lo), at(hi)))
+}
 
 fn refs_of(
     kernel: &dyn Kernel,
@@ -337,13 +438,55 @@ fn refs_of(
     out
 }
 
+/// 軸がスケッチの平面に平行な円・円弧の辺(平面に垂直な面の縁)を、写すと重なる線と中心の点にする。
+/// 面の縁を写す時と、投影の道具で押す先に使う。シルエットの元([`body_refs`])には入れない(外形の
+/// 参照番号を変えない)。
+pub fn flat_circle_refs(
+    kernel: &dyn Kernel,
+    feature: FeatureId,
+    shape: ShapeHandle,
+    plane: &Plane,
+) -> Vec<RefItem> {
+    let n = plane.normal();
+    let mut out = Vec::new();
+    for e in kernel.arc_edges(shape).unwrap_or_default() {
+        let Some(arc) = e.arc else { continue };
+        if dot(arc.axis, n).abs() > 1e-6 * dot(arc.axis, arc.axis).sqrt() {
+            continue;
+        }
+        let Some((a, b)) = flat_arc_span(&e, &arc, plane) else {
+            continue;
+        };
+        out.push(RefItem {
+            source: ProjectionSource::Edge {
+                feature,
+                faces: e.faces.clone(),
+            },
+            shape: RefShape::Line(a, b),
+        });
+        out.push(RefItem {
+            source: ProjectionSource::Center {
+                feature,
+                faces: e.faces,
+            },
+            shape: RefShape::Point(plane.to_local(arc.center)),
+        });
+    }
+    out
+}
+
 /// 写した要素の位置を、元の形から取り直す。`refs` は元の形を写したもの
 /// ([`origin_ref`] と [`body_refs`])。元が見つからない要素(辺が消えた時など)は、
 /// 前の位置のまま残し、その要素を返す(画面で「参照が切れた」と知らせる)。
+/// ボディの角・辺は面の名前で指すので、同じ 2 つの面が 2 度出会う所(円柱を横切る溝の底と側面など)では
+/// 同じ名前の辺・角が幾つもある。その時は、写した要素の今の位置にはっきり近い物へ当て、決まらなければ
+/// 切れた参照にする([`assign`])。
 pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::EntityId> {
     let mut lost = Vec::new();
+    // 位置で見分ける時は、ほかの写しが端の点を動かす前の位置で比べる(当てる形を先に全部決める)
+    let matched = assign(sketch, refs);
     for pr in sketch.projections.clone() {
-        let Some(item) = refs.iter().find(|r| r.source.same(&pr.source)) else {
+        let Some(&item) = matched.get(&pr.entity) else {
             lost.push(pr.entity);
             continue;
         };
@@ -403,6 +546,128 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
         }
     }
     lost
+}
+
+/// 同じ位置と見なす目印の点の間の距離(mm)
+const SAME_PLACE: f64 = 1e-6;
+
+impl RefShape {
+    /// 形の目印の点: 点はその点、線分は中点、円は中心、円弧は弧の真ん中。同じ名前の辺が幾つもある時に、
+    /// どれの写しかを位置で見分けるのに使う。
+    fn anchor(&self) -> P2 {
+        match *self {
+            RefShape::Point(p) => p,
+            RefShape::Line(a, b) => [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+            RefShape::Circle {
+                center, arc: None, ..
+            } => center,
+            RefShape::Circle {
+                center,
+                radius,
+                arc: Some((s, e)),
+            } => arc_middle(center, radius, s, e),
+        }
+    }
+}
+
+/// 中心 `c`・半径 `r` の、`s` から `e` へ反時計回りの円弧の真ん中の点。
+fn arc_middle(c: P2, r: f64, s: P2, e: P2) -> P2 {
+    let a0 = (s[1] - c[1]).atan2(s[0] - c[0]);
+    let a1 = (e[1] - c[1]).atan2(e[0] - c[0]);
+    let sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU);
+    let sweep = if sweep < 1e-12 {
+        std::f64::consts::TAU
+    } else {
+        sweep
+    };
+    let m = a0 + sweep / 2.0;
+    [c[0] + r * m.cos(), c[1] + r * m.sin()]
+}
+
+/// スケッチの写した要素 `id` の目印の点([`RefShape::anchor`] と同じ決め方)。
+fn entity_anchor(sketch: &Sketch, id: crate::EntityId) -> Option<P2> {
+    Some(match sketch.entity(id)? {
+        Entity::Point { x, y, .. } => [*x, *y],
+        Entity::Line { a, b, .. } => {
+            let (p, q) = (point_of(sketch, *a), point_of(sketch, *b));
+            [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]
+        }
+        Entity::Circle { center, .. } => point_of(sketch, *center),
+        Entity::Arc {
+            center, start, end, ..
+        } => {
+            let (c, s) = (point_of(sketch, *center), point_of(sketch, *start));
+            let r = (s[0] - c[0]).hypot(s[1] - c[1]);
+            arc_middle(c, r, s, point_of(sketch, *end))
+        }
+        _ => return None,
+    })
+}
+
+/// 写した要素ごとに、当てる元の形を決める。元の名前の形が 1 つ(同じ位置に重なる物、円弧の切れ端の
+/// 中心などは 1 つと数える)ならそれを当てる。位置の違う物が幾つもあれば、同じ名前の写しの組と形の組の
+/// うち、今の位置どうしが近い組から順に 1 対 1 で当てる。近さが並んで決まらない写しと、余った写しには
+/// 当てない(別の辺へ黙って移らず、切れた参照として知らせる)。
+fn assign<'a>(sketch: &Sketch, refs: &'a [RefItem]) -> BTreeMap<crate::EntityId, &'a RefItem> {
+    let d = |u: P2, v: P2| (u[0] - v[0]).hypot(u[1] - v[1]);
+    let mut out = BTreeMap::new();
+    let mut done: BTreeSet<crate::EntityId> = BTreeSet::new();
+    for pr in &sketch.projections {
+        if done.contains(&pr.entity) {
+            continue;
+        }
+        let found: Vec<&RefItem> = refs.iter().filter(|r| r.source.same(&pr.source)).collect();
+        let Some(&first) = found.first() else {
+            continue;
+        };
+        let anchor = first.shape.anchor();
+        if found
+            .iter()
+            .all(|r| d(r.shape.anchor(), anchor) <= SAME_PLACE)
+        {
+            out.insert(pr.entity, first);
+            done.insert(pr.entity);
+            continue;
+        }
+        let group: Vec<(crate::EntityId, Option<P2>)> = sketch
+            .projections
+            .iter()
+            .filter(|o| o.source.same(&pr.source))
+            .map(|o| (o.entity, entity_anchor(sketch, o.entity)))
+            .collect();
+        let mut pairs: Vec<(f64, crate::EntityId, usize)> = group
+            .iter()
+            .filter_map(|(e, at)| Some((*e, (*at)?)))
+            .flat_map(|(e, at)| {
+                found
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, r)| (d(r.shape.anchor(), at), e, i))
+            })
+            .collect();
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut used = BTreeSet::new();
+        for &(dist, e, i) in &pairs {
+            if done.contains(&e) || used.contains(&i) {
+                continue;
+            }
+            done.insert(e);
+            // 別の形も同じ近さなら決めない
+            let tie = pairs.iter().any(|&(x, f, j)| {
+                f == e
+                    && j != i
+                    && !used.contains(&j)
+                    && (x - dist).abs() <= SAME_PLACE
+                    && d(found[j].shape.anchor(), found[i].shape.anchor()) > SAME_PLACE
+            });
+            if !tie {
+                used.insert(i);
+                out.insert(e, found[i]);
+            }
+        }
+        done.extend(group.iter().map(|(e, _)| *e));
+    }
+    out
 }
 
 /// 写した辺の端 `ends` を、新しい位置 `at` のどちらへ当てるか(`Some(true)` なら順のまま)。端の角は、
@@ -488,6 +753,27 @@ fn point_of(sketch: &Sketch, id: crate::EntityId) -> P2 {
 }
 
 impl Sketch {
+    /// 参照 `item` を写した要素。ボディの角・辺・中心は、同じ名前の物が幾つもあり得る(同じ 2 つの面が
+    /// 2 度出会う所)ので、名前が同じで位置も同じ写しだけをその写しと見なす。
+    pub fn projection_of(&self, item: &RefItem) -> Option<crate::EntityId> {
+        let by_place = matches!(
+            item.source,
+            ProjectionSource::Vertex { .. }
+                | ProjectionSource::Edge { .. }
+                | ProjectionSource::Center { .. }
+        );
+        let anchor = item.shape.anchor();
+        self.projections
+            .iter()
+            .filter(|p| p.source.same(&item.source))
+            .find(|p| {
+                !by_place
+                    || entity_anchor(self, p.entity)
+                        .is_some_and(|a| (a[0] - anchor[0]).hypot(a[1] - anchor[1]) <= SAME_PLACE)
+            })
+            .map(|p| p.entity)
+    }
+
     /// 参照 `item` をスケッチに写す(補助線として足し、投影として記録する)。
     /// 同じ元を写した要素が既にあれば、それを返す。点は、写した位置に既にある写した点を使い回す。
     pub fn add_projection(&mut self, item: &RefItem) -> crate::EntityId {
@@ -498,12 +784,8 @@ impl Sketch {
     /// 断面の線の端は、同じボディの断面の線とだけ点を分け合う(角の投影とは、ボディの形が
     /// 変わると位置がずれるため)。
     pub fn add_projection_as(&mut self, item: &RefItem, construction: bool) -> crate::EntityId {
-        if let Some(p) = self
-            .projections
-            .iter()
-            .find(|p| p.source.same(&item.source))
-        {
-            return p.entity;
+        if let Some(entity) = self.projection_of(item) {
+            return entity;
         }
         let section = |src: &ProjectionSource| matches!(src, ProjectionSource::Section { .. });
         let mine = section(&item.source);

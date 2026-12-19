@@ -135,6 +135,8 @@ pub(crate) struct DocState {
     pub(crate) param_tab: u64,
     /// 編集パネルで直し始めた時の取り消しの履歴の長さ(キャンセルで戻る所)
     pub(crate) edit_start: Option<(FeatureId, usize)>,
+    /// 直し始めに履歴の印を進めた時の、直す機能と進める前の印の位置(直し終えたら戻す)
+    pub(crate) edit_marker: Option<(FeatureId, usize)>,
     /// 畳んでいるタイムラインのグループ
     pub(crate) collapsed: HashSet<u64>,
     /// グループにできなかった時の問い(選んだ機能、理由)
@@ -189,6 +191,8 @@ pub(crate) struct DocState {
     pub(crate) measure_job: Option<measure_ui::BodyReadTask>,
     /// 断面で切って見る平面(開いている時だけ。M48)
     pub(crate) section: Option<section_ui::SectionView>,
+    /// 断面を今回開く前に覚えていた物(取り消しで戻す。初めて開いた時は無し)
+    pub(crate) section_before: Option<section_ui::SectionView>,
     /// キャンバス内レンダリング(レンダリングの作業空間で押している時だけ)
     pub(crate) canvas_render: Option<render_ui::CanvasRender>,
     /// アニメーションのストーリーボードの時刻と再生(作業空間「アニメーション」)
@@ -307,6 +311,7 @@ impl DocState {
             browser_bodies: false,
             param_tab: 0,
             edit_start: None,
+            edit_marker: None,
             collapsed: HashSet::new(),
             group_ask: None,
             remove_ask: None,
@@ -333,6 +338,7 @@ impl DocState {
             measure: None,
             measure_job: None,
             section: None,
+            section_before: None,
             canvas_render: None,
             anim: Default::default(),
             review: None,

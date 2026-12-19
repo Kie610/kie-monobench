@@ -17,7 +17,7 @@ impl Workspace {
         }
         // 別のものを選んだら、作っている途中のものは決め、直すのは終える(直した所は残す)
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         self.cur.selected = Some(id);
         self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
         for e in &mut self.cur.editors {
@@ -57,7 +57,7 @@ impl Workspace {
         self.cur.browser_bodies = false;
         self.cur.origin_pick = None;
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         self.cur.multi_edit = false;
         self.cur.selected = None;
         self.cur.also.clear();
@@ -84,18 +84,22 @@ impl Workspace {
             self.cur.editing = Some(id);
             self.open_editor_view(id, camera);
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
+            self.cur.edit_marker = None;
             // 履歴の印より後の機能は計算されないので、直しても形に出ない。印をその機能の後ろまで
-            // 進める。直し始めの後に入れるので、キャンセルで印も戻る
+            // 進める。直し始めの後に入れるので、キャンセルで印も戻る。直し終えたら印を戻す
             let data = self.cur.work.doc().data();
+            let marker = data.active_len();
             if data
                 .features
                 .iter()
                 .position(|f| f.id == id)
-                .is_some_and(|k| k >= data.active_len())
+                .is_some_and(|k| k >= marker)
                 && let Ok(tx) = edit::roll_back_after(data, Some(id))
             {
                 log::info!("履歴の印を、直す機能 {id:?} の後ろまで進める");
-                self.apply(tx);
+                if self.apply(tx) {
+                    self.cur.edit_marker = Some((id, marker));
+                }
             }
         }
     }
@@ -132,7 +136,7 @@ impl Workspace {
     /// 直しているのを終える(直した所は残す。OK と同じ)。
     pub fn finish_edit(&mut self) {
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         self.cur.focus_field = None;
         self.cur.multi_edit = false;
         if let Some(id) = self.cur.selected {
@@ -155,9 +159,28 @@ impl Workspace {
             }
         }
         self.cur.editing = None;
+        self.cur.edit_marker = None;
         self.cur.multi_edit = false;
         if let Some(id) = self.cur.selected {
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
+        }
+    }
+
+    /// 直しているのを、直した所を残して終える(OK・別の物を選ぶ・新しいコマンド)。直し始めに
+    /// 履歴の印を進めていたら直す前の所へ戻し、直し始めからの変更を 1 回の取り消しにまとめる
+    /// (取り消すと、形も印も直す前へ戻る)。何も直していなければ、進めた印だけを捨てる。
+    pub(crate) fn settle_edit(&mut self) {
+        let marker = self.cur.edit_marker.take();
+        let Some(id) = self.cur.editing.take() else {
+            return;
+        };
+        let Some(start) = self.cur.edit_start.filter(|(s, _)| *s == id).map(|s| s.1) else {
+            return;
+        };
+        let marker = marker.filter(|(m, _)| *m == id).map(|(_, k)| k);
+        if self.cur.work.finish_editing(id, start, marker) {
+            self.supersede_job();
+            self.after_change(Ok(()));
         }
     }
 
@@ -231,7 +254,7 @@ impl Workspace {
         self.cur.selected_component = None;
         self.cur.browser_bodies = false;
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         self.cur.multi_edit = false;
         if self.cur.selected == Some(id) {
             self.cur.selected = self.cur.also.pop();
@@ -252,7 +275,7 @@ impl Workspace {
         self.cur.selected_component = None;
         self.cur.browser_bodies = false;
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         self.cur.multi_edit = false;
         // 起点がもう選びに無ければ(ほかの道で選びが替わった)、今選んでいる物を起点にする
         let anchor = self

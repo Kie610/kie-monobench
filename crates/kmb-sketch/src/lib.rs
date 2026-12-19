@@ -90,8 +90,8 @@ pub use profile::{
 };
 pub use reference::{
     ITEMS_TYPE, ItemShape, RefItem, RefShape, SketchItem, SketchItems, body_edge_refs, body_refs,
-    datum_axis_ref, origin_ref, refresh_projections, refresh_projections_with_values, sketch_items,
-    sketch_refs,
+    datum_axis_ref, flat_circle_refs, origin_ref, refresh_projections,
+    refresh_projections_with_values, sketch_items, sketch_refs,
 };
 pub use section::{SECTION_TOL, section, section_pieces, section_refs, section_segments};
 pub use silhouette::{BODY_MESH_TOL, face_under, samples as reference_samples, silhouette_refs};

@@ -1,6 +1,8 @@
 //! 断面で切って中を見る。形は変えず、3D のビューで平面の片側を描かず、
 //! 切り口を斜めの縞で塗る(既定はボディごとの色。外側も同じ色にできる)。平面は原点の平面か
 //! 選んだ平らな面に平行で、位置を値か引き手で動かす。文書には入れない画面の状態(閉じると元の見え方に戻る)。
+//! 見終えたら OK(置いた平面と位置を次に開く時のために覚える)か取り消し・Esc(今回の変更を捨てる)で
+//! 閉じ、どちらでも切り口を消して普段の見え方に戻す。
 
 use crate::Workspace;
 use crate::view3d;
@@ -141,6 +143,7 @@ impl Workspace {
                 normal,
             })
         });
+        self.cur.section_before = self.cur.section.clone();
         if face.is_none()
             && let Some(last) = &mut self.cur.section
         {
@@ -167,12 +170,26 @@ impl Workspace {
         self.cur.section = Some(s);
     }
 
-    /// 断面をやめる(平面と位置は残し、次に開く時にそこから始める)。
+    /// 断面を見終える(OK。切り口を消し、平面と位置は残して次に開く時にそこから始める)。
     pub(crate) fn close_section(&mut self) {
         if let Some(s) = self.cur.section.as_mut().filter(|s| s.open) {
-            log::info!("断面をやめる");
+            log::info!("断面を見終える");
             s.open = false;
+            self.cur.section_before = None;
         }
+    }
+
+    /// 断面を取り消す(Esc も。切り口を消し、今回開いてから替えた平面・位置・色は捨てて、開く前に
+    /// 覚えていた物に戻す。初めて開いた時は何も残さない)。
+    pub(crate) fn cancel_section(&mut self) {
+        if !self.is_sectioning() {
+            return;
+        }
+        log::info!("断面を取り消す");
+        self.cur.section = self.cur.section_before.take().map(|mut s| {
+            s.open = false;
+            s
+        });
     }
 
     /// 断面の平面を替える(位置は形の真ん中にする)。
@@ -202,6 +219,7 @@ impl Workspace {
         let mut next = s.clone();
         let mut plane: Option<SectionPlane> = None;
         let mut close = false;
+        let mut cancel = false;
         let screen = ui.ctx().content_rect();
         let offset = egui::vec2(rect.right() - screen.right() - 10.0, rect.top() + 150.0);
         egui::Area::new(egui::Id::new("section_panel"))
@@ -215,24 +233,10 @@ impl Workspace {
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(250.0);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("断面").strong().color(l.ws()));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("閉じる")
-                                        .on_hover_text("Esc でも閉じる。形は変わらない")
-                                        .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
+                        ui.label(egui::RichText::new("断面").strong().color(l.ws()));
                         ui.label(
                             egui::RichText::new(
-                                "平面の片側を描かずに中を見る。形は変えない(閉じると元に戻る)",
+                                "平面の片側を描かずに中を見る。形は変えない(OK か取り消しで元の見え方に戻る)",
                             )
                             .size(crate::theme::fs(11.0))
                             .color(l.pal.ink2),
@@ -297,10 +301,31 @@ impl Workspace {
                         )
                         .on_hover_text("ボディの外側の面も、そのボディの切り口と同じ色で塗る")
                         .on_disabled_hover_text("「ボディごとに色分け」を入れると選べる");
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button("取り消し")
+                                .on_hover_text("Esc でも同じ。今回替えた平面・位置を捨てて元の見え方に戻す")
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                            if ui
+                                .button("OK")
+                                .on_hover_text("見終えて元の見え方に戻す。平面と位置は次に開く時のために覚える")
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        });
                     });
             });
         if close {
             self.close_section();
+            return;
+        }
+        if cancel {
+            self.cancel_section();
             return;
         }
         if let Some(p) = plane {

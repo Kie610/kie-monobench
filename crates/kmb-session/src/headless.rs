@@ -110,6 +110,7 @@ mod active;
 mod background;
 #[cfg(test)]
 mod disk_tests;
+mod editing;
 #[cfg(test)]
 mod named_parameter_tests;
 mod open;

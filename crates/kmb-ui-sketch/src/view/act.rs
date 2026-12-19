@@ -300,7 +300,8 @@ pub(super) fn act(
                     editor.project_pick,
                     refs,
                     bodies,
-                    feature.map(|f| (f, part.is_some())),
+                    part.is_some(),
+                    feature,
                     w,
                 );
                 if !response.clicked() {
@@ -326,7 +327,7 @@ pub(super) fn act(
                     editor.notice = None;
                 } else {
                     editor.notice = Some(match editor.project_pick {
-                        ProjectPick::Parts => "写せる物がありません: 前にできたボディの辺・角・円の中心・面か原点を押してください",
+                        ProjectPick::Parts => "写せる物がありません: 前にできたボディの辺・角・円の中心・面、前のスケッチの線か原点を押してください",
                         _ => "写せる物がありません: 前にできたボディ(辺か面)を押してください",
                     }
                     .into());

@@ -281,3 +281,65 @@ fn a_loft_of_sections_with_holes_stays_hollow() {
     let want = 400.0 * 30.0 - PI * 16.0 * 30.0;
     assert!(close(m.volume, want, 1e-4), "{} {want}", m.volume);
 }
+
+/// 経路の行きと帰りが輪郭の太さより近いと、動かした壁どうしが交わる。直径 6 の円を、上へ 40・横へ
+/// `gap`・下へ 40 の経路で動かすと、`gap` が 6 より狭い時は行きと帰りの管が重なる。黙って形を
+/// 作らず、理由つきで止まる。広い時は 3 本の管の形ができる(角は 90° のつなぎ)。経路の短い区間の
+/// 両端で鋭く曲がると、継ぎ目の断面どうしが区間の中で交わる。これも止まる(継ぎ目が平行なら交わらず、作る)。
+#[test]
+fn a_sweep_whose_walls_cross_on_the_way_back_is_refused() {
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck はスイープを作れない");
+    }
+    let reg = registry();
+    // ZX 平面の座標は (z, x)
+    let run = |points: &[[f64; 2]]| {
+        let mut b = DocBuilder::new();
+        let mut s = SketchBuilder::new(kmb_sketch::SketchPlane::Xy);
+        let c = s.fixed_point(0.0, 0.0);
+        s.circle(c, "6 mm", 3.0);
+        let profile = b.feature(kmb_sketch::SKETCH, "断面", s.build());
+        let mut s = SketchBuilder::new(kmb_sketch::SketchPlane::Zx);
+        let ids: Vec<_> = points.iter().map(|p| s.fixed_point(p[0], p[1])).collect();
+        for w in ids.windows(2) {
+            s.line(w[0], w[1]);
+        }
+        let path = b.feature(kmb_sketch::SKETCH, "経路", s.build());
+        let sw = b.feature(
+            SWEEP,
+            "スイープ1",
+            Sweep {
+                profile,
+                regions: vec![],
+                path: Some(PathRef {
+                    sketch: path,
+                    entity: None,
+                }),
+                operation: Operation::New,
+                target: None,
+                twist: None,
+                scale: None,
+            },
+        );
+        let mut doc = b.finish("行き帰り");
+        let report = doc.recompute(&reg, &*k);
+        let status = report.features.iter().find(|f| f.id == sw).unwrap();
+        (format!("{:?}", status.status), doc)
+    };
+    // 広い: 行きと帰りの間が 10(管の太さ 6 より広い)。体積は 断面 × 中心の線の長さ
+    let (text, mut doc) = run(&[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]]);
+    assert!(text.starts_with("Ok"), "{text}");
+    let m = final_mass(&mut doc, &k);
+    let area = PI * 9.0;
+    assert!(close(m.volume, area * 90.0, 1e-3), "{}", m.volume);
+    // 狭い: 間が 4 で行きと帰りの管が重なる
+    let (text, _) = run(&[[0.0, 0.0], [40.0, 0.0], [40.0, 4.0], [0.0, 4.0]]);
+    assert!(text.contains("交わ"), "{text}");
+    // 鋭い角の間の短い区間: 上へ 40、斜め下へ 3 戻り、横へ(継ぎ目の断面が区間の中で交わる)
+    let (text, _) = run(&[[0.0, 0.0], [40.0, 0.0], [38.0, 2.0], [38.0, 20.0]]);
+    assert!(text.contains("短く"), "{text}");
+    // 同じ鋭い角でも、戻った後に行きと平行に上へ進むと継ぎ目は平行になり、壁は交わらない
+    let (text, _) = run(&[[0.0, 0.0], [40.0, 0.0], [38.0, 2.0], [60.0, 2.0]]);
+    assert!(text.starts_with("Ok"), "{text}");
+}
