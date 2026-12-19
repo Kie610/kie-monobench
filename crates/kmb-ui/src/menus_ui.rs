@@ -68,7 +68,7 @@ impl Workspace {
             return None;
         }
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         let d = self.win.registry.descriptor(type_id)?;
         let made = {
             let cx = self.context();

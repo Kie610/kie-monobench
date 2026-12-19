@@ -63,7 +63,7 @@ impl Workspace {
         }
         // 新しいコマンドを始めたら、作っている途中のものは決め、直すのは終える
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         // 自動分解はすぐ実行せず、ビューの上に小さな道具を出す
         if self
             .actions()
@@ -118,7 +118,7 @@ impl Workspace {
             return None;
         }
         self.commit_creation();
-        self.cur.editing = None;
+        self.settle_edit();
         let given = args.as_object().cloned().unwrap_or_default();
         if self.begin_gesture_with(id, given.clone()) {
             None

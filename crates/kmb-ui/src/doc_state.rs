@@ -135,6 +135,8 @@ pub(crate) struct DocState {
     pub(crate) param_tab: u64,
     /// 編集パネルで直し始めた時の取り消しの履歴の長さ(キャンセルで戻る所)
     pub(crate) edit_start: Option<(FeatureId, usize)>,
+    /// 直し始めに履歴の印を進めた時の、直す機能と進める前の印の位置(直し終えたら戻す)
+    pub(crate) edit_marker: Option<(FeatureId, usize)>,
     /// 畳んでいるタイムラインのグループ
     pub(crate) collapsed: HashSet<u64>,
     /// グループにできなかった時の問い(選んだ機能、理由)
@@ -309,6 +311,7 @@ impl DocState {
             browser_bodies: false,
             param_tab: 0,
             edit_start: None,
+            edit_marker: None,
             collapsed: HashSet::new(),
             group_ask: None,
             remove_ask: None,
