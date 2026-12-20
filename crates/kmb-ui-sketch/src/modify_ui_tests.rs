@@ -560,3 +560,42 @@ fn selected_corners_two_distance_chamfer_reports_both_edges() {
         );
     }
 }
+
+/// 線分の端に使っている点の数(同じ点を共有していれば 1 つと数える)。
+fn end_points(h: &Harness<'static, Workspace>) -> usize {
+    let s = current_sketch(h.state());
+    let mut ends: Vec<EntityId> = s
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Line { a, b, .. } => Some([*a, *b]),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    ends.sort();
+    ends.dedup();
+    ends.len()
+}
+
+#[test]
+fn a_corner_point_is_broken_or_deleted_without_losing_the_lines() {
+    // 確かめること: 破断の道具で長方形の角の点を押すと、2 本の線分の端が別々の点になる
+    let mut h = sketch_with_rectangle();
+    assert_eq!((line_ends(&h).len(), end_points(&h)), (4, 4));
+    editor(h.state_mut()).set_tool(Tool::Break);
+    h.run();
+    click_at(&mut h, [1.19, 16.36]);
+    assert_eq!(
+        (line_ends(&h).len(), end_points(&h)),
+        (4, 5),
+        "{:?}",
+        editor(h.state_mut()).editor.notice
+    );
+    // 確かめること: 角の点を選んで消しても、2 本の線分は残り、端が別々の点になる
+    let mut h = sketch_with_rectangle();
+    tap(&mut h, [11.62, 8.54]);
+    press_key(&mut h, egui::Key::Delete);
+    assert_eq!((line_ends(&h).len(), end_points(&h)), (4, 5));
+    assert_eq!(h.state().report().error_count(), 0);
+}

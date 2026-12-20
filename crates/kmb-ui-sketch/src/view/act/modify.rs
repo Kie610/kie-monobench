@@ -85,6 +85,23 @@ pub(super) fn act(ui: &mut egui::Ui, editor: &mut Editor, input: Input<'_>, out:
             }
         }
         Tool::Extend | Tool::Break => {
+            // 破断の道具で角の点(線どうしが端で共有する点)を押すと、線の端を切り離す
+            if editor.tool == Tool::Break
+                && response.clicked()
+                && let Some(w) = cursor
+                && let Some(corner) = sketch
+                    .hits(sol, w[0], w[1], tol)
+                    .into_iter()
+                    .find(|h| matches!(sketch.entity(h.entity), Some(Entity::Point { .. })))
+            {
+                let mut s = sketch.clone();
+                s.adopt_solution(sol);
+                if !s.break_corner(corner.entity).is_empty() {
+                    editor.notice = None;
+                    out.result = Some(s);
+                    return;
+                }
+            }
             // 延長・破断(網羅版 D2): 押した曲線を、ホバーで見せたとおりに延ばす・分ける
             if response.clicked()
                 && let Some(w) = cursor
@@ -107,7 +124,7 @@ pub(super) fn act(ui: &mut egui::Ui, editor: &mut Editor, input: Input<'_>, out:
                     editor.notice = Some(if editor.tool == Tool::Extend {
                         "延ばせません: 延ばした先に当たる線がありません(スプラインと円錐曲線は延ばせません)".into()
                     } else {
-                        "分けられません: ほかの線と交わっている区間を押してください".into()
+                        "分けられません: ほかの線と交わっている区間か、線どうしが端でつながる角の点を押してください".into()
                     });
                 }
             }

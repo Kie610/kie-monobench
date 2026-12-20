@@ -103,25 +103,31 @@ fn free_intersect(s: &Shape, other: &Curve) -> Vec<[f64; 2]> {
             _ => {
                 for q in intersect(&chord, other) {
                     let mut t = at(q);
-                    let g = |t: f64| -> (f64, f64) {
-                        let [c, d, _] = s.ders(t);
+                    // 相手までの符号つきの距離と、その 1 階・2 階の微分
+                    let g = |t: f64| -> (f64, f64, f64) {
+                        let [c, d, dd] = s.ders(t);
                         match *other {
                             Curve::Seg(a, b) => {
                                 let e = sub(b, a);
                                 let l = len(e).max(EPS);
-                                (cross(e, sub(c, a)) / l, cross(e, d) / l)
+                                (cross(e, sub(c, a)) / l, cross(e, d) / l, cross(e, dd) / l)
                             }
                             Curve::Arc(cc, r, ..) => {
                                 let v = sub(c, cc);
                                 let l = len(v).max(EPS);
-                                (l - r, dot(v, d) / l)
+                                let vd = dot(v, d);
+                                (
+                                    l - r,
+                                    vd / l,
+                                    (dot(d, d) + dot(v, dd)) / l - vd * vd / (l * l * l),
+                                )
                             }
-                            Curve::Free(_) => (0.0, 1.0),
+                            Curve::Free(_) => (0.0, 1.0, 0.0),
                         }
                     };
                     let mut ok = false;
                     for _ in 0..30 {
-                        let (f, df) = g(t);
+                        let (f, df, _) = g(t);
                         if f.abs() < 1e-11 {
                             ok = true;
                             break;
@@ -130,6 +136,24 @@ fn free_intersect(s: &Shape, other: &Curve) -> Vec<[f64; 2]> {
                             break;
                         }
                         t -= f / df;
+                    }
+                    // 接する所(重根)では距離が接点からのずれの 2 乗でしか増えないので、接点の両脇の
+                    // 少しずれた所(1e-5 mm ほど)でも距離が 0 と見なせ、近い点が幾つも残る。距離の
+                    // 微分が 0 になるすぐ近くの所へ寄せ、そこでも距離が 0 なら、接点 1 つにまとめる
+                    let mut u = t;
+                    for _ in 0..30 {
+                        let (_, df, ddf) = g(u);
+                        if df.abs() < 1e-13 || ddf.abs() < 1e-300 {
+                            break;
+                        }
+                        u -= df / ddf;
+                    }
+                    if u.is_finite()
+                        && inside(s, u)
+                        && g(u).0.abs() < 1e-9
+                        && len(sub(s.at(u), s.at(t))) < 1e-3
+                    {
+                        t = u;
                     }
                     let p = s.at(t);
                     if (ok || g(t).0.abs() < 1e-8)
