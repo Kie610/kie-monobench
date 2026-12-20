@@ -3,11 +3,13 @@
 //! 文書の扱いとモジュールの操作は、MCP と同じ [`kmb_session::Headless`] に任せる。
 
 mod batch;
+mod out;
 
 use clap::{Parser, Subcommand};
 use kmb_bundle::Sample;
 use kmb_core::{Document, FeatureId, Problem, ProblemKind};
 use kmb_session::{Headless, Ran, edit};
+use out::{Out, errln, out, outln};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -505,7 +507,7 @@ fn json_arg(s: &str) -> Result<serde_json::Value, String> {
 
 fn show_output_warnings(info: &serde_json::Value) {
     for warning in kmb_core::warnings_from_info_with(info, |_| None) {
-        eprintln!("警告: {warning}");
+        errln!("警告: {warning}");
     }
 }
 
@@ -516,6 +518,7 @@ fn write(out: &Path, contents: &[u8]) -> Result<(), Problem> {
 /// セットアップの操作(G-code、段取り表、シミュレーション)を実行する。
 /// 経路を作れなかった加工があれば、再計算の結果も見せる。
 fn run_setup(
+    stdout: &mut Out,
     w: &mut Headless,
     role: kmb_core::ActionRole,
     setup: Option<u64>,
@@ -528,13 +531,15 @@ fn run_setup(
         a.iter()
             .any(|s| s["failed"].as_array().is_some_and(|f| !f.is_empty()))
     });
-    if r.is_err() || failed {
-        print!("{}", w.report_text());
+    match &r {
+        Err(_) => stdout.best_effort(format_args!("{}", w.report_text())),
+        Ok(_) if failed => out!(stdout, "{}", w.report_text())?,
+        Ok(_) => {}
     }
     r
 }
 
-fn run(cli: Cli) -> Result<ExitCode, Problem> {
+fn run(cli: Cli, stdout: &mut Out) -> Result<ExitCode, Problem> {
     match cli.command {
         Command::New { file } => {
             if file.exists() {
@@ -589,7 +594,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 let text = std::fs::read_to_string(&table)
                     .map_err(|e| format!("{} を読めません: {e}", table.display()))?;
                 let done = change(&file, |w| w.import_params(&text, table_format(&table)?))?;
-                println!("{}", done.summary());
+                outln!(stdout, "{}", done.summary())?;
             }
             ParamCommand::Value {
                 file,
@@ -602,10 +607,11 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             ParamCommand::Views { file, id } => {
                 let w = open(&file)?;
                 let v = w.param_views(id)?;
-                println!(
+                outln!(
+                    stdout,
                     "{}",
                     serde_json::to_string_pretty(&v).expect("JSON にできる")
-                );
+                )?;
             }
             ParamCommand::ViewNew {
                 file,
@@ -616,7 +622,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 let id = change(&file, |w| {
                     w.add_param_view(name.as_deref(), body.map(FeatureId), &rows)
                 })?;
-                println!("{id}");
+                outln!(stdout, "{id}")?;
             }
             ParamCommand::ViewAdd { file, id, rows } => {
                 change(&file, |w| w.param_view_rows(id, &rows, true))?;
@@ -646,7 +652,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                     .add_feature(&type_id, name.as_deref(), data)
                     .map_err(|e| e.replace("(types で一覧)", "(`kmb types` で一覧)"))?;
                 w.save(None)?;
-                println!("{id}");
+                outln!(stdout, "{id}")?;
             }
             FeatureCommand::Set { file, id, data } => {
                 let data = json_arg(&data)?;
@@ -662,10 +668,10 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 let ids: Vec<FeatureId> = ids.into_iter().map(FeatureId).collect();
                 let (made, cleared) = change(&file, |w| w.paste_features(&ids))?;
                 for id in made {
-                    println!("{}", id.0);
+                    outln!(stdout, "{}", id.0)?;
                 }
                 if cleared > 0 {
-                    eprintln!(
+                    errln!(
                         "選ぶ欄 {cleared} 個を空にしました。feature set で面や辺を選び直してください"
                     );
                 }
@@ -694,7 +700,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             };
             let ids: Vec<FeatureId> = ids.into_iter().map(FeatureId).collect();
             let g = change(&file, |w| w.group(&ids, &name, mode))?;
-            println!("{g}");
+            outln!(stdout, "{g}")?;
         }
         Command::Component { command } => match command {
             ComponentCommand::Move {
@@ -718,17 +724,18 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             }
             ComponentCommand::Duplicate { file, id } => {
                 let made = change(&file, |w| w.duplicate_component(id))?;
-                println!("{made}");
+                outln!(stdout, "{made}")?;
             }
         },
         Command::View { command } => match command {
             ViewCommand::List { file } => {
                 let w = open(&file)?;
-                println!(
+                outln!(
+                    stdout,
                     "{}",
                     serde_json::to_string_pretty(&w.doc().data().named_views)
                         .expect("JSON にできる")
-                );
+                )?;
             }
             ViewCommand::Save {
                 file,
@@ -754,7 +761,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                     perspective,
                 };
                 let id = change(&file, |w| w.save_named_view(view))?;
-                println!("{id}");
+                outln!(stdout, "{id}")?;
             }
             ViewCommand::Rename { file, id, name } => {
                 change(&file, |w| w.rename_named_view(id, &name))?;
@@ -800,15 +807,16 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 }
             };
             if json {
-                println!(
+                outln!(
+                    stdout,
                     "{}",
                     serde_json::to_string_pretty(w.report()).expect("結果は JSON にできる")
-                );
+                )?;
             } else {
-                print!("{}", w.report_text());
+                out!(stdout, "{}", w.report_text())?;
             }
             if w.report().stopped() {
-                eprintln!("再計算を {}秒で止めました", stop_after.unwrap_or(0.0));
+                errln!("再計算を {}秒で止めました", stop_after.unwrap_or(0.0));
             }
             if w.report().error_count() > 0 || w.report().stopped() {
                 return Ok(ExitCode::from(ProblemKind::Compute.exit_code()));
@@ -831,7 +839,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             }
             w.save(None)?;
             if let Some(id) = added.last() {
-                println!("{id}");
+                outln!(stdout, "{id}")?;
             }
         }
         Command::Props { file, values } => {
@@ -848,10 +856,11 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 w.set_properties(&pairs)?;
                 w.save(None)?;
             }
-            println!(
+            outln!(
+                stdout,
                 "{}",
                 serde_json::to_string_pretty(&w.properties()).expect("JSON にできる")
-            );
+            )?;
         }
         Command::Material { file, name, body } => {
             let mut w = open(&file)?;
@@ -859,52 +868,57 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             w.save(None)?;
             for b in w.mass()? {
                 match (b.material, b.mass) {
-                    (Some(m), Some(g)) => println!("{}: {m}、{g:.3} g", b.name),
-                    _ if b.sheet.is_some() => println!("{}: 面のボディ(体積なし)", b.name),
-                    _ => println!("{}: 材料なし", b.name),
+                    (Some(m), Some(g)) => outln!(stdout, "{}: {m}、{g:.3} g", b.name)?,
+                    _ if b.sheet.is_some() => outln!(stdout, "{}: 面のボディ(体積なし)", b.name)?,
+                    _ => outln!(stdout, "{}: 材料なし", b.name)?,
                 }
             }
         }
         Command::Mass { file, json } => {
             let w = open(&file)?;
-            let all = w.mass().inspect_err(|_| print!("{}", w.report_text()))?;
+            let all = w
+                .mass()
+                .inspect_err(|_| stdout.best_effort(format_args!("{}", w.report_text())))?;
             if json {
-                println!(
+                outln!(
+                    stdout,
                     "{}",
                     serde_json::to_string_pretty(&all).expect("結果は JSON にできる")
-                );
+                )?;
             } else {
                 let r3 = |p: [f64; 3]| p.map(|v| (v * 1e3).round() / 1e3 + 0.0);
                 for b in &all {
-                    println!("{}:", b.name);
+                    outln!(stdout, "{}:", b.name)?;
                     let Some(m) = &b.props else {
                         if let Some(sheet) = &b.sheet {
-                            println!("  {}", sheet.description);
-                            println!("  面積 {:.3} mm²", sheet.area);
-                            println!(
+                            outln!(stdout, "  {}", sheet.description)?;
+                            outln!(stdout, "  面積 {:.3} mm²", sheet.area)?;
+                            outln!(
+                                stdout,
                                 "  外形 最小 {:?}、最大 {:?} mm",
                                 r3(sheet.min),
                                 r3(sheet.max)
-                            );
+                            )?;
                         }
                         continue;
                     };
-                    println!("  体積   {:.3} mm³", m.volume);
-                    println!("  表面積 {:.3} mm²", m.area);
-                    println!(
+                    outln!(stdout, "  体積   {:.3} mm³", m.volume)?;
+                    outln!(stdout, "  表面積 {:.3} mm²", m.area)?;
+                    outln!(
+                        stdout,
                         "  外形   {:.3} × {:.3} × {:.3} mm(最小 {:?}、最大 {:?})",
                         m.max[0] - m.min[0],
                         m.max[1] - m.min[1],
                         m.max[2] - m.min[2],
                         r3(m.min),
                         r3(m.max)
-                    );
+                    )?;
                     if let Some(c) = m.centroid {
-                        println!("  重心   {:?} mm", r3(c));
+                        outln!(stdout, "  重心   {:?} mm", r3(c))?;
                     }
                     if let (Some(name), Some(d), Some(g)) = (&b.material, b.density, b.mass) {
-                        println!("  材料   {name}({d} g/cm³)");
-                        println!("  質量   {g:.3} g");
+                        outln!(stdout, "  材料   {name}({d} g/cm³)")?;
+                        outln!(stdout, "  質量   {g:.3} g")?;
                     }
                 }
             }
@@ -926,13 +940,14 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 None,
             )?;
             write(&out, &packed.contents)?;
-            println!(
+            outln!(
+                stdout,
                 "{}",
                 serde_json::to_string_pretty(
                     &json!({"written":out,"included":packed.included,"skipped":packed.skipped})
                 )
                 .unwrap()
-            );
+            )?;
         }
         Command::Export {
             file,
@@ -971,13 +986,13 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 Ok(Ran::Files { files, info }) => {
                     show_output_warnings(&info);
                     for p in Headless::write_files(&out, &files)? {
-                        println!("{}", p.display());
+                        outln!(stdout, "{}", p.display())?;
                     }
                 }
                 Ok(_) => return Err("書き出せませんでした".into()),
                 Err(e) => {
                     if w.report().error_count() > 0 {
-                        print!("{}", w.report_text());
+                        stdout.best_effort(format_args!("{}", w.report_text()));
                     }
                     return Err(e);
                 }
@@ -1019,6 +1034,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                 args["post"] = json!(p.display().to_string());
             }
             let Ran::File { contents, info, .. } = run_setup(
+                stdout,
                 &mut w,
                 kmb_interchange::role::action::EXPORT_GCODE,
                 setup,
@@ -1031,20 +1047,22 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             match out {
                 Some(o) => {
                     write(&o, &contents)?;
-                    println!(
+                    outln!(
+                        stdout,
                         "{} に {} 行を書きました。工具 {} 本、加工時間の目安 {:.1} 分",
                         o.display(),
                         info["lines"],
                         info["tools"].as_array().map_or(0, Vec::len),
                         info["minutes"].as_f64().unwrap_or_default()
-                    );
+                    )?;
                 }
-                None => print!("{}", String::from_utf8_lossy(&contents)),
+                None => out!(stdout, "{}", String::from_utf8_lossy(&contents))?,
             }
         }
         Command::Sheet { file, out, setup } => {
             let mut w = open(&file)?;
             let Ran::File { contents, .. } = run_setup(
+                stdout,
                 &mut w,
                 kmb_interchange::role::action::SETUP_SHEET,
                 setup,
@@ -1056,31 +1074,37 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             match out {
                 Some(o) => {
                     write(&o, &contents)?;
-                    println!("{} に段取り表を書きました", o.display());
+                    outln!(stdout, "{} に段取り表を書きました", o.display())?;
                 }
-                None => print!("{}", String::from_utf8_lossy(&contents)),
+                None => out!(stdout, "{}", String::from_utf8_lossy(&contents))?,
             }
         }
         Command::Sim { file, setup, cell } => {
             let mut w = open(&file)?;
             // 省いた時は渡さない(操作の既定と設定に任せ、画面・MCP と同じ結果にする)
             let args = cell.map_or(serde_json::Value::Null, |c| json!({"cell": c}));
-            let Ran::Report(r) =
-                run_setup(&mut w, kmb_interchange::role::action::SIMULATE, setup, args)?
+            let Ran::Report(r) = run_setup(
+                stdout,
+                &mut w,
+                kmb_interchange::role::action::SIMULATE,
+                setup,
+                args,
+            )?
             else {
                 return Err("シミュレーションできませんでした".into());
             };
-            println!("{}", r.info["summary"].as_str().unwrap_or(&r.text));
+            outln!(stdout, "{}", r.info["summary"].as_str().unwrap_or(&r.text))?;
             for o in r.info["removed_by_operation"]
                 .as_array()
                 .into_iter()
                 .flatten()
             {
-                println!(
+                outln!(
+                    stdout,
                     "  {}: {:.1} mm³",
                     o["name"].as_str().unwrap_or_default(),
                     o["volume"].as_f64().unwrap_or_default()
-                );
+                )?;
             }
             // 食い込みなどを見つけた(壊れた入力の 1 と分ける)
             if !r.ok {
@@ -1095,12 +1119,13 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             let w = open(&file)?;
             let actions = w.actions(selected.map(FeatureId));
             if json {
-                println!(
+                outln!(
+                    stdout,
                     "{}",
                     serde_json::to_string_pretty(&actions).expect("JSON にできる")
-                );
+                )?;
             } else {
-                print!("{}", kmb_session::run_args::actions_text(&actions));
+                out!(stdout, "{}", kmb_session::run_args::actions_text(&actions))?;
             }
         }
         Command::Run {
@@ -1125,6 +1150,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                     return Err("台本では --document・--save・--export を使ってください".into());
                 }
                 batch::script(
+                    stdout,
                     &file,
                     document.as_deref(),
                     save.as_deref(),
@@ -1137,13 +1163,13 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             let args = kmb_session::run_args::parse_pairs(&args)?;
             let r = w.run(&id, selected.map(FeatureId), input.as_deref(), &args);
             if r.is_err() && w.report().error_count() > 0 {
-                print!("{}", w.report_text());
+                stdout.best_effort(format_args!("{}", w.report_text()));
             }
             match r? {
                 Ran::Changed(added) => {
                     w.save(None)?;
                     for a in added {
-                        println!("{a}");
+                        outln!(stdout, "{a}")?;
                     }
                 }
                 Ran::File { contents, info, .. } => {
@@ -1151,7 +1177,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                     match out {
                         Some(o) => write(&o, &contents)?,
                         None => match String::from_utf8(contents) {
-                            Ok(t) => print!("{t}"),
+                            Ok(t) => out!(stdout, "{t}")?,
                             Err(_) => {
                                 return Err(
                                     "中身が文字でないので --out で書き出す先を指定します".into()
@@ -1164,12 +1190,12 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
                     show_output_warnings(&info);
                     let o = out.ok_or("いくつものファイルを書くので --out で名前を指定します")?;
                     for p in Headless::write_files(&o, &files)? {
-                        println!("{}", p.display());
+                        outln!(stdout, "{}", p.display())?;
                     }
                 }
-                Ran::Message(m) => println!("{m}"),
+                Ran::Message(m) => outln!(stdout, "{m}")?,
                 Ran::Report(r) => {
-                    println!("{}", r.text);
+                    outln!(stdout, "{}", r.text)?;
                     if !r.ok {
                         return Ok(ExitCode::from(ProblemKind::Found.exit_code()));
                     }
@@ -1178,7 +1204,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
         }
         Command::Types => {
             for d in kmb_bundle::registry().descriptors() {
-                println!("{}\t{}\t{}", d.type_id, d.category, d.label);
+                outln!(stdout, "{}\t{}\t{}", d.type_id, d.category, d.label)?;
             }
         }
         Command::Settings => {
@@ -1186,7 +1212,7 @@ fn run(cli: Cli) -> Result<ExitCode, Problem> {
             kmb_session::apply_user_settings(&modules);
             let v = serde_json::to_string_pretty(&modules.extensions.settings())
                 .map_err(|e| e.to_string())?;
-            println!("{v}");
+            outln!(stdout, "{v}")?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1203,7 +1229,7 @@ fn main() -> ExitCode {
     );
     let _crash = kmb_session::default_data_dir().and_then(|d| {
         kmb_session::crash::install(&d, "kmb-cli")
-            .map_err(|e| eprintln!("クラッシュ報告を残せません: {e}"))
+            .map_err(|e| errln!("クラッシュ報告を残せません: {e}"))
             .ok()
     });
     // 引数の誤りは clap に任せると 2(ここでは計算の誤り)で終わるので、入力の誤りの番号にする。
@@ -1219,11 +1245,21 @@ fn main() -> ExitCode {
             };
         }
     };
-    match run(cli) {
+    // 出力は標準出力の書き手を通す。読み手が途中で閉じても落ちずに作業を終え、ディスクが一杯などで
+    // 書けなければファイルの誤り(番号 5)にする。溜まった出力も書き切ってから終わる
+    let mut stdout = Out::stdout();
+    let result = match run(cli, &mut stdout) {
+        Ok(code) => stdout.finish().map(|()| code),
+        Err(e) => {
+            let _ = stdout.finish();
+            Err(e)
+        }
+    };
+    match result {
         Ok(code) => code,
         // 終了の番号は誤りの種類で分ける(1 入力・2 計算・3 見つけた問題・4 使えない・5 ファイル)
         Err(e) => {
-            eprintln!("誤り: {e}");
+            errln!("誤り: {e}");
             ExitCode::from(e.kind.exit_code())
         }
     }

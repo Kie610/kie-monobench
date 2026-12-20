@@ -45,10 +45,16 @@ async fn main() -> ExitCode {
                 }
             }
             Some("--help" | "-h") => {
-                println!(
-                    "kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]... [--max-request <MB>(既定 16)]  標準入出力で MCP サーバとして動く"
-                );
-                return ExitCode::SUCCESS;
+                // 読み手が先に閉じても落ちずに 0 で終わる(`| head` など)。ほかの理由で書けなければ理由を出す
+                use std::io::Write as _;
+                let help = "kmb-mcp [--root <作業フォルダ>] [--allow <フォルダ>]... [--max-request <MB>(既定 16)]  標準入出力で MCP サーバとして動く";
+                return match writeln!(std::io::stdout(), "{help}") {
+                    Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                        let _ = writeln!(std::io::stderr(), "標準出力に書けません: {e}");
+                        ExitCode::FAILURE
+                    }
+                    _ => ExitCode::SUCCESS,
+                };
             }
             _ => {
                 eprintln!("知らない引数です: {}", a.to_string_lossy());
