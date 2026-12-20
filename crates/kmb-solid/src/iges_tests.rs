@@ -12,8 +12,13 @@ use std::{
 };
 
 fn fixture() -> String {
-    let parameter =
-        "128,1,1,1,1,0,0,1,0,0,0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,10,0,0,0,10,0,10,10,0,0,1,0,1;";
+    iges_surface(
+        "128,1,1,1,1,0,0,1,0,0,0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,10,0,0,0,10,0,10,10,0,0,1,0,1;",
+    )
+}
+
+/// 面 1 枚(128 の B スプライン曲面。`parameter` はその P の区画)だけの IGES の文。
+pub(crate) fn iges_surface(parameter: &str) -> String {
     let mut g = vec![String::new(); 20];
     g[0] = "1H,".into();
     g[1] = "1H;".into();

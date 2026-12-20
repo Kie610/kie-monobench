@@ -1470,6 +1470,7 @@ impl Kernel for SmlibKernel {
         if distance.abs() < 1e-9 {
             return Ok(shape);
         }
+        let before = self.volume(shape)?;
         // 選んだ面だけを残して残りを開けたシェルが、面と動かした先の間の板になる(SMLib に面を 1 つ
         // だけ動かす関数は無い)。外へなら板を足し、内へなら板を引く
         let slab = {
@@ -1528,6 +1529,51 @@ impl Kernel for SmlibKernel {
         let mut s = self.lock();
         s.shapes.remove(&slab.0);
         let h = r.map_err(|e| KernelError::Failed(format!("面を動かした形の足し引き: {e}")))?;
+        // 内へ動かした面どうしが向かい合う壁にちょうど届くと、板が元の形を丸ごと覆い、引いた後に
+        // 厚み 0 の殻(体積がほぼ 0)が残る。立体の無い形を返さずに断る
+        let (manifold, solids, _) = s.get(h)?.brep.check().map_err(failed("立体の検査"))?;
+        let after = s
+            .get(h)?
+            .brep
+            .mass(VOLUME_ACCURACY)
+            .map_err(failed("体積"))?
+            .volume;
+        // 内へ動かす時、残った形の面は、どれも動かした面の元の位置から距離の分だけ離れている。近い
+        // 面が残ったら、動かした面が向かい合う面を越えて入れ替わった形(壁の裏返った形)なので断る
+        let mut crossed = None;
+        if distance < 0.0 {
+            let src = s.get(shape)?;
+            let keep: Vec<usize> = faces
+                .iter()
+                .filter_map(|n| src.names.iter().position(|m| m == n))
+                .collect();
+            for f in s
+                .get(h)?
+                .brep
+                .faces(ffi::FACE_INNER_POINT)
+                .map_err(failed("面の列挙"))?
+            {
+                for &i in &keep {
+                    let gap = src
+                        .brep
+                        .face_distance(i, f.point)
+                        .map_err(failed("面までの距離"))?;
+                    if gap < distance.abs() * (1.0 - 1e-3) - 1e-7 {
+                        crossed.get_or_insert(f.point);
+                    }
+                }
+            }
+        }
+        let thin = !manifold || solids < 1 || !after.is_finite() || after <= before.abs() * 1e-6;
+        if crossed.is_some() || thin {
+            s.shapes.remove(&h.0);
+            let at = crossed
+                .map(|p| format!("({:.3}, {:.3}, {:.3}) mm の近くで", p[0], p[1], p[2]))
+                .unwrap_or_default();
+            return Err(KernelError::Failed(format!(
+                "面を動かすと{at}壁の厚みが無くなります(向かい合う面を越えないよう、動かす量を小さくしてください)"
+            )));
+        }
         // 板の元の位置の面が残った所(まわりと面一でない所)は、オフセットでできた面と名付ける
         let base = format!("{tag}:offset:base:");
         if s.get(h)?.names.iter().any(|n| n.starts_with(&base)) {

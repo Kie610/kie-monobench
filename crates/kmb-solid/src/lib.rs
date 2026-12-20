@@ -112,6 +112,7 @@ mod pattern_tests;
 mod pattern_thread_tests;
 mod point_loft_tests;
 mod segment_tests;
+mod shell_narrow_tests;
 mod shell_tests;
 mod shell_wall_tests;
 mod surface_tests;
