@@ -12,7 +12,11 @@ use serde_json::json;
 use std::f64::consts::PI;
 
 /// 機能を最後に足す。
-fn insert(doc: &mut kmb_core::Document, type_id: &str, data: serde_json::Value) -> FeatureId {
+pub(super) fn insert(
+    doc: &mut kmb_core::Document,
+    type_id: &str,
+    data: serde_json::Value,
+) -> FeatureId {
     doc.apply_edits(
         "足す",
         vec![kmb_core::Edit::Insert {
@@ -25,7 +29,11 @@ fn insert(doc: &mut kmb_core::Document, type_id: &str, data: serde_json::Value) 
 }
 
 /// 機能 `id` の結果: 形の体積か、止まった理由。
-fn outcome(doc: &mut kmb_core::Document, id: FeatureId, k: &TestKernel) -> Result<f64, String> {
+pub(super) fn outcome(
+    doc: &mut kmb_core::Document,
+    id: FeatureId,
+    k: &TestKernel,
+) -> Result<f64, String> {
     let report = doc.recompute(&registry(), &**k);
     match report.feature(id).unwrap() {
         FeatureStatus::Ok { outputs, .. } => {
@@ -40,7 +48,7 @@ fn outcome(doc: &mut kmb_core::Document, id: FeatureId, k: &TestKernel) -> Resul
 }
 
 /// 機能 `id` の形の面(名前と平面)。
-fn faces_of(
+pub(super) fn faces_of(
     doc: &mut kmb_core::Document,
     id: FeatureId,
     k: &TestKernel,
@@ -56,7 +64,7 @@ fn faces_of(
 }
 
 /// 法線 `n` を向き、点 `p` を通る平らな面の名前。
-fn plane_face(faces: &[kmb_core::FaceInfo], n: [f64; 3], p: [f64; 3]) -> String {
+pub(super) fn plane_face(faces: &[kmb_core::FaceInfo], n: [f64; 3], p: [f64; 3]) -> String {
     faces
         .iter()
         .find(|f| {
@@ -75,7 +83,7 @@ fn plane_face(faces: &[kmb_core::FaceInfo], n: [f64; 3], p: [f64; 3]) -> String 
 }
 
 /// XY 平面の多角形を高さ `h` に押し出した立体。
-fn prism(b: &mut DocBuilder, points: &[[f64; 2]], h: f64) -> FeatureId {
+pub(super) fn prism(b: &mut DocBuilder, points: &[[f64; 2]], h: f64) -> FeatureId {
     let mut s = SketchBuilder::new(SketchPlane::Xy);
     let ids: Vec<_> = points.iter().map(|p| s.fixed_point(p[0], p[1])).collect();
     for i in 0..ids.len() {
@@ -94,7 +102,7 @@ fn prism(b: &mut DocBuilder, points: &[[f64; 2]], h: f64) -> FeatureId {
 }
 
 /// 内側へ厚さ `t` のシェルの中身。
-fn shell_of(faces: Vec<Ref>, t: f64) -> serde_json::Value {
+pub(super) fn shell_of(faces: Vec<Ref>, t: f64) -> serde_json::Value {
     serde_json::to_value(Shell {
         faces,
         thickness: format!("{t} mm"),

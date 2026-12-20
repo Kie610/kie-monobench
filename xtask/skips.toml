@@ -7,6 +7,14 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+a_thin_closed_void_in_a_small_block_far_from_the_origin_is_exact_or_refused = "truck の回(シェルに対応していない)"
+shell_of_a_part_with_a_neck_thinner_than_two_walls_is_exact_or_refused = "truck の回(シェルに対応していない)"
+shell_of_a_plate_with_a_cone_boss_as_tall_as_the_wall_is_sane_or_refused = "truck の回(シェルに対応していない)"
+shell_of_a_rib_whose_fillets_lose_their_support_is_exact_or_refused = "truck の回(シェルに対応していない)"
+offsetting_all_faces_of_a_revolved_tube_is_exact_or_refused_when_the_wall_vanishes = "truck の回(面のオフセットに対応していない)"
+offsetting_a_spline_face_moves_it_by_the_distance_or_is_refused = "truck の回(面のオフセットに対応していない)"
+widening_two_holes_until_they_overlap_is_exact_or_refused = "truck の回(面のオフセットに対応していない)"
+thickening_an_imported_loft_matches_area_times_thickness = "truck の回(IGES の面を読めない)"
 offsetting_a_torus_face_past_its_hole_is_refused = "truck の回(面のオフセットに対応していない)"
 shell_of_a_rib_exactly_twice_the_wall_thick_does_not_leave_a_zero_gap = "truck の回(シェルに対応していない)"
 shell_opening_a_face_that_meets_a_smooth_fillet_stops_or_opens_the_fillet_too = "truck の回(シェルに対応していない)"
