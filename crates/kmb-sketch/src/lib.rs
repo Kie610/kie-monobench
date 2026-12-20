@@ -16,6 +16,7 @@ mod chain;
 mod clip;
 mod collapse;
 mod commands;
+mod corner;
 mod curve;
 #[cfg(test)]
 mod datum_projection_tests;

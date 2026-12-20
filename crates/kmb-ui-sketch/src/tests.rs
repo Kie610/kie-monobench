@@ -240,6 +240,23 @@ pub(crate) fn click_at(h: &mut Harness<'static, Workspace>, p: [f64; 2]) {
     click_px(h, pos);
 }
 
+/// 押して離すまでを 1 コマずつのクリック(run は何コマも回して長押しになることがある)。
+pub(crate) fn tap(h: &mut Harness<'static, Workspace>, p: [f64; 2]) {
+    let pos = screen(h, p);
+    h.hover_at(pos);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run();
+}
+
 /// 画面の位置をクリックする(札や印など、画面の矩形から出した位置)。
 pub(crate) fn click_px(h: &mut Harness<'static, Workspace>, pos: egui::Pos2) {
     h.hover_at(pos);

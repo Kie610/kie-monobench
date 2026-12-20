@@ -490,7 +490,8 @@ pub(crate) fn selection_action(
     s.adopt_solution(sol);
     match action {
         "delete" => {
-            s.remove_entities(&sel);
+            // 角の点だけを消す時は、つながっていた線を残して端を分ける
+            s.delete(&sel);
             editor.clear_selection();
         }
         "construction" => {

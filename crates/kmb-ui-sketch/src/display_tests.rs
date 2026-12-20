@@ -38,23 +38,6 @@ fn drag_through(h: &mut Harness<'static, Workspace>, path: &[[f64; 2]]) {
     h.run();
 }
 
-/// 押して離すまでを 1 コマずつのクリック(run は何コマも回して長押しになることがある)。
-fn tap(h: &mut Harness<'static, Workspace>, p: [f64; 2]) {
-    let pos = screen(h, p);
-    h.hover_at(pos);
-    h.run();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.step();
-    }
-    h.run();
-}
-
 fn lines_of(h: &Harness<'static, Workspace>) -> Vec<EntityId> {
     current_sketch(h.state())
         .entities
