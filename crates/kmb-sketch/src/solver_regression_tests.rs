@@ -581,3 +581,41 @@ fn an_explicit_contact_on_a_parent_spline_or_conic_keeps_extension_semantics() {
         }
     }
 }
+
+/// 円の上に乗せた線分の端で円に接する(円周上+接線)は、どちらを先に付けても余分にならない。
+/// 距離で書く接線は、接する所に端があると円周上と同じ微分になり、余分に見えていた(Claude 110)。
+#[test]
+fn tangent_and_on_circle_at_the_same_line_end_are_both_kept() {
+    for on_first in [true, false] {
+        let mut s = Sketch::default();
+        let c = s.add_point(0.0, 0.0);
+        let circle = s.add_circle(c, 10.0);
+        let (p, t) = (s.add_point(-20.0, 10.0), s.add_point(0.0, 10.0));
+        let line = s.add_line(p, t);
+        let on = ConstraintKind::PointOnCircle { point: t, circle };
+        let tangent = ConstraintKind::Tangent { line, circle };
+        let (first, second) = if on_first {
+            (on, tangent)
+        } else {
+            (tangent, on)
+        };
+        s.add_constraint(first);
+        let values = HashMap::new();
+        assert_eq!(
+            redundant_with(&s, &values, &second),
+            None,
+            "円周上を先に付けた {on_first}: 後の {second:?} が余分になる"
+        );
+        s.add_constraint(second);
+        let sol = solve(&s, &values).unwrap();
+        assert!(
+            !matches!(sol.status, SolveStatus::Inconsistent { .. }),
+            "{:?}",
+            sol.status
+        );
+        // 端は円周の上で、半径と線が直角
+        let (q, e) = (sol.points[&p], sol.points[&t]);
+        assert!((e[0].hypot(e[1]) - 10.0).abs() < 1e-6, "{e:?}");
+        assert!((e[0] * (q[0] - e[0]) + e[1] * (q[1] - e[1])).abs() < 1e-6);
+    }
+}

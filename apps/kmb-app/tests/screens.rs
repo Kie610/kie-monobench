@@ -709,6 +709,59 @@ fn write_elsewhere_screens() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// 確かめること: 円の外から円の上へ線分を引く時、接する所の近くでは接点へ寄せて「接線+円周上」の
+/// 札を出す(前は円周の上の近い所に「円周上」だけ)。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT に円の接点へ引く線分の写真を書く"]
+fn write_tangent_line_screens() {
+    let Ok(dir) = std::env::var("JC_SCREENS_OUT") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let press = |screen: &mut Screen, pos: egui::Pos2| {
+        screen.h.hover_at(pos);
+        screen.h.step();
+        for pressed in [true, false] {
+            screen.h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            screen.h.step();
+        }
+    };
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        let mut ws = Workspace::new(kmb_core::Document::new(), None, kmb_bundle::modules())
+            .with_editor(kmb_ui_sketch::SketchEditor::new());
+        ws.layout_mut().brightness = brightness;
+        let mut screen = Screen::sized(ws, Some([1280.0, 800.0]));
+        screen.h.state_mut().run_action("cad.add.sketch");
+        screen.settle();
+        assert!(screen.click_exact("円"));
+        // 原点と軸から離れた所に円を描く(画面の点で中心と半径)
+        let (c, r) = (egui::pos2(560.0, 480.0), 90.0f32);
+        press(&mut screen, c);
+        press(&mut screen, c + egui::vec2(r, 0.0));
+        screen.h.key_press(egui::Key::Escape);
+        screen.settle();
+        assert!(screen.click_exact("線分"));
+        // 円の真上から引き、右側の接点の少し先(円周の近く)にカーソルを置く
+        let p = c - egui::vec2(0.0, 2.5 * r);
+        press(&mut screen, p);
+        let d = 2.5 * r;
+        // 画面は下向きが正。始点の向きは真上(-90°)、接点はそこから開いた角だけ回した所
+        let a = -std::f32::consts::FRAC_PI_2 + (r / d).acos() + 0.06;
+        let at = c + egui::vec2(a.cos(), a.sin()) * (r + 3.0);
+        screen.h.hover_at(at);
+        screen.settle();
+        screen.write(&dir, &format!("tangent-{theme}-onto-circle"));
+    }
+}
+
 /// 確かめること: 設定の部品から入れた操作表示を、暗明とビューの幅・字の倍率で比べる。
 #[test]
 #[ignore = "道具: JC_SCREENS_OUT に操作の表示の前後の写真を書く"]

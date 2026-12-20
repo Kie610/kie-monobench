@@ -200,3 +200,48 @@ fn mirror_uses_the_centerline_with_enter() {
         "中心線の左へ写る {p:?} {q:?}"
     );
 }
+
+/// 円の外から円の上の接する所へ線分を引くと、接線と円周上が両方付く(Claude 110)。
+#[test]
+fn a_line_drawn_onto_the_tangent_point_of_a_circle_gets_tangent_and_on_circle() {
+    let mut h = empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::Circle);
+    h.run();
+    click_at(&mut h, [5.0, 5.0]);
+    click_at(&mut h, [8.0, 5.0]);
+    press_key(&mut h, egui::Key::Escape);
+    editor(h.state_mut()).set_tool(Tool::Line);
+    h.run();
+    let (c, r) = {
+        let s = current_sketch(h.state());
+        let sol = solved(h.state());
+        s.entities
+            .iter()
+            .find_map(|e| match e {
+                Entity::Circle { id, center, .. } => Some((sol.points[center], sol.radii[id])),
+                _ => None,
+            })
+            .expect("円")
+    };
+    let p = [c[0], c[1] + 7.0];
+    let d = 7.0f64;
+    let a = std::f64::consts::FRAC_PI_2 - (r / d).acos();
+    let t = [c[0] + r * a.cos(), c[1] + r * a.sin()];
+    click_at(&mut h, p);
+    // 接点の少し外(円周の近く)をクリック
+    click_at(&mut h, [t[0] + 0.01 * a.cos(), t[1] + 0.01 * a.sin()]);
+    let s = current_sketch(h.state());
+    let kinds: Vec<&kmb_sketch::ConstraintKind> = s.constraints.iter().map(|c| &c.kind).collect();
+    assert!(
+        kinds
+            .iter()
+            .any(|k| matches!(k, kmb_sketch::ConstraintKind::Tangent { .. })),
+        "接線: {kinds:?}"
+    );
+    assert!(
+        kinds
+            .iter()
+            .any(|k| matches!(k, kmb_sketch::ConstraintKind::PointOnCircle { .. })),
+        "円周上: {kinds:?}"
+    );
+}
