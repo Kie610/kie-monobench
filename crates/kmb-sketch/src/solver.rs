@@ -561,6 +561,16 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
     let mut contacts = ContactState::default();
     let mut part_rows = Vec::new();
     let mut ids = BTreeSet::new();
+    // 円周上に乗せた点と、その円・円弧(接線の拘束が、線分のその端で接するかを見る)
+    let on_circle: BTreeSet<(EntityId, EntityId)> = sketch
+        .constraints
+        .iter()
+        .filter(|c| !c.reference)
+        .filter_map(|c| match c.kind {
+            ConstraintKind::PointOnCircle { point, circle } => Some((point, circle)),
+            _ => None,
+        })
+        .collect();
     for c in &sketch.constraints {
         if !ids.insert(c.id) {
             return Err(SketchError::DuplicateId(c.id.to_string()));
@@ -648,9 +658,18 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 let ((p, q), (c, r)) = (b.line(o, *line)?, b.round(o, *circle)?);
                 // 半径と直角でも、線が円の中心の反対側へ回ると交差した形になる
                 keep(Trait::Side(c, p, q));
-                if let Some(at) = b.shared_end(*line, *circle) {
+                // 線分の端が円周上に乗っていれば、その端で接する(端を共有するのと同じ扱い)
+                let on_end = || {
+                    b.ends(*line)
+                        .into_iter()
+                        .flat_map(|(e0, e1)| [e0, e1])
+                        .find(|e| on_circle.contains(&(*e, *circle)))
+                        .and_then(|e| b.points.get(&e).copied())
+                };
+                if let Some(at) = b.shared_end(*line, *circle).or_else(on_end) {
                     // 端を共有していれば、そこで半径と線が直角(距離で書くと接する所で
-                    // 微分が 0 になり、長穴や角の丸めが「余分な拘束」に見えてしまう)
+                    // 微分が 0 になり、長穴や角の丸めが「余分な拘束」に見えてしまう。
+                    // 円周上に乗せた端も、円周上と同じ微分になって余分に見えてしまう)
                     push(Residual::Dot(c, at, p, q));
                 } else {
                     // 円が直線のどちら側にあるかは、保存されている位置で決める

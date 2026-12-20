@@ -3,7 +3,10 @@
 //! - 吸い付き: 曲線の上、交点、四分点(交点と四分点は snap.rs が仮の点として足す)、通った点と
 //!   縦・横に並ぶ位置(破線の案内を出す)。
 //! - 推測で付く拘束: 曲線の上に置いた点には線上・円周上、線分には水平・垂直・平行・直角、
-//!   円弧の端から引いた線分には接する。Ctrl を押している間は吸い付きも推測もしない。
+//!   円弧の端から引いた線分には接する。円・円弧の上の接する所へ引いた線分には接線と円周上。
+//!   Ctrl を押している間は吸い付きも推測もしない。
+//! - 向きをそろえた線分の終わりは、そろえた向きの線の上でクリックにいちばん近い所(射影)。
+//!   長さを打った時だけ、その長さを保つ(view/shapes.rs の aimed)。
 //!
 //! どれも形を作った後の拘束を足すだけで、解き方(ソルバ)には手を入れない。
 
@@ -12,6 +15,8 @@ use kmb_sketch::{ConstraintKind, Entity, EntityId, ProjectionSource, Sketch, Sol
 
 /// 推測で向きをそろえる角度の幅(度)。
 const ANGLE_TOL: f64 = 3.0;
+/// 円・円弧の上の接する所に線分の終わりを寄せた時の札(接線と円周上を両方付ける)。
+pub(crate) const TANGENT_ON_CURVE: &str = "接線+円周上";
 /// 並びの案内に使う、通った点の数。
 const TRACKED: usize = 4;
 /// 平行・直角の相手にする、触れた線分の数。
@@ -30,6 +35,9 @@ pub(crate) struct State {
     pub placed: Vec<([f64; 2], EntityId)>,
     /// 形が同じ間の交点。カーソルを動かすだけでは計算し直さない。
     pub crossings: CrossingCache,
+    /// 線分の終わりを円・円弧の接する所へ寄せた位置と、その曲線(作った線分に接線を付ける)。
+    /// カーソルを動かすたびに決め直す。
+    pub tangent_end: Option<([f64; 2], EntityId)>,
 }
 
 /// 案内の元の要素。投影の仮番号でなく、生成履歴を指す宣言で再発見する。
@@ -571,7 +579,8 @@ fn diff(a: f64, b: f64) -> f64 {
 }
 
 /// 線分を `start`(始点の点があればその番号)から `end` へ引く時に推測する向きと、その向きに
-/// そろえた終わりの位置(長さは保つ)。接する・水平・垂直・平行・直角の順に調べる。
+/// そろえた終わりの位置(そろえた向きの線の上で、`end` にいちばん近い所。クリックした所から
+/// 横へずらさない)。接する・水平・垂直・平行・直角の順に調べる。
 /// `others` は平行・直角の相手の候補(つなげて描いた前の線分と、触れた線分)。
 pub(crate) fn infer_line(
     sketch: &Sketch,
@@ -588,7 +597,11 @@ pub(crate) fn infer_line(
     }
     let dir = d[1].atan2(d[0]);
     let tol = ANGLE_TOL.to_radians();
-    let at = |a: f64| [p[0] + len * a.cos(), p[1] + len * a.sin()];
+    // 向き `a` の線の上へ `end` を射影する(`near` が選ぶ向きとの差は許容内なので前へ進む)
+    let at = |a: f64| {
+        let along = d[0] * a.cos() + d[1] * a.sin();
+        [p[0] + along * a.cos(), p[1] + along * a.sin()]
+    };
     // 向き `a` か、その逆向きに近ければ、近い方の向き
     let near = |a: f64| -> Option<f64> {
         [a, a + std::f64::consts::PI]
@@ -650,6 +663,7 @@ pub(crate) fn steer(
     tol: f64,
     on: bool,
 ) -> (Option<[f64; 2]>, Option<Snapped>, Option<LineRel>) {
+    editor.infer.tangent_end = None;
     let Some(w) = cursor else {
         return (None, None, None);
     };
@@ -697,7 +711,75 @@ pub(crate) fn steer(
             rel = Some(r);
         }
     }
+    // 円・円弧の上へ引く時、接する所の近くなら接点へ寄せ、接線と円周上を予告する
+    if !crossing
+        && editor.tool == crate::view::Tool::Line
+        && let Some(start) = editor.pending
+        && let Some(curve) = sn.on
+        && let Some(t) = tangent_point(sketch, sol, start.pos, curve, w, tol)
+    {
+        sn.pos = t;
+        sn.guides.clear();
+        sn.label = Some(TANGENT_ON_CURVE);
+        rel = Some(LineRel::Tangent(curve));
+        editor.infer.tangent_end = Some((t, curve));
+    }
     (Some(sn.pos), Some(sn), rel)
+}
+
+/// `from` から引いた線分が円・円弧 `curve` に接する所のうち、`w` から `tol` 以内でいちばん近い所。
+/// `from` が円の中や円周の上なら接する所は無い。
+fn tangent_point(
+    sketch: &Sketch,
+    sol: &Solution,
+    from: [f64; 2],
+    curve: EntityId,
+    w: [f64; 2],
+    tol: f64,
+) -> Option<[f64; 2]> {
+    let s @ Shape::Arc(c, r, ..) = shape(sketch, sol, curve)? else {
+        return None;
+    };
+    let d = (from[0] - c[0]).hypot(from[1] - c[1]);
+    if d <= r + tol {
+        return None;
+    }
+    let base = (from[1] - c[1]).atan2(from[0] - c[0]);
+    let open = (r / d).acos();
+    [base + open, base - open]
+        .into_iter()
+        .map(|a| [c[0] + r * a.cos(), c[1] + r * a.sin()])
+        .filter(|t| s.contains(*t))
+        .map(|t| ((t[0] - w[0]).hypot(t[1] - w[1]), t))
+        .filter(|(dist, _)| *dist <= tol)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t)
+}
+
+/// 線分 `line` の終わりを接する所へ寄せていたら(`end` がその位置)、接線の拘束を足す
+/// (既に決まっていれば足さない)。足した時は真。
+pub(crate) fn add_tangent_end(
+    s: &mut Sketch,
+    state: &State,
+    line: EntityId,
+    end: [f64; 2],
+    values: Option<&crate::view::DimValues>,
+) -> bool {
+    let Some((_, curve)) = state
+        .tangent_end
+        .filter(|(pos, _)| same_placed_position(*pos, end))
+    else {
+        return false;
+    };
+    let k = LineRel::Tangent(curve).constraint(line);
+    let decided = values.is_some_and(|v| {
+        kmb_sketch::redundant_with(s, v, &k).is_some()
+            || kmb_sketch::refusal(s, v, &k, None).is_some()
+    });
+    if !decided {
+        s.add_constraint(k);
+    }
+    true
 }
 
 /// 曲線の上に置いた円周の位置を点として残す。円周上と曲線上の拘束が同じ点を指す。
@@ -807,6 +889,9 @@ mod guide_intersection_tests;
 mod three_point_circle_tests;
 
 #[cfg(test)]
+mod tangent_end_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
@@ -845,6 +930,27 @@ mod tests {
         let (r, _) = infer_line(&s, &sol, (None, [0.0, 20.0]), [10.0, 10.3], &[slanted]).unwrap();
         assert_eq!(r, LineRel::Perpendicular(slanted));
         assert!(infer_line(&s, &sol, (None, [0.0, 20.0]), [10.0, 30.4], &[]).is_none());
+    }
+
+    /// 水平・垂直にそろえても、終点はクリックした所の射影(そろえた向きの線の上で、クリックに
+    /// いちばん近い所)に置く。長さを保って回すと、クリックした所から横へずれる(Claude 109)。
+    #[test]
+    fn a_squared_line_ends_at_the_projection_of_the_click() {
+        let s = Sketch::default();
+        let sol = solved(&s);
+        let (r, e) = infer_line(&s, &sol, (None, [0.0, 0.0]), [10.0, 0.3], &[]).unwrap();
+        assert_eq!(r, LineRel::Horizontal);
+        assert!(
+            (e[0] - 10.0).abs() < 1e-9 && e[1].abs() < 1e-9,
+            "クリックの真下: {e:?}"
+        );
+        // 逆向き・垂直も同じ
+        let (r, e) = infer_line(&s, &sol, (None, [0.0, 0.0]), [-0.4, -20.0], &[]).unwrap();
+        assert_eq!(r, LineRel::Vertical);
+        assert!(
+            e[0].abs() < 1e-9 && (e[1] + 20.0).abs() < 1e-9,
+            "クリックの真横: {e:?}"
+        );
     }
 
     #[test]

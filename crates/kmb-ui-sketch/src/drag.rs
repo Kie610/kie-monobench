@@ -164,6 +164,7 @@ pub(crate) fn grab(
 
 /// 引いた点 `point` を `w` で離した時に付ける拘束と、その名前。別の点の上なら一致、線分の上なら線上、円・円弧の上なら円周上。引いた点と、
 /// 一致でつながった点、その点を使う線(自分の線の上や、自分の線の反対の端)は相手にしない。
+/// 相手はカーソルと、引いた点の今の位置(`sol`)の両方から `tol` 以内の物だけ。
 pub(crate) fn drop_on(
     sketch: &Sketch,
     sol: &Solution,
@@ -200,10 +201,18 @@ pub(crate) fn drop_on(
         skip.insert(e.id());
         skip.extend(e.points());
     }
+    // 相手はカーソルの近く(`tol` は画面の距離から決めた幅)で、引いた点が今いる所の近くにも
+    // ある物だけ。拘束で付いて来られずに離れた点を、カーソルの下の遠い物へ付けない
+    let at = sol.points.get(&point)?;
+    let by_point: BTreeSet<EntityId> = sketch
+        .hits(sol, at[0], at[1], tol)
+        .into_iter()
+        .map(|h| h.entity)
+        .collect();
     let near = sketch
         .hits(sol, w[0], w[1], tol)
         .into_iter()
-        .find(|h| !skip.contains(&h.entity))?;
+        .find(|h| !skip.contains(&h.entity) && by_point.contains(&h.entity))?;
     match sketch.entity(near.entity) {
         Some(Entity::Point { .. }) => Some((
             ConstraintKind::Coincident {
@@ -538,5 +547,98 @@ mod tests {
             (w - 40.0).abs() < 1e-3 && (h - 20.0).abs() < 1e-3,
             "大きさは変わらない: 幅 {w} 高さ {h} 隅 {corners:?}"
         );
+    }
+
+    /// 円に接して円周上に乗る線分の端を、円に沿って行き来させる。フレームごとの形は前の形から
+    /// 少しずつしか変わらない(線が別の向きへ跳ねて、ちらつかない。Claude 110)。
+    /// 半径を寸法で決めた円と、決めていない円の両方で確かめる。
+    #[test]
+    fn dragging_a_tangent_end_on_a_circle_does_not_flicker() {
+        for sized in [true, false] {
+            let mut s = Sketch::default();
+            let c = s.add_point(0.0, 0.0);
+            let circle = s.add_circle(c, 10.0);
+            let (t, q) = (s.add_point(0.0, 10.0), s.add_point(20.0, 10.0));
+            let line = s.add_line(t, q);
+            s.add_constraint(ConstraintKind::Fix { point: c });
+            s.add_constraint(ConstraintKind::PointOnCircle { point: t, circle });
+            s.add_constraint(ConstraintKind::Tangent { line, circle });
+            if sized {
+                s.add_constraint(ConstraintKind::Radius {
+                    circle,
+                    value: "10 mm".into(),
+                });
+            }
+            let values = kmb_sketch::dimension_values(&s, &|_| None).unwrap();
+            let sol = kmb_sketch::solve(&s, &values).unwrap();
+            let g = grab(&s, &sol, &BTreeSet::new(), [0.0, 10.0], 0.5).expect("端の点");
+            assert_eq!(g.point, Some(t));
+            assert_eq!(g.blocked, None);
+            let mut start = s.clone();
+            start.adopt_solution(&sol);
+            let mut last: Option<Solution> = None;
+            let mut before = sol.clone();
+            // 円の少し外を、右へ 60° 回してから戻す(2° ずつ)
+            let path = (0..=30).chain((0..30).rev()).map(|k| {
+                let a = (k as f64 * 2.0).to_radians();
+                [10.3 * a.sin(), 10.3 * a.cos()]
+            });
+            for (n, w) in path.enumerate() {
+                let moved = g.moved(&start, w);
+                let got =
+                    kmb_sketch::solve_dragging(&start, &moved, &values, &g.held, last.as_ref())
+                        .expect("解ける");
+                for id in [t, q] {
+                    let (p0, p1) = (before.points[&id], got.points[&id]);
+                    let step = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+                    assert!(
+                        step < 2.0,
+                        "半径を決めた {sized}: {n} 歩目で {id:?} が {step} mm 跳ねた"
+                    );
+                }
+                let (a, b) = (got.points[&t], got.points[&q]);
+                let dir = (b[1] - a[1]).atan2(b[0] - a[0]);
+                let (a0, b0) = (before.points[&t], before.points[&q]);
+                let dir0 = (b0[1] - a0[1]).atan2(b0[0] - a0[0]);
+                let turn = (dir - dir0 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                    - std::f64::consts::PI;
+                assert!(
+                    turn.abs().to_degrees() < 10.0,
+                    "半径を決めた {sized}: {n} 歩目で線の向きが {} 度変わった",
+                    turn.to_degrees()
+                );
+                before = got.clone();
+                last = Some(got);
+            }
+        }
+    }
+
+    /// 離すと付く拘束の相手は、カーソルの近く(画面の 8 ピクセル)で、引いた点が実際に
+    /// いる所の近くにある物だけ。拘束で付いて来られない点の相手を、遠くのカーソルの下から
+    /// 選ばない(Claude 110)。
+    #[test]
+    fn dropping_only_reaches_things_near_the_cursor_and_the_point() {
+        let mut s = Sketch::default();
+        let c = s.add_point(0.0, 0.0);
+        let circle = s.add_circle(c, 10.0);
+        let t = s.add_point(0.0, 10.0);
+        let other = s.add_point(0.0, 20.0);
+        s.add_constraint(ConstraintKind::PointOnCircle { point: t, circle });
+        let sol = kmb_sketch::solve(&s, &HashMap::new()).unwrap();
+        // 相手から許容より遠いカーソルでは付かない
+        assert!(drop_on(&s, &sol, t, [0.0, 20.6], 0.5).is_none());
+        // 点が付いて来ていれば(引いた後の解で相手の近くにいれば)、カーソルの下の点に一致
+        let mut near_sol = sol.clone();
+        near_sol.points.insert(t, [0.0, 19.9]);
+        assert_eq!(
+            drop_on(&s, &near_sol, t, [0.0, 20.0], 0.5).map(|(_, l)| l),
+            Some("一致")
+        );
+        // 点は円周に残ったまま(10 mm 離れている)カーソルだけが相手の上: 付けない
+        assert!(
+            drop_on(&s, &sol, t, [0.0, 20.0], 0.5).is_none(),
+            "引いた点から遠い相手に付く"
+        );
+        assert!(sol.points.contains_key(&other));
     }
 }

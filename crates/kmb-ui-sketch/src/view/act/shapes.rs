@@ -102,7 +102,17 @@ pub(super) fn act(ui: &mut egui::Ui, editor: &mut Editor, input: Input<'_>, out:
                             let diameter = !ctrl && aug.attach_diameter(&mut s, line, a, b);
                             // 描いた向きから、水平・垂直・平行・直角・接するを推測して付ける(Ctrl で止める)。
                             // ただし輪郭を閉じた時など、ほかの拘束で既に決まっていれば付けない
-                            if !ctrl && !diameter {
+                            // 円・円弧の接する所へ寄せた終わりなら、向きの推測の代わりに接線を付ける
+                            let tangent = !ctrl
+                                && !diameter
+                                && crate::infer::add_tangent_end(
+                                    &mut s,
+                                    &editor.infer,
+                                    line,
+                                    end.pos,
+                                    values,
+                                );
+                            if !ctrl && !diameter && !tangent {
                                 crate::infer::add_line_rel(
                                     &mut s, sol, line, start.pos, end.pos, &others, values,
                                 );
