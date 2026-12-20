@@ -1057,4 +1057,23 @@ mod tests {
         assert_eq!(chain(&paths, Some(4)).unwrap().len(), 1);
         assert!(chain(&paths, Some(9)).is_err());
     }
+
+    #[test]
+    fn a_chain_keeps_a_tiny_step_and_does_not_jump_a_thin_gap() {
+        // 高さ 0.001 の小さな段はたどり、0.1 と 0.001 の隙間は越えない
+        for w in [0.1, 0.001] {
+            let paths = vec![
+                (1, line([0.0, 0.0], [10.0, 0.0])),
+                (2, line([10.0, 0.0], [10.0, 0.001])),
+                (3, line([10.0, 0.001], [20.0, 0.001])),
+                (4, line([20.0 + w, 0.001], [30.0, 0.001])),
+            ];
+            let names: Vec<String> = chain(&paths, Some(1))
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect();
+            assert_eq!(names, ["e1", "e2", "e3"], "隙間 {w}");
+        }
+    }
 }

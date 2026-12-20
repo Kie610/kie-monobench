@@ -1252,6 +1252,9 @@ impl Arrangement {
 #[cfg(test)]
 #[path = "region_shape_tests.rs"]
 mod region_shape_tests;
+#[cfg(test)]
+#[path = "thin_profile_tests.rs"]
+mod thin_profile_tests;
 
 #[cfg(test)]
 mod duplicate_tests {
