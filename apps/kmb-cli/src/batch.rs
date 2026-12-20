@@ -1,4 +1,5 @@
 //! 文書の窓を使わない変換と、文書の命令を並べた台本。操作と変更は Headless に任せる。
+use super::out::{Out, errln, out, outln};
 use super::{Headless, Path, Problem, ProblemKind, Ran, json, show_output_warnings, write};
 use kmb_core::{Action, FeatureId, Input};
 use kmb_interchange::role::action as roles;
@@ -141,7 +142,12 @@ fn words(line: &str) -> Result<Vec<String>, Problem> {
     Ok(result)
 }
 
-fn line(w: &mut Headless, selected: &mut Option<FeatureId>, text: &str) -> Result<(), Problem> {
+fn line(
+    stdout: &mut Out,
+    w: &mut Headless,
+    selected: &mut Option<FeatureId>,
+    text: &str,
+) -> Result<(), Problem> {
     let args = words(text)?;
     let Some(verb) = args.first() else {
         return Ok(());
@@ -187,9 +193,9 @@ fn line(w: &mut Headless, selected: &mut Option<FeatureId>, text: &str) -> Resul
                         *selected = Some(*id);
                     }
                 }
-                Ran::Message(t) => println!("{t}"),
+                Ran::Message(t) => outln!(stdout, "{t}")?,
                 Ran::Report(r) => {
-                    println!("{}", r.text);
+                    outln!(stdout, "{}", r.text)?;
                     if !r.ok {
                         return Err(Problem::new(ProblemKind::Found, r.text));
                     }
@@ -213,16 +219,17 @@ fn line(w: &mut Headless, selected: &mut Option<FeatureId>, text: &str) -> Resul
         }
         "status" => {
             exact(0)?;
-            println!("{}", w.status());
+            outln!(stdout, "{}", w.status())?;
         }
         "actions" => {
             exact(0)?;
-            print!(
+            out!(
+                stdout,
                 "{}",
                 kmb_session::run_args::actions_text(&w.actions(*selected))
-            );
+            )?;
         }
-        "echo" => println!("{}", a.join(" ")),
+        "echo" => outln!(stdout, "{}", a.join(" "))?,
         "wait" => {
             exact(0)?;
             w.recompute();
@@ -239,6 +246,7 @@ fn line(w: &mut Headless, selected: &mut Option<FeatureId>, text: &str) -> Resul
 }
 
 pub(super) fn script(
+    stdout: &mut Out,
     path: &Path,
     document: Option<&Path>,
     save: Option<&Path>,
@@ -256,7 +264,7 @@ pub(super) fn script(
         if text.is_empty() || text.starts_with('#') {
             continue;
         }
-        if let Err(mut e) = line(&mut w, &mut selected, text) {
+        if let Err(mut e) = line(stdout, &mut w, &mut selected, text) {
             e.message = format!("{}:{} 行目: {}", path.display(), n + 1, e.message);
             return Err(e);
         }
@@ -271,7 +279,7 @@ pub(super) fn script(
             .save(Some(out))
             .map_err(|e| Problem::new(ProblemKind::File, e))?;
         if saved != out {
-            eprintln!(
+            errln!(
                 "{} は文書の拡張子ではないので、{} に設計の文書として保存しました(別の形式は --export)",
                 out.display(),
                 saved.display()

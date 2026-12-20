@@ -933,3 +933,65 @@ fn a_file_whose_name_is_not_unicode_does_not_crash() {
     let key = run(&["run".into(), "a.json".into(), odd]);
     assert_eq!(key.status.code(), Some(1));
 }
+
+/// `kmb` を標準出力 `stdout` で走らせ、(終了の番号, 標準エラー)を返す。
+fn exit_with_stdout(dir: &Path, args: &[&str], stdout: std::process::Stdio) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_kmb"))
+        .args(args)
+        .current_dir(dir)
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("APPDATA", dir.join("data"))
+        .stdout(stdout)
+        .output()
+        .expect("kmb を起動できる");
+    (
+        out.status.code().expect("終了の番号"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// クラッシュ報告が残っていない。
+fn no_crash_report(dir: &Path) {
+    let crash = dir.join("data").join("kie-monobench").join("crash");
+    let reports = std::fs::read_dir(&crash).map_or(0, |d| d.count());
+    assert_eq!(reports, 0, "{} にクラッシュ報告が残った", crash.display());
+}
+
+/// 確かめること: 出力を別のコマンドへ流して読み手が途中でやめても(`| head` など)、落ちずに
+/// 終了の番号 0 で終わり、保存などの作業は最後まで行う。
+#[test]
+fn a_reader_that_closes_early_does_not_crash_the_cli() {
+    let d = temp_dir("closed-pipe");
+    // 読み手を先に閉じた管。書けば必ず「読み手がいない」になる
+    let closed = || {
+        let (reader, writer) = std::io::pipe().expect("管を作れる");
+        drop(reader);
+        std::process::Stdio::from(writer)
+    };
+    let (code, err) = exit_with_stdout(&d, &["types"], closed());
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    std::fs::write(d.join("台本.txt"), "echo 1\necho 2\n").unwrap();
+    let (code, err) = exit_with_stdout(&d, &["run", "台本.txt", "--save", "後.kmb"], closed());
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        d.join("後.kmb").exists(),
+        "出力を閉じられても保存は済ませる"
+    );
+    no_crash_report(&d);
+}
+
+/// 確かめること: ディスクが一杯で標準出力に書けない時は、落ちずにファイルの誤り(5)で理由を出す。
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_on_stdout_is_a_file_problem() {
+    let d = temp_dir("full-disk");
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full を開ける");
+    let (code, err) = exit_with_stdout(&d, &["types"], full.into());
+    assert_eq!(code, 5, "{err}");
+    assert!(err.contains("標準出力に書けません"), "{err}");
+    no_crash_report(&d);
+}
