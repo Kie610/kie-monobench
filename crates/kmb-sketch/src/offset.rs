@@ -41,6 +41,8 @@ pub(crate) const RADIUS_GONE: &str = "内へずらすと円・円弧の半径が
 pub(crate) const LINE_FLIPS: &str = "内へずらしすぎて線分が裏返ります(始まりと終わりが入れ替わる)";
 pub(crate) const ARC_FLIPS: &str =
     "内へずらしすぎて円弧が裏返ります(両端が入れ替わり、遠回りの円弧になる)";
+/// 作った時の知らせ: 3 本以上の線が 1 点で会うので、全部を 1 つの連なりにはできない。
+pub const OFFSET_BRANCHES: &str = "3 本以上の線が 1 点で会うため、外周(閉じていなければ真っすぐ続く線)を 1 つにつなぎ、残りの線は別にずらしました";
 
 impl Sketch {
     /// 選んだ線分・円弧・円を、距離 `value`(式。形を作る時は `distance` mm)だけずらした写しを作る。
@@ -80,6 +82,8 @@ impl Sketch {
 
     /// [`Sketch::offset_corners`] と同じに作り、作らなかった物があればその理由も返す
     /// (画面が「オフセットできませんでした」の後に出す。黙って作らないことをしない)。
+    /// 作れて理由が無い時でも、分かれ目があって 1 つの連なりにできなかったなら
+    /// [`OFFSET_BRANCHES`] を返す(画面が知らせに出す)。
     pub fn offset_corners_why(
         &mut self,
         ids: &[EntityId],
@@ -126,7 +130,12 @@ impl Sketch {
                 out.push(new);
             }
         }
-        for chain in chains(self, ids) {
+        let (chains, branched) = chains(self, ids);
+        if branched {
+            // 作れた時の知らせ。作らなかった理由があれば、そちらで上書きする
+            *why = Some(OFFSET_BRANCHES);
+        }
+        for chain in chains {
             match self.offset_chain(&chain, distance, outward, round, &mut parts) {
                 Ok(made) => out.extend(made),
                 Err(e) => *why = Some(e),
@@ -512,8 +521,55 @@ impl Sketch {
     }
 }
 
-/// 選んだ線分と円弧を、端でつながる連なりに分けて並べる(向きをそろえる)。
-fn chains(s: &Sketch, ids: &[EntityId]) -> Vec<Vec<Step>> {
+impl Step {
+    /// 逆向きにたどる同じ曲線。
+    fn flipped(self) -> Step {
+        Step {
+            from: self.to,
+            to: self.from,
+            reversed: !self.reversed,
+            ..self
+        }
+    }
+
+    /// 向きを含めて同じかを見る鍵。
+    fn key(&self) -> (EntityId, EntityId) {
+        (self.id, self.from)
+    }
+}
+
+impl Sketch {
+    /// たどる向きに始まりの点から出て行く向き。円弧は接線でなく始まりの近くの点への向きを使い、
+    /// 接する線分と円弧も曲がり具合で見分ける。
+    fn leave(&self, st: &Step) -> [f64; 2] {
+        let ring = self.trace(st);
+        match (self.entity(st.id), ring.as_slice()) {
+            (Some(Entity::Arc { .. }), [p, q, ..]) => sub(*q, *p),
+            _ => match (self.pos(st.from), self.pos(st.to)) {
+                (Some(p), Some(q)) => sub(q, p),
+                _ => [0.0, 0.0],
+            },
+        }
+    }
+
+    /// たどる向きに終わりの点へ着く時の向き。
+    fn arrive(&self, st: &Step) -> [f64; 2] {
+        scale(self.leave(&st.flipped()), -1.0)
+    }
+}
+
+/// 向き `inc` から `out` へ曲がる角(左が正、-π〜π)。
+fn turn(inc: [f64; 2], out: [f64; 2]) -> f64 {
+    cross(inc, out).atan2(dot(inc, out))
+}
+
+/// 選んだ線分と円弧を、端でつながる連なりに分けて並べる(向きをそろえる)。3 本以上の線が
+/// 1 点で会う(分かれ目がある)なら真も返す。
+///
+/// 分かれ目のある閉じた形は、外周を 1 つの閉じた輪郭にする([`outer_loops`])。残りの線と
+/// 閉じていない形は端から順にたどり、分かれ目では曲がりの最も小さい(真っすぐ続く)線へ進む。
+/// 選び残した線は別の連なりになる。
+fn chains(s: &Sketch, ids: &[EntityId]) -> (Vec<Vec<Step>>, bool) {
     let mut rest: Vec<Step> = ids
         .iter()
         .filter_map(|id| match s.entity(*id)? {
@@ -532,38 +588,142 @@ fn chains(s: &Sketch, ids: &[EntityId]) -> Vec<Vec<Step>> {
             _ => None,
         })
         .collect();
-    let flip = |st: Step| Step {
-        from: st.to,
-        to: st.from,
-        reversed: !st.reversed,
-        ..st
+    let degree = |p: EntityId, r: &[Step]| r.iter().filter(|x| x.from == p || x.to == p).count();
+    let branched = rest
+        .iter()
+        .any(|x| degree(x.from, &rest) > 2 || degree(x.to, &rest) > 2);
+    let mut out = if branched {
+        outer_loops(s, &rest)
+    } else {
+        vec![]
     };
-    let mut out = vec![];
+    rest.retain(|x| !out.iter().flatten().any(|y| y.id == x.id));
     while !rest.is_empty() {
         // 開いた連なりなら、1 つにしか使われていない端から始める
-        let degree =
-            |p: EntityId, r: &[Step]| r.iter().filter(|x| x.from == p || x.to == p).count();
         let start = rest
             .iter()
             .position(|x| degree(x.from, &rest) == 1 || degree(x.to, &rest) == 1)
             .unwrap_or(0);
         let mut first = rest.remove(start);
         if degree(first.from, &rest) > 0 && degree(first.to, &rest) == 0 {
-            first = flip(first);
+            first = first.flipped();
         }
         let mut chain = vec![first];
         loop {
-            let tail = chain.last().map(|x| x.to).expect("1 つはある");
-            if tail == chain[0].from {
+            let last = *chain.last().expect("1 つはある");
+            if last.to == chain[0].from {
                 break;
             }
-            let Some(i) = rest.iter().position(|x| x.from == tail || x.to == tail) else {
+            let inc = s.arrive(&last);
+            let Some((i, next)) = rest
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| x.from == last.to || x.to == last.to)
+                .map(|(i, x)| (i, if x.from == last.to { *x } else { x.flipped() }))
+                .min_by(|(_, x), (_, y)| {
+                    let bend = |st: &Step| turn(inc, s.leave(st)).abs();
+                    bend(x).total_cmp(&bend(y))
+                })
+            else {
                 break;
             };
-            let x = rest.remove(i);
-            chain.push(if x.from == tail { x } else { flip(x) });
+            rest.remove(i);
+            chain.push(next);
         }
         out.push(chain);
+    }
+    (out, branched)
+}
+
+/// 分かれ目のある閉じた形の外周を、閉じた輪郭に分けて返す。
+///
+/// つながった線の組ごとに、各点で最も右へ曲がる線へ進んで面の縁を回る。右に面を見て回るので、
+/// 囲まれた面は時計回り、外の面(外周)だけが反時計回り(面積が正)になる。外周のうち 2 度通る線
+/// (外へ突き出た枝や、2 つの輪郭を結ぶ線)は除き、残りを同じ点へ戻る所で閉じた輪郭に切る。
+fn outer_loops(s: &Sketch, steps: &[Step]) -> Vec<Vec<Step>> {
+    let mut out = vec![];
+    let mut left: Vec<Step> = steps.to_vec();
+    while let Some(seed) = left.pop() {
+        // つながった線の組
+        let mut group = vec![seed];
+        let mut points = vec![seed.from, seed.to];
+        while let Some(i) = left
+            .iter()
+            .position(|x| points.contains(&x.from) || points.contains(&x.to))
+        {
+            let x = left.remove(i);
+            points.extend([x.from, x.to]);
+            group.push(x);
+        }
+        points.sort();
+        points.dedup();
+        // 輪の無い組(木の形)に外周は無い
+        if group.len() < points.len() {
+            continue;
+        }
+        let dirs: Vec<Step> = group.iter().flat_map(|x| [*x, x.flipped()]).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut best: Option<(f64, Vec<Step>)> = None;
+        for d in &dirs {
+            if seen.contains(&d.key()) {
+                continue;
+            }
+            let mut walk = vec![];
+            let mut cur = *d;
+            loop {
+                seen.insert(cur.key());
+                walk.push(cur);
+                let inc = s.arrive(&cur);
+                // 来た線を戻るのは、ほかに行く先が無い時だけ(最も左の曲がりとして扱う)
+                let bend = |x: &Step| {
+                    if x.id == cur.id {
+                        PI
+                    } else {
+                        turn(inc, s.leave(x))
+                    }
+                };
+                let Some(next) = dirs
+                    .iter()
+                    .filter(|x| x.from == cur.to)
+                    .min_by(|x, y| bend(x).total_cmp(&bend(y)))
+                else {
+                    break;
+                };
+                if next.key() == d.key() || walk.len() > dirs.len() {
+                    break;
+                }
+                cur = *next;
+            }
+            let ring: Vec<[f64; 2]> = walk.iter().flat_map(|st| s.trace(st)).collect();
+            let area: f64 = (0..ring.len())
+                .map(|i| cross(ring[i], ring[(i + 1) % ring.len()]))
+                .sum();
+            if area > best.as_ref().map_or(0.0, |b| b.0) {
+                best = Some((area, walk));
+            }
+        }
+        let Some((_, walk)) = best else { continue };
+        // 2 度通る線を除き、同じ点へ戻った所で閉じた輪郭に切る
+        // (2 度通る線の直後から始めると、除いた所の前後で輪郭が途切れない)
+        let twice = |x: &Step| walk.iter().filter(|y| y.id == x.id).count() > 1;
+        let n = walk.len();
+        let from = (0..n)
+            .find(|i| twice(&walk[*i]) && !twice(&walk[(i + 1) % n]))
+            .map_or(0, |i| i + 1);
+        let once: Vec<Step> = (0..n)
+            .map(|i| walk[(from + i) % n])
+            .filter(|x| !twice(x))
+            .collect();
+        let mut stack: Vec<Step> = vec![];
+        for st in once {
+            if stack.last().is_some_and(|l| l.to != st.from) {
+                stack.clear();
+            }
+            stack.push(st);
+            if let Some(k) = stack.iter().position(|x| x.from == st.to) {
+                out.push(stack.split_off(k));
+            }
+        }
     }
     out
 }
@@ -676,6 +836,155 @@ mod tests {
                 sol.status
             );
         }
+    }
+
+    /// 作った線分の両端の位置(保存されている位置)。
+    fn ends_of(s: &Sketch, id: EntityId) -> Option<(EntityId, EntityId, [f64; 2], [f64; 2])> {
+        match s.entity(id)? {
+            Entity::Line { a, b, .. } => Some((*a, *b, s.pos(*a)?, s.pos(*b)?)),
+            _ => None,
+        }
+    }
+
+    /// 確かめること: 中に仕切りの線がある長方形(3 本の線が会う点が 2 つ)をまとめて外へずらすと、
+    /// 外周が 1 つの閉じた輪郭としてずれ、仕切りの線は別にずれ、そのことを知らせる。
+    /// 選んだ順(仕切りを外周より先に並べる)によらない。
+    #[test]
+    fn a_rectangle_with_a_divider_is_offset_along_its_outline_as_one_loop() {
+        let mut s = Sketch::default();
+        let p = |s: &mut Sketch, x, y| s.add_point(x, y);
+        let (a, m1, b) = (
+            p(&mut s, 0.0, 0.0),
+            p(&mut s, 10.0, 0.0),
+            p(&mut s, 20.0, 0.0),
+        );
+        let (c, m2, d) = (
+            p(&mut s, 20.0, 10.0),
+            p(&mut s, 10.0, 10.0),
+            p(&mut s, 0.0, 10.0),
+        );
+        let ids = vec![
+            s.add_line(a, m1),
+            s.add_line(m1, m2),
+            s.add_line(m1, b),
+            s.add_line(b, c),
+            s.add_line(c, m2),
+            s.add_line(m2, d),
+            s.add_line(d, a),
+        ];
+        let (made, why) = s.offset_corners_why(&ids, 2.0, "2 mm", true, false);
+        assert_eq!(made.len(), 7, "外周の 6 本と仕切りの 1 本");
+        // 外へ 2 mm の長方形の上に両端がある線分が 6 本あり、端を 2 本ずつで共有して閉じる
+        let on_outline = |q: [f64; 2]| {
+            let edge = (q[0] + 2.0).abs() < 1e-6
+                || (q[0] - 22.0).abs() < 1e-6
+                || (q[1] + 2.0).abs() < 1e-6
+                || (q[1] - 12.0).abs() < 1e-6;
+            edge && (-2.0 - 1e-6..=22.0 + 1e-6).contains(&q[0])
+                && (-2.0 - 1e-6..=12.0 + 1e-6).contains(&q[1])
+        };
+        let outline: Vec<_> = made
+            .iter()
+            .filter_map(|id| ends_of(&s, *id))
+            .filter(|(_, _, p, q)| on_outline(*p) && on_outline(*q))
+            .collect();
+        assert_eq!(outline.len(), 6, "外周の線分: {outline:?}");
+        let mut uses = std::collections::HashMap::new();
+        for (a, b, ..) in &outline {
+            *uses.entry(*a).or_insert(0) += 1;
+            *uses.entry(*b).or_insert(0) += 1;
+        }
+        assert!(uses.values().all(|n| *n == 2), "1 つの閉じた輪郭: {uses:?}");
+        let corners = [[-2.0, -2.0], [22.0, -2.0], [22.0, 12.0], [-2.0, 12.0]];
+        for k in corners {
+            assert!(
+                outline
+                    .iter()
+                    .any(|(_, _, p, q)| dist(*p, k) < 1e-6 || dist(*q, k) < 1e-6),
+                "角 {k:?} がある"
+            );
+        }
+        // 仕切りの線は元と同じ長さのまま、横へ 2 mm ずれる
+        let divider = made
+            .iter()
+            .filter_map(|id| ends_of(&s, *id))
+            .find(|(_, _, p, q)| !(on_outline(*p) && on_outline(*q)))
+            .expect("仕切りの写し");
+        assert!((dist(divider.2, divider.3) - 10.0).abs() < 1e-6);
+        assert!(((divider.2[0] - 10.0).abs() - 2.0).abs() < 1e-6);
+        assert_eq!(why, Some(OFFSET_BRANCHES), "分かれ目があることを知らせる");
+    }
+
+    /// 確かめること: 角から外へ線が突き出た正方形は、正方形が閉じた輪郭としてずれ、突き出た線は
+    /// 別にずれる(突き出た線を外周に含めない)。
+    #[test]
+    fn a_square_with_a_spur_keeps_its_loop_closed() {
+        let mut s = Sketch::default();
+        let p = |s: &mut Sketch, x, y| s.add_point(x, y);
+        let (a, b, c, d, t) = (
+            p(&mut s, 0.0, 0.0),
+            p(&mut s, 10.0, 0.0),
+            p(&mut s, 10.0, 10.0),
+            p(&mut s, 0.0, 10.0),
+            p(&mut s, 20.0, 20.0),
+        );
+        let ids = vec![
+            s.add_line(c, t),
+            s.add_line(a, b),
+            s.add_line(b, c),
+            s.add_line(c, d),
+            s.add_line(d, a),
+        ];
+        let (made, why) = s.offset_corners_why(&ids, 1.0, "1 mm", true, false);
+        assert_eq!((made.len(), why), (5, Some(OFFSET_BRANCHES)));
+        let square: Vec<_> = made
+            .iter()
+            .filter_map(|id| ends_of(&s, *id))
+            .filter(|(_, _, p, q)| {
+                [p, q].iter().all(|r| {
+                    r.iter()
+                        .all(|v| (v + 1.0).abs() < 1e-6 || (v - 11.0).abs() < 1e-6)
+                })
+            })
+            .collect();
+        assert_eq!(square.len(), 4, "外へ 1 mm の正方形の角どうしを結ぶ 4 本");
+        let mut uses = std::collections::HashMap::new();
+        for (a, b, ..) in &square {
+            *uses.entry(*a).or_insert(0) += 1;
+            *uses.entry(*b).or_insert(0) += 1;
+        }
+        assert!(uses.values().all(|n| *n == 2), "閉じた輪郭: {uses:?}");
+    }
+
+    /// 確かめること: T 字(横棒と縦棒が会う)をまとめてずらすと、分かれ目では真っすぐ続く線へ
+    /// つなぎ、横棒が 1 本の連なりとしてずれる(曲がる縦棒へ折れない)。
+    #[test]
+    fn a_tee_keeps_its_straight_bar_together() {
+        let mut s = Sketch::default();
+        let p = |s: &mut Sketch, x, y| s.add_point(x, y);
+        let (l, o, r, u) = (
+            p(&mut s, -10.0, 0.0),
+            p(&mut s, 0.0, 0.0),
+            p(&mut s, 10.0, 0.0),
+            p(&mut s, 0.0, 10.0),
+        );
+        let ids = vec![s.add_line(l, o), s.add_line(o, u), s.add_line(o, r)];
+        let (made, why) = s.offset_corners_why(&ids, 1.0, "1 mm", true, false);
+        assert_eq!(made.len(), 3);
+        let lines: Vec<_> = made.iter().filter_map(|id| ends_of(&s, *id)).collect();
+        // 横棒の写し 2 本は同じ高さ(y = ±1)にあり、端の点を共有する
+        let bar: Vec<_> = lines
+            .iter()
+            .filter(|(_, _, p, q)| (p[1] - q[1]).abs() < 1e-9)
+            .collect();
+        assert_eq!(bar.len(), 2, "{lines:?}");
+        assert!((bar[0].2[1].abs() - 1.0).abs() < 1e-6);
+        assert!((bar[0].2[1] - bar[1].2[1]).abs() < 1e-9, "同じ側へずれる");
+        let shared = [bar[0].0, bar[0].1]
+            .iter()
+            .any(|x| *x == bar[1].0 || *x == bar[1].1);
+        assert!(shared, "横棒は 1 つの連なり");
+        assert_eq!(why, Some(OFFSET_BRANCHES));
     }
 
     #[test]

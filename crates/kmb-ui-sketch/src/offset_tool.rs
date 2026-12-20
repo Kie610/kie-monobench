@@ -349,6 +349,10 @@ pub(crate) fn interact(
         ));
         return None;
     }
+    // 分かれ目があって全部を 1 つの連なりにできなかったことも、黙らずに知らせる
+    if why == Some(kmb_sketch::OFFSET_BRANCHES) {
+        editor.notice = Some(kmb_sketch::OFFSET_BRANCHES.into());
+    }
     editor.selection = new.into_iter().collect();
     editor.offset = State {
         mode,

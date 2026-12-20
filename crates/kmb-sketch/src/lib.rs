@@ -80,6 +80,7 @@ pub use model::{
     OffsetPart, Projection, ProjectionSource, Sketch, SketchPlane,
 };
 pub use modify::{Chamfer, Continuity, Links, Moved, Transform};
+pub use offset::OFFSET_BRANCHES;
 pub use origin::{Corner, FaceSpot, corner_spot, default_origin, face_plane, face_spots};
 pub use pattern::{
     AngularSpacing, CircularPattern, DistanceType, Pattern, PatternAxis, PatternCenter,
