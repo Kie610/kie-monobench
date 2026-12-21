@@ -1,7 +1,9 @@
 //! 確かめること: 線や点を選んで使う道具の途中で、選んだ物を取り消しで消した時に、道具が
 //! 消えた物を指したまま止まらず、1 段前へ戻ること。
 
-use crate::tests::{click_at, count_of, current_sketch, editor, empty_sketch, is_line, press_key};
+use crate::tests::{
+    click_at, count_of, current_sketch, editor, empty_sketch, is_line, move_to, press_key,
+};
 use crate::{SketchEditor, Tool};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -123,6 +125,49 @@ fn undoing_the_curve_steps_the_tangent_arc_back() {
     assert!(
         state(&h).pending.is_none(),
         "消えた線の端を捨てて最初の段へ"
+    );
+    assert_live(&h);
+}
+
+fn redo(h: &mut Harness<'static, Workspace>) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    h.run();
+}
+
+fn dimensions(h: &Harness<'static, Workspace>) -> usize {
+    current_sketch(h.state())
+        .constraints
+        .iter()
+        .filter(|c| c.kind.value().is_some())
+        .count()
+}
+
+#[test]
+fn a_line_picked_for_a_dimension_stays_unpicked_after_undo_and_redo() {
+    let mut h = empty_sketch();
+    draw_line(&mut h, [1.19, 11.15], [9.01, 11.15]);
+    let ids = lines(&h);
+    editor(h.state_mut()).set_tool(Tool::Dimension);
+    h.run();
+    click_at(&mut h, [5.1, 11.15]);
+    assert_eq!(
+        crate::constraints_ui::selected(state(&h), &current_sketch(h.state())),
+        ids
+    );
+    // 選んだ線を取り消しで消し、やり直しで戻す
+    undo(&mut h);
+    assert!(lines(&h).is_empty());
+    redo(&mut h);
+    assert_eq!(lines(&h), ids);
+    assert_eq!(state(&h).tool, Tool::Dimension);
+    // 何もない所を押しても、前の選びで寸法が付かない
+    move_to(&mut h, [5.1, 15.0]);
+    h.run();
+    click_at(&mut h, [5.1, 15.0]);
+    assert_eq!(dimensions(&h), 0, "前の選びで寸法が付いた");
+    assert!(
+        state(&h).selection.is_empty(),
+        "消えた間に外れた選びがやり直しで戻らない"
     );
     assert_live(&h);
 }
