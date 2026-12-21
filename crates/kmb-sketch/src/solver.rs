@@ -1709,7 +1709,8 @@ fn finish(sketch: &Sketch, sys: &System, x: Vec<f64>, iterations: usize) -> Solu
     let converged = max_residual <= RESIDUAL_OK;
 
     // 1 つの疎な分解から、階数・余分な式・決まった変数を求める(密な SVD をしない)
-    let mut space = Factor::new(&sparse_jacobian(eqs, &x), x.len(), None);
+    let j = sparse_jacobian(eqs, &x);
+    let mut space = Factor::new(&j, x.len(), None);
     let r = space.rank();
     let dof = x.len() - r;
 
@@ -1732,7 +1733,10 @@ fn finish(sketch: &Sketch, sys: &System, x: Vec<f64>, iterations: usize) -> Solu
         }
         let added = (i..k).filter(|&row| space.grew(row)).count();
         if let Some(id) = tag
-            && (added == 0 || (added < k - i && !overlap_ok.contains(&id)))
+            && (added == 0
+                || (added < k - i
+                    && !overlap_ok.contains(&id)
+                    && !overlaps_only_shape_definitions(&j, eqs, x.len(), i, k)))
         {
             redundant.push(id);
         }
@@ -1787,6 +1791,26 @@ fn finish(sketch: &Sketch, sys: &System, x: Vec<f64>, iterations: usize) -> Solu
         .filter_map(|c| Some((c.id, crate::dimension::measure(sketch, &sol, &c.kind)?)))
         .collect();
     sol
+}
+
+/// 拘束の式 `i..k` の一部が前の式で決まる時、その重なりが形そのものの式(円弧の両端が中心から
+/// 等しい・楕円の軸が直角など、印の無い式)とだけのものか。前の拘束の式と、写した要素を
+/// 動かさない式だけを入れた空間に `i..k` の行を足し、どれも広げるなら形とだけ重なっている。
+/// 例: ちょうど半円の円弧の中心を、両端を結ぶ線分の中点に置くと、中点の 2 つの式のうち
+/// 線分の向きの 1 つは「両端が中心から等しい」から決まる。これは利用者が重ねて付けた拘束では
+/// ないので余分と言わない(半円にも半径の寸法を付けられる)。
+fn overlaps_only_shape_definitions(
+    j: &[kmb_sketch_solver::sparse::Row],
+    eqs: &[(Option<ConstraintId>, Residual)],
+    n: usize,
+    i: usize,
+    k: usize,
+) -> bool {
+    let mut span = Factor::empty(j, n);
+    for row in (0..i).filter(|&r| eqs[r].0.is_some() || matches!(eqs[r].1, Residual::Value(..))) {
+        span.add(&j[row]);
+    }
+    (i..k).all(|row| span.add(&j[row]))
 }
 
 /// 拘束 `candidate`(寸法なら値 `value`)を足すと、ほかの拘束で既に決まっていて余分になるか。

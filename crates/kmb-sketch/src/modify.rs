@@ -296,8 +296,10 @@ impl Sketch {
     /// 曲線 `target`(線分・円弧・楕円弧)の、`at` に近い端を、延ばした先で次に当たる曲線まで
     /// 延ばす(スケッチの延長)。延ばした端は新しい点にして、当たった曲線の上に拘束する。
     /// 当たった所が曲線の端の点そのものなら、新しい点を作らずその端の点につなぐ。
-    /// 前の端の点は、ほかに使われていなければ消す(その点への拘束も落ちる)。線分の長さの寸法と
-    /// 長さの等しい拘束は、長さが変わるので外す。当たる物がない(円・スプライン・円錐曲線も)
+    /// 前の端の点は、ほかに使われていなければ消す(その点への拘束も落ちる)。ただし固定した点は
+    /// 消さずに残す(固定した位置を延長で失わない)。延ばした線分の長さで決まる拘束(長さの寸法・
+    /// 長さの等しい拘束・中点の拘束)は、長さが変わるので外す(残すと延ばさない側の端や、
+    /// 共有した相手・固定した点が動く)。当たる物がない(円・スプライン・円錐曲線も)
     /// なら何もせず偽を返す。
     pub fn extend(&mut self, target: EntityId, at: [f64; 2]) -> bool {
         let Some(r) = self.reach(target, at) else {
@@ -365,13 +367,18 @@ impl Sketch {
         self.constraints.retain(|c| match c.kind {
             K::Length { line, .. } => !(is_line && line == target),
             K::Equal { a, b } => !(is_line && (a == target || b == target)),
+            K::Midpoint { line, .. } => !(is_line && line == target),
             K::TangentCurve { a, b } | K::Curvature { a, b } => {
                 !((a == target && joined.contains(&b)) || (b == target && joined.contains(&a)))
             }
             _ => true,
         });
         let used = self.entities.iter().any(|e| uses(e).contains(&r.end));
-        if !used {
+        let fixed = self
+            .constraints
+            .iter()
+            .any(|c| matches!(c.kind, K::Fix { point } if point == r.end));
+        if !used && !fixed {
             self.remove_entities(&[r.end]);
         }
         true

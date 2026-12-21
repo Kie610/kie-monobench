@@ -651,4 +651,8 @@ mod constraint_summary_tests;
 #[cfg(test)]
 mod endpoint_trim_tests;
 #[cfg(test)]
+mod extend_shared_end_tests;
+#[cfg(test)]
 mod removal_connection_tests;
+#[cfg(test)]
+mod semicircle_radius_tests;
