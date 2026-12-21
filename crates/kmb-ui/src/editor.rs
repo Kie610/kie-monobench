@@ -364,6 +364,13 @@ pub trait FeatureEditor: Any + Send {
         false
     }
 
+    /// 直すのを終える(OK・「スケッチを終了」)前に、描いている途中の形を決めるために 1 コマ待つか。
+    /// 真なら画面はまだ終えず、編集器は次のコマで途中の形を決めてから [`APP_FINISH`] を頼む
+    /// (置いた点を黙って捨てない)。中央のビューを持つ編集器(スケッチ)だけに聞く。
+    fn finish_pending(&mut self) -> bool {
+        false
+    }
+
     /// 選ぶ機能が変わった時(編集の途中の状態を捨てる)。
     fn reset(&mut self) {}
 

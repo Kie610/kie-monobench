@@ -133,8 +133,12 @@ impl Workspace {
         }
     }
 
-    /// 直しているのを終える(直した所は残す。OK と同じ)。
+    /// 直しているのを終える(直した所は残す。OK と同じ)。中央のビューの編集器が描いている途中の形を
+    /// 決めるために待たせたら、ここでは終えず、編集器が次のコマで決めてから終えるよう頼む。
     pub fn finish_edit(&mut self) {
+        if self.editor_wants_to_finish_drawing() {
+            return;
+        }
         self.commit_creation();
         self.settle_edit();
         self.cur.focus_field = None;
@@ -142,6 +146,18 @@ impl Workspace {
         if let Some(id) = self.cur.selected {
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
         }
+    }
+
+    /// 中央のビューを持つ編集器が、終える前に描いている途中の形を決めたいか(スプラインの置きかけ)。
+    fn editor_wants_to_finish_drawing(&mut self) -> bool {
+        let Some(type_id) = self.view_editor_type() else {
+            return false;
+        };
+        self.cur
+            .editors
+            .iter_mut()
+            .find(|ed| ed.handles(&type_id) && ed.takes_view())
+            .is_some_and(|ed| ed.finish_pending())
     }
 
     /// 直したところを捨てて、直し始める前へ戻す(キャンセル)。作っている途中なら作る前へ戻す。
@@ -231,7 +247,22 @@ impl Workspace {
     }
 
     /// 消えた機能を指したままの編集の状態を外す(取り消しなどで消えた時)。
+    /// 直している間に直し始めより前まで取り消したら、そこを直し始めにする(キャンセルは取り消した
+    /// 所へ戻す)。直し始めの位置のままだと、その後に描いた分が始めより前に数えられ、キャンセルで
+    /// 捨てきれない。進めた履歴の印も取り消しで戻っているので忘れる。
     pub(crate) fn drop_stale_edit(&mut self) {
+        let now = self.cur.work.doc().undo_labels().len();
+        if let (Some(id), Some((sid, start))) = (self.cur.editing, self.cur.edit_start)
+            && id == sid
+            && self.cur.creating.is_none()
+            && now < start
+        {
+            log::info!(
+                "{id:?} を直している間に直し始めより前へ取り消したので、そこを直し始めにする"
+            );
+            self.cur.edit_start = Some((id, now));
+            self.cur.edit_marker = None;
+        }
         let data = self.cur.work.doc().data();
         let stale = self.cur.creating.is_some_and(|(id, before)| {
             data.feature(id).is_none() || self.cur.work.doc().undo_labels().len() < before

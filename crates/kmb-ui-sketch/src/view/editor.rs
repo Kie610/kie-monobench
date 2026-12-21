@@ -123,6 +123,9 @@ pub(crate) struct Editor {
     pub(crate) measured: Option<String>,
     /// 欄の脇の ✓ を押した: 次のコマで打った値の形を作る(道具は続ける)
     pub(crate) confirm: bool,
+    /// 「スケッチを終了」を押した時に置きかけのスプラインの点があった: 次のコマで Enter と同じに
+    /// 決めてから、スケッチを終えるよう画面に頼む
+    pub(crate) finish_after: bool,
     /// 前のコマのカーソルの位置(✓ や右クリックの「OK」で形を作る時に使う)
     pub(crate) last_cursor: Option<[f64; 2]>,
     /// 図に出す物と刻みへの吸い付き(display.rs)
@@ -266,6 +269,7 @@ impl Default for Editor {
             ok: false,
             measured: None,
             confirm: false,
+            finish_after: false,
             last_cursor: None,
             display: crate::display::Display::default(),
             filter: crate::display::Filter::default(),
