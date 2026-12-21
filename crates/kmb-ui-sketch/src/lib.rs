@@ -1042,7 +1042,6 @@ impl FeatureEditor for SketchEditor {
             ui.colored_label(ui.visuals().error_fg_color, why);
             return None;
         };
-        self.editor.reconcile(&sketch);
         self.show_diagnosis(
             host,
             entry.id,
@@ -1874,6 +1873,10 @@ impl FeatureEditor for SketchEditor {
         true
     }
 
+    fn history_moved(&mut self) {
+        self.editor.history_moved = true;
+    }
+
     fn undo_step(&mut self) -> bool {
         // スプラインの描きかけは最後の点だけ戻す(スケッチ全体を戻さない)
         let e = &mut self.editor;
@@ -2007,6 +2010,8 @@ mod corner_live_tests;
 #[cfg(test)]
 mod undo_line_tests;
 
+#[cfg(test)]
+mod snap_click_tests;
 #[cfg(test)]
 mod undo_pick_tests;
 

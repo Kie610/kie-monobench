@@ -259,6 +259,7 @@ pub(crate) fn sketch_view(
         .crossings
         .then(|| editor.infer.crossings.get(sketch, sol));
     let mut aug = crate::snap::augment_with_crossings(sketch, sol, refs, wants, crossings);
+    editor.reconcile(sketch, &aug);
     if editor.tool == Tool::Line
         && !ctrl
         && !editor.hud.pinned()

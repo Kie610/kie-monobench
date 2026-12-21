@@ -25,6 +25,8 @@ pub(crate) struct Editor {
     pub(crate) pending3: Option<Pick>,
     /// 道具で選んだ線(3 本の線に接する円)
     pub(crate) picked: Vec<EntityId>,
+    /// 取り消し・やり直しで履歴が動いた(次の [`Editor::reconcile`] で、消えた物を選びから外す)
+    pub(crate) history_moved: bool,
     /// 選ぶ道具で掴んでいるもの(drag.rs)
     pub(crate) drag: Option<crate::drag::Grab>,
     /// 選ぶ道具で、何もない所から囲み始めた位置(画面)
@@ -219,6 +221,7 @@ impl Default for Editor {
             pending: None,
             pending2: None,
             pending3: None,
+            history_moved: false,
             picked: Vec::new(),
             drag: None,
             window: None,
@@ -329,9 +332,23 @@ impl Editor {
     /// 道具を前の段へ戻す。消えた物を指したまま次の入力を受けると、作れないと言い続けたり、
     /// 無い点を指す拘束を作ったりするため。今ある物は別の物へ付け替えずにそのまま保つ。
     /// 道具ごとに書かず、画面の更新ごとにここで 1 回だけ確かめる。
-    pub(crate) fn reconcile(&mut self, sketch: &Sketch) {
-        let gone = |id: EntityId| sketch.entity(id).is_none();
+    ///
+    /// 吸い付く先として仮に足した点(原点・中点・交点など。`aug`)も今ある物とみなす。描く道具は
+    /// それを始点に選んだまま次のクリックを待つ(仮の点は次のコマも同じ番号で足される)。ただし
+    /// 取り消し・やり直しの直後は、仮の点の番号が消えた物の番号と重なりうる(番号の続きが戻るため)
+    /// ので、文書にある物だけを今ある物とみなす。
+    pub(crate) fn reconcile(&mut self, sketch: &Sketch, aug: &crate::snap::Augmented) {
+        let history_moved = std::mem::take(&mut self.history_moved);
+        let gone =
+            |id: EntityId| sketch.entity(id).is_none() && (history_moved || aug.kind(id).is_none());
         let gone_pick = |p: &Pick| p.point.is_some_and(gone);
+        // 取り消し・やり直しで消えた物は選びからも外す。残すと、やり直しで戻った時や同じ番号で
+        // 作り直した時に、知らないうちに選ばれていて思わぬ寸法や拘束が付く。選びには写していない
+        // 仮の辺や角(文書に無い番号)も入るので、履歴が動いた時だけ外す
+        if history_moved {
+            self.selection.retain(|id| !gone(*id));
+            self.selection_order.retain(|id| !gone(*id));
+        }
         // 線をつなげて描く途中で最初の点か今の端が消えたら、つなげ方が分からないので描きかけを
         // 全部捨てる(線の道具は続ける)
         if self.chain_start.is_some_and(gone)

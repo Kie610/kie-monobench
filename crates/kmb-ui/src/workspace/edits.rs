@@ -197,10 +197,7 @@ impl Workspace {
             return;
         }
         if self.cur.work.undo().is_ok() {
-            self.supersede_job();
-            self.cur.modified = self.differs_from_saved();
-            self.clear_edits();
-            self.recompute();
+            self.history_moved();
         }
         self.drop_stale_edit();
     }
@@ -219,10 +216,7 @@ impl Workspace {
 
     pub fn redo(&mut self) {
         if self.cur.work.redo().is_ok() {
-            self.supersede_job();
-            self.cur.modified = self.differs_from_saved();
-            self.clear_edits();
-            self.recompute();
+            self.history_moved();
         }
         self.drop_stale_edit();
     }
@@ -239,11 +233,19 @@ impl Workspace {
             moved |= self.cur.work.redo().is_ok();
         }
         if moved {
-            self.supersede_job();
-            self.cur.modified = self.differs_from_saved();
-            self.clear_edits();
-            self.recompute();
+            self.history_moved();
         }
         self.drop_stale_edit();
+    }
+
+    /// 取り消し・やり直しで履歴の位置が動いた後: 計算し直し、編集器に知らせる。
+    fn history_moved(&mut self) {
+        self.supersede_job();
+        self.cur.modified = self.differs_from_saved();
+        self.clear_edits();
+        self.recompute();
+        for ed in &mut self.cur.editors {
+            ed.history_moved();
+        }
     }
 }
