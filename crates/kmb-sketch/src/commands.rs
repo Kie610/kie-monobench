@@ -276,7 +276,11 @@ fn project_axis(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         .and_then(crate::solution_of)
         .ok_or("スケッチの解がありません")?;
     sketch.adopt_solution(&solution);
-    let entity = sketch.add_projection(&item);
+    let construction = cx
+        .arg("construction")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let entity = sketch.add_projection_as(&item, construction);
     if cx.arg("link").and_then(serde_json::Value::as_bool) == Some(false) {
         sketch.projections.retain(|p| p.entity != entity);
         let mut points = sketch.entity(entity).expect("写した要素").points();
@@ -512,6 +516,7 @@ impl Extension for SketchCommands {
                     kmb_core::Arg::feature("feature", "投影先のスケッチ(省くと選んでいるスケッチ)"),
                     kmb_core::Arg::feature("axis", "投影する作業軸の機能の番号").required(),
                     kmb_core::Arg::flag("link", "元の作業軸とのリンクを保つ").default(true),
+                    kmb_core::Arg::flag("construction", "補助線で写す(画面では補助線の切り替えに従う)").default(true),
                 ])
                 .role(kmb_interchange::role::action::PROJECT_DATUM_AXIS)
                 .keep_edit()

@@ -289,3 +289,32 @@ fn a_normal_axis_does_not_move_an_overlapping_origin_reference() {
     assert_eq!(sol.points[&origin_point], [0.0, 0.0]);
     assert_eq!(sol.points[&axis_point], [5.0, 0.0]);
 }
+
+#[test]
+fn the_axis_line_is_construction_unless_asked_for_a_plain_line() {
+    for (extra, construction) in [(json!({}), true), (json!({"construction": false}), false)] {
+        let (mut doc, axis, sketch) = fixture([1.0, 0.0, 0.0]);
+        let registry = registry();
+        let kernel: Arc<dyn Kernel> = Arc::new(NullKernel);
+        let report = doc.recompute(&registry, kernel.as_ref());
+        let mut args = json!({"feature":sketch.0,"axis":axis.0});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let cx = Context {
+            args: &args,
+            ..Context::new(doc.data(), &report, &registry, &kernel)
+        };
+        let Outcome::Change { label, edits } =
+            Extensions(module().extensions).run(PROJECT, &cx).unwrap()
+        else {
+            panic!("取り消せる変更");
+        };
+        doc.apply_edits(&label, edits).unwrap();
+        let saved: Sketch =
+            serde_json::from_value(doc.data().feature(sketch).unwrap().data.clone()).unwrap();
+        let line = saved.entity(saved.projections[0].entity).unwrap();
+        assert!(matches!(line, Entity::Line { .. }));
+        assert_eq!(line.is_construction(), construction, "{args}");
+    }
+}

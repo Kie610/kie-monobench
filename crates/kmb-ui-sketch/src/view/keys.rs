@@ -47,7 +47,7 @@ pub(super) fn keys(
     if free_keys {
         kmb_ui::keep_tab(ui.ctx());
     }
-    // X: 選んだ線を補助線に切り替える。描く道具の中では、次に描く線を補助線にする。
+    // X: 選んだ線を補助線に切り替える。描く道具と投影・交差の中では、次に作る線を補助線にする。
     // 寸法の欄に打っている途中は字として欄に入れる
     let typing_field = hud_on
         && editor
@@ -61,7 +61,7 @@ pub(super) fn keys(
         && kmb_ui::keys::pressed(ui.ctx(), "sketch_construction");
     let mut x_toggle = false;
     if x_key {
-        if draws(editor.tool) {
+        if follows_construction(editor.tool) {
             editor.draw_construction = !editor.draw_construction;
             editor.draw_centerline = false;
         } else if editor.pending.is_none() {

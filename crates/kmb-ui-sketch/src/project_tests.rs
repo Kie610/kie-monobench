@@ -200,7 +200,7 @@ fn projecting_without_a_link_makes_a_fixed_plain_line() {
     h.run();
     let s = current_sketch(h.state());
     assert_eq!(projections(&h), before, "つながりは残さない");
-    // 写した線は補助線のまま(投影と同じ見え方)、元とのつながりだけを切る
+    // 写した線の線種は補助線の切り替えに従い(既定は切で普通の線)、元とのつながりだけを切る
     assert_eq!(
         count_of(&s, |e| matches!(e, kmb_sketch::Entity::Line { .. })),
         lines + 1
@@ -409,4 +409,59 @@ fn a_line_of_another_sketch_is_projected_even_over_a_body_face() {
             editor(h.state_mut()).editor.notice
         );
     }
+}
+
+/// 写した線分のうち、`before` に無かった物。
+fn new_lines(before: &Sketch, after: &Sketch) -> Vec<kmb_sketch::EntityId> {
+    after
+        .entities
+        .iter()
+        .filter(|e| matches!(e, kmb_sketch::Entity::Line { .. }) && before.entity(e.id()).is_none())
+        .map(|e| e.id())
+        .collect()
+}
+
+#[test]
+fn the_project_tool_follows_the_construction_switch() {
+    let mut h = later_sketch(|_, _| {});
+    editor(h.state_mut()).set_tool(Tool::Project);
+    h.run();
+    // 切り替えが切: 普通の線で写す(押し出しの輪郭に使える)
+    let before = current_sketch(h.state());
+    let p = edge_mid(&mut h, 0);
+    click_at(&mut h, p);
+    h.run();
+    let after = current_sketch(h.state());
+    let plain = new_lines(&before, &after);
+    assert_eq!(plain.len(), 1, "押した辺だけ");
+    assert!(
+        !after.entity(plain[0]).unwrap().is_construction(),
+        "切なら普通の線"
+    );
+    // 投影の道具の中でも X で補助線に切り替えられ、次に写す線が補助線になる
+    press_key(&mut h, egui::Key::X);
+    h.run();
+    assert!(
+        editor(h.state_mut()).editor.draw_construction,
+        "X で補助線に切り替わる"
+    );
+    assert_eq!(
+        editor(h.state_mut()).editor.tool,
+        Tool::Project,
+        "道具はそのまま"
+    );
+    let p = edge_mid(&mut h, 0);
+    click_at(&mut h, p);
+    h.run();
+    let last = current_sketch(h.state());
+    let dashed = new_lines(&after, &last);
+    assert_eq!(dashed.len(), 1);
+    assert!(
+        last.entity(dashed[0]).unwrap().is_construction(),
+        "入なら補助線"
+    );
+    assert!(
+        !last.entity(plain[0]).unwrap().is_construction(),
+        "前に写した線は変えない"
+    );
 }

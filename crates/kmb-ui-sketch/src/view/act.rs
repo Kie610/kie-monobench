@@ -222,7 +222,7 @@ pub(super) fn act(
         }
         Tool::Intersect => {
             // 断面をクリック: 押した線(ボディ全体なら、そのボディの断面すべて)を写す。
-            // 線は輪郭に使えるよう補助線にしない。投影リンクがあれば、ボディの形が変わると
+            // 補助線にするかは補助線の切り替えに従う(既定は切で、輪郭に使える普通の線)。投影リンクがあれば、ボディの形が変わると
             // 付いて行き、外せば固定した普通の線になる(下の「投影リンクを外して写した」)
             let items = cursor
                 .map(|w| intersect_items(sections, editor.intersect_body, w, tol))
@@ -240,7 +240,7 @@ pub(super) fn act(
                     // 投影リンクを外して写す時は、同じ形の線が既にあれば写さない
                     let fresh =
                         unlinked_fresh(!editor.intersect_link, base_sketch, base_sol, &items);
-                    let ids = add_items(&mut s, &fresh, false);
+                    let ids = add_items(&mut s, &fresh, editor.draw_construction);
                     if fresh.is_empty() || s.projections.len() == before {
                         editor.notice = Some("この断面はもう写してあります".into());
                     } else {
@@ -255,7 +255,8 @@ pub(super) fn act(
         }
         Tool::Project => {
             // 角・辺・円の中心はそれを、面の中なら面の縁を写す。シルエットなら押したボディの
-            // 外形、「ボディの辺と角すべて」ならそのボディの辺と角をまとめて
+            // 外形、「ボディの辺と角すべて」ならそのボディの辺と角をまとめて。補助線にするかは
+            // 補助線の切り替えに従う(切なら輪郭に使える普通の線)
             if let Some(w) = cursor {
                 let raw_hits = sketch.hits(sol, w[0], w[1], tol);
                 let hits: Vec<EntityId> = raw_hits.iter().map(|h| h.entity).collect();
@@ -285,7 +286,8 @@ pub(super) fn act(
                         .cloned()
                         .collect();
                     if response.clicked() {
-                        editor.project_axis = Some((axis, editor.project_link));
+                        editor.project_axis =
+                            Some((axis, editor.project_link, editor.draw_construction));
                     }
                     return out;
                 }
@@ -312,7 +314,9 @@ pub(super) fn act(
                     let before = s.projections.len();
                     // 投影リンクを外して写す時は、同じ形の線が既にあれば写さない
                     let items = unlinked_fresh(!editor.project_link, base_sketch, base_sol, &items);
-                    let ids = add_items(&mut s, &items, true);
+                    let ids = add_items(&mut s, &items, editor.draw_construction);
+                    // 面の縁は仮の要素(補助線)として先に図にあることがあり、写すとそれを残す
+                    set_kept_linetype(&mut s, aug, &ids, editor.draw_construction);
                     let fresh = ids.iter().any(|id| aug.kind(*id).is_some());
                     if items.is_empty() || (s.projections.len() == before && !fresh) {
                         editor.notice = Some("もう写してあります".into());
@@ -323,7 +327,12 @@ pub(super) fn act(
                     }
                 } else if let Some(id) = part.filter(|_| editor.project_pick == ProjectPick::Parts)
                 {
+                    // 押した辺・角(仮の要素として図にある)をそのまま残す。線種は切り替えに従う
+                    let mut s = sketch.clone();
+                    s.adopt_solution(sol);
+                    set_kept_linetype(&mut s, aug, &[id], editor.draw_construction);
                     out.keep.push(id);
+                    out.result = Some(s);
                     editor.notice = None;
                 } else {
                     editor.notice = Some(match editor.project_pick {
@@ -439,4 +448,22 @@ pub(super) fn act(
         }
     }
     out
+}
+
+/// 投影で残す仮の要素(角や辺。図には補助線として置いてある)の線種を、補助線の切り替えに合わせる。
+/// 前に写して文書にある物は変えない。
+fn set_kept_linetype(
+    s: &mut kmb_sketch::Sketch,
+    aug: &crate::snap::Augmented,
+    ids: &[EntityId],
+    construction: bool,
+) {
+    for e in s.entities.iter_mut() {
+        if ids.contains(&e.id())
+            && aug.kind(e.id()).is_some()
+            && let Some(c) = e.construction_mut()
+        {
+            *c = construction;
+        }
+    }
 }
