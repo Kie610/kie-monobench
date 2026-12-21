@@ -695,6 +695,24 @@ impl Sketch {
         self.patterns = patterns;
     }
 
+    /// 曲線 `old` をトリムなどで別の曲線に置き換える前に、パターンから外す([`Sketch::replace_curve`]
+    /// から呼ぶ)。写しの曲線なら、その写しをまるごと並びから外し(要素は普通の要素として残る)、
+    /// 番号を抑制してパターンを直しても作り直さない。ほかの写しの並びはそのまま保つ。元の曲線なら、
+    /// 元を消した時と同じに外す(写しは今の所に普通の要素として残る)。
+    pub(crate) fn patterns_detach(&mut self, old: EntityId) {
+        let mut source = false;
+        for p in &mut self.patterns {
+            if let Some(at) = p.copies.iter().position(|c| c.entities.contains(&old)) {
+                let copy = p.copies.remove(at);
+                p.def.suppress(copy.index);
+            }
+            source |= p.def.entities().contains(&old);
+        }
+        if source {
+            self.patterns_forget(&BTreeSet::from([old]));
+        }
+    }
+
     /// 番号を詰めた時に、パターンの中の番号も付け替える([`Sketch::renumber_after`] から呼ぶ)。
     pub(crate) fn patterns_renumber(
         &mut self,
@@ -734,3 +752,7 @@ impl Sketch {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pattern_trim_tests.rs"]
+mod trim_tests;

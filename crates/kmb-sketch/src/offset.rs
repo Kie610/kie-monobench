@@ -124,10 +124,11 @@ impl Sketch {
                 }
             }
             // 楕円・スプライン・円錐曲線は、ずらした点を通るフィット点のスプラインにする
-            if self.entity(*id).is_some_and(crate::curve::is_free)
-                && let Some(new) = self.offset_free(*id, distance, outward)
-            {
-                out.push(new);
+            if self.entity(*id).is_some_and(crate::curve::is_free) {
+                match self.offset_free(*id, distance, outward, round) {
+                    Ok(made) => out.extend(made),
+                    Err(e) => *why = Some(e),
+                }
             }
         }
         let (chains, branched) = chains(self, ids);

@@ -3,7 +3,7 @@
 //! [`Sketch::adopt_solution`] で解いた位置を写しておく)を元に要素と拘束を足す。
 
 use crate::curve::{BSpline, Shape, conic_part, ellipse_minor_point};
-use crate::geom::{cross, len, scale, sub};
+use crate::geom::{add, cross, dot, len, scale, sub};
 use crate::model::{Entity, EntityId, Sketch};
 use crate::tools::Spot;
 
@@ -380,51 +380,219 @@ impl Sketch {
 
     /// 楕円・スプライン・円錐曲線 `id` を距離 `distance` だけずらした、フィット点のスプライン
     /// (ずらした点を通る)を足す。閉じた曲線は閉じたスプラインにし、`outward` なら外へ、
-    /// 開いた曲線はたどる向きの左へずらす。作れなければ `None`。
+    /// 開いた曲線はたどる向きの左へずらす。作った線を返す(形にならなければ空)。
+    ///
+    /// 始まりと終わりが同じ所にある開いた曲線(継ぎ目で角になる閉じた輪郭)は、閉じた曲線と
+    /// 同じく外・内で側を決め、継ぎ目の角を線分と円弧の連なりの角と同じく扱って、閉じた 1 つの
+    /// 輪郭にする([`Sketch::offset_seam`])。
     pub(crate) fn offset_free(
         &mut self,
         id: EntityId,
         distance: f64,
         outward: bool,
-    ) -> Option<EntityId> {
-        let shape = self.shape(id)?;
+        round: bool,
+    ) -> Result<Vec<EntityId>, &'static str> {
+        let Some(shape) = self.shape(id) else {
+            return Ok(vec![]);
+        };
         let closed = shape.closed();
+        let (lo, hi) = shape.domain();
+        let seam = !closed && len(sub(shape.at(lo), shape.at(hi))) <= 1e-9 * shape.size().max(1.0);
         // 区切り(スプラインの節点、楕円の軸の端)ごとに数点ずつ取る
         let poly = shape.polyline(1e-3 * shape.size().max(1.0));
-        let (lo, hi) = shape.domain();
         let count = poly.len().clamp(12, 48);
-        let n = if closed { count } else { count + 1 };
-        let ts: Vec<f64> = (0..n)
-            .map(|i| lo + (hi - lo) * i as f64 / count as f64)
-            .collect();
         let area: f64 = {
             let p: Vec<P2> = poly.iter().map(|(_, p)| *p).collect();
             (0..p.len())
                 .map(|i| cross(p[i], p[(i + 1) % p.len()]))
                 .sum()
         };
-        let left = if closed {
+        let left = if closed || seam {
             (area < 0.0) == outward
         } else {
             outward
         };
         let side = if left { 1.0 } else { -1.0 };
-        let pts: Vec<Spot> = ts
-            .iter()
-            .map(|t| {
-                let p = shape.at(*t);
-                let d = shape.tangent(*t);
-                let nrm = scale([-d[1], d[0]], side * distance);
-                (None, [p[0] + nrm[0], p[1] + nrm[1]])
-            })
-            .collect();
-        let new = self.add_spline(&pts, false, closed)?;
         let constr = self.is_construction(id);
-        self.set_construction(new, constr);
-        Some(new)
+        let made = if seam {
+            self.offset_seam(id, &shape, side * distance, count, round)?
+        } else {
+            let n = if closed { count } else { count + 1 };
+            let pts: Vec<Spot> = (0..n)
+                .map(|i| {
+                    (
+                        None,
+                        shifted(
+                            &shape,
+                            side * distance,
+                            lo + (hi - lo) * i as f64 / count as f64,
+                        ),
+                    )
+                })
+                .collect();
+            self.add_spline(&pts, false, closed).into_iter().collect()
+        };
+        for m in &made {
+            self.set_construction(*m, constr);
+        }
+        Ok(made)
     }
+
+    /// 継ぎ目(始まりと終わりが同じ所)で角になる曲線 `shape`(要素 `id`)を、左へ `shift`
+    /// (負なら右へ)ずらす。継ぎ目がなめらかなら両端を 1 つの点でつなぐ。ずらすと開く角(外の角)は、
+    /// 両端の接線を延ばして交わる所で角を作り(`round` なら継ぎ目の点を中心とする円弧でつなぐ)、
+    /// ずらすと重なる角(内の角)は、継ぎ目の両側が交わる所まで詰める。どれも端を共有して
+    /// 閉じた 1 つの輪郭になる。
+    fn offset_seam(
+        &mut self,
+        id: EntityId,
+        shape: &Shape,
+        shift: f64,
+        count: usize,
+        round: bool,
+    ) -> Result<Vec<EntityId>, &'static str> {
+        let (lo, hi) = shape.domain();
+        let size = shape.size().max(1.0);
+        let fit = |s: &mut Sketch, a: f64, b: f64, first: EntityId, last: EntityId| {
+            let pts: Vec<Spot> = (0..=count)
+                .map(|i| {
+                    let p = shifted(shape, shift, a + (b - a) * i as f64 / count as f64);
+                    match i {
+                        0 => (Some(first), p),
+                        i if i == count => (Some(last), p),
+                        _ => (None, p),
+                    }
+                })
+                .collect();
+            s.add_spline(&pts, false, false)
+        };
+        let (t_in, t_out) = (shape.tangent(hi), shape.tangent(lo));
+        let turn = cross(t_in, t_out);
+        let (start, end) = (shifted(shape, shift, lo), shifted(shape, shift, hi));
+        // なめらかな継ぎ目: 両側の端は同じ所に来る
+        if turn.abs() < 1e-9 && dot(t_in, t_out) > 0.0 {
+            let m = scale(add(start, end), 0.5);
+            let x = self.add_point(m[0], m[1]);
+            return Ok(fit(self, lo, hi, x, x).into_iter().collect());
+        }
+        // ずらす向きと曲がる向きが逆なら、ずらすと開く角
+        if turn * shift < 0.0 {
+            let (b, a) = (
+                self.add_point(start[0], start[1]),
+                self.add_point(end[0], end[1]),
+            );
+            let Some(spline) = fit(self, lo, hi, b, a) else {
+                return Ok(vec![]);
+            };
+            let mut made = vec![spline];
+            let seam_point = match self.entity(id) {
+                Some(Entity::Spline { points, .. }) => points.first().copied(),
+                _ => None,
+            };
+            if round && let Some(c) = seam_point {
+                // 左へ曲がる角は、終わりから始まりへ反時計回りに回る
+                made.push(if turn > 0.0 {
+                    self.add_arc(c, a, b)
+                } else {
+                    self.add_arc(c, b, a)
+                });
+            } else {
+                // 終わりの接線を先へ、始まりの接線を手前へ延ばして交わる所
+                let gap = sub(start, end);
+                let k = cross(gap, t_out) / turn;
+                let x = add(end, scale(t_in, k));
+                let x = self.add_point(x[0], x[1]);
+                made.push(self.add_line(a, x));
+                made.push(self.add_line(x, b));
+            }
+            return Ok(made);
+        }
+        // ずらすと重なる角: 継ぎ目の両側が交わる所を探して、そこまで詰める
+        let Some((ta, tb)) = seam_crossing(shape, shift, size) else {
+            return Err(SEAM_GONE);
+        };
+        let p = shifted(shape, shift, ta);
+        let x = self.add_point(p[0], p[1]);
+        Ok(fit(self, ta, tb, x, x).into_iter().collect())
+    }
+}
+
+/// 継ぎ目で角になる曲線を内へずらすと、継ぎ目の両側が交わらない(内に輪郭が残らない)。
+pub(crate) const SEAM_GONE: &str = "内へずらしすぎて、継ぎ目の角の内側に輪郭が残りません";
+
+/// 曲線 `shape` の `t` の点を、たどる向きの左へ `shift`(負なら右へ)ずらした点。
+fn shifted(shape: &Shape, shift: f64, t: f64) -> P2 {
+    let p = shape.at(t);
+    let d = shape.tangent(t);
+    [p[0] - d[1] * shift, p[1] + d[0] * shift]
+}
+
+/// 継ぎ目で角になる曲線をずらした線の、始まりの側と終わりの側が交わる所のパラメータ
+/// (始まりの側 `ta` < 終わりの側 `tb`)。細かく取った折れ線で継ぎ目にいちばん近い交わりを
+/// 見つけ、ずらした線の上で詰める。交わらなければ `None`。
+fn seam_crossing(shape: &Shape, shift: f64, size: f64) -> Option<(f64, f64)> {
+    const N: usize = 256;
+    let (lo, hi) = shape.domain();
+    let t = |i: usize| lo + (hi - lo) * i as f64 / N as f64;
+    let pts: Vec<P2> = (0..=N).map(|i| shifted(shape, shift, t(i))).collect();
+    // 線分 i(始まりの側の半分)と線分 j(終わりの側の半分)の交わりのうち、継ぎ目に近いもの
+    let mut best: Option<(usize, f64, f64)> = None;
+    for i in 0..N / 2 {
+        for j in N / 2..N {
+            let (p, r) = (pts[i], sub(pts[i + 1], pts[i]));
+            let (q, s) = (pts[j], sub(pts[j + 1], pts[j]));
+            let rs = cross(r, s);
+            if rs.abs() < 1e-300 {
+                continue;
+            }
+            let u = cross(sub(q, p), s) / rs;
+            let v = cross(sub(q, p), r) / rs;
+            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                continue;
+            }
+            let far = i + (N - 1 - j);
+            if best.is_none_or(|b| far < b.0) {
+                best = Some((
+                    far,
+                    t(i) + (hi - lo) / N as f64 * u,
+                    t(j) + (hi - lo) / N as f64 * v,
+                ));
+            }
+        }
+    }
+    let (_, mut ta, mut tb) = best?;
+    // ずらした線の上で、2 つの点が重なるように詰める(ニュートン法)
+    let h = 1e-7 * (hi - lo);
+    for _ in 0..30 {
+        let f = sub(shifted(shape, shift, ta), shifted(shape, shift, tb));
+        if len(f) < 1e-12 * size {
+            break;
+        }
+        let da = scale(
+            sub(shifted(shape, shift, ta + h), shifted(shape, shift, ta - h)),
+            0.5 / h,
+        );
+        let db = scale(
+            sub(shifted(shape, shift, tb + h), shifted(shape, shift, tb - h)),
+            0.5 / h,
+        );
+        // da·x − db·y = −f
+        let det = cross(da, scale(db, -1.0));
+        if det.abs() < 1e-300 {
+            break;
+        }
+        let x = cross(scale(f, -1.0), scale(db, -1.0)) / det;
+        let y = cross(da, scale(f, -1.0)) / det;
+        ta = (ta + x).clamp(lo, hi);
+        tb = (tb + y).clamp(lo, hi);
+    }
+    (ta < tb).then_some((ta, tb))
 }
 
 #[cfg(test)]
 #[path = "freeform_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "seam_offset_tests.rs"]
+mod seam_offset_tests;
