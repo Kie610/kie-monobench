@@ -1112,7 +1112,8 @@ impl Sketch {
     }
 
     /// 曲線 `old` を消し、向きや大きさの拘束を `new` に付け替える。
-    /// 長さや中点のように、切って意味の変わる拘束は外す。
+    /// 長さや中点のように、切って意味の変わる拘束は外す。パターンの写しなら、その写しを並びから
+    /// 外す([`Sketch::patterns_detach`])。
     pub(crate) fn replace_curve(&mut self, old: EntityId, new: EntityId) {
         let swap = |x: &mut EntityId| {
             if *x == old {
@@ -1191,6 +1192,7 @@ impl Sketch {
         self.constraints = keep;
         // 消す曲線が使っていた点(離れた所の単独の点は、この曲線と関係がないので残す)
         let had: Vec<EntityId> = self.entity(old).map(crate::edit::uses).unwrap_or_default();
+        self.patterns_detach(old);
         self.entities.retain(|e| e.id() != old);
         // 使われなくなった点は消す
         let used: std::collections::BTreeSet<EntityId> =
