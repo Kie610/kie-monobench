@@ -1328,6 +1328,19 @@ impl FeatureEditor for SketchEditor {
         if let Some(a) = self.editor.app_ask.take() {
             *host.then = Some((a.into(), serde_json::json!({})));
         }
+        // 「スケッチを終了」で待たせていた: 置いた点が 2 つ以上ならこのコマでスプラインを決めた。
+        // 1 つだけなら作れないので、作らなかった理由を知らせてから終える
+        if std::mem::take(&mut self.editor.finish_after) {
+            if !self.editor.spline_pts.is_empty() {
+                self.editor.cancel();
+                *host.message = Some(kmb_ui::translated_text(
+                    ui.ctx(),
+                    "view-sketch-spline-needs-two-points",
+                    &[],
+                ));
+            }
+            *host.then = Some((kmb_ui::APP_FINISH.into(), serde_json::json!({})));
+        }
         if let Some(role) = self.editor.run_action.take() {
             *host.then = Some((kmb_ui::APP_RUN.into(), serde_json::json!({ "role": role })));
         }
@@ -1851,6 +1864,20 @@ impl FeatureEditor for SketchEditor {
         "スケッチを編集"
     }
 
+    fn finish_pending(&mut self) -> bool {
+        // 置きかけのスプラインの点は、終える前に次のコマで決める(捨てない)。もう待たせている時に
+        // また頼まれたら(ビューが描かれなかった)、待たずに終える
+        let e = &mut self.editor;
+        if !matches!(e.tool, Tool::FitSpline | Tool::ControlSpline)
+            || e.spline_pts.is_empty()
+            || e.finish_after
+        {
+            return false;
+        }
+        e.finish_after = true;
+        true
+    }
+
     fn history_moved(&mut self) {
         self.editor.history_moved = true;
     }
@@ -1950,6 +1977,8 @@ mod draw_more_tests;
 mod draw_tests;
 #[cfg(test)]
 mod dxf_ui_tests;
+#[cfg(test)]
+mod finish_pending_tests;
 #[cfg(test)]
 mod group_ui_tests;
 #[cfg(test)]

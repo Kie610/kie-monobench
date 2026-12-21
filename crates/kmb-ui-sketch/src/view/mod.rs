@@ -311,7 +311,8 @@ pub(crate) fn sketch_view(
     // 右クリックの「OK」: 打った値があれば、その値で形を作ってから道具を終える
     let ok = std::mem::take(&mut editor.ok);
     let confirm = std::mem::take(&mut editor.confirm);
-    if ok || confirm {
+    // 「スケッチを終了」を待たせている間は、置きかけのスプラインを Enter と同じに決める
+    if ok || confirm || editor.finish_after {
         enter = true;
     }
     let cursor = if ok {
