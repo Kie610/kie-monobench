@@ -1332,12 +1332,17 @@ impl FeatureEditor for SketchEditor {
         if let Some(role) = self.editor.run_action.take() {
             *host.then = Some((kmb_ui::APP_RUN.into(), serde_json::json!({ "role": role })));
         }
-        if let Some((axis, link)) = self.editor.project_axis.take() {
+        if let Some((axis, link, construction)) = self.editor.project_axis.take() {
             *host.then = Some((
                 kmb_ui::APP_RUN.into(),
                 serde_json::json!({
                     "role": kmb_interchange::role::action::PROJECT_DATUM_AXIS,
-                    "args": { "feature": entry.id.0, "axis": axis.0, "link": link },
+                    "args": {
+                        "feature": entry.id.0,
+                        "axis": axis.0,
+                        "link": link,
+                        "construction": construction,
+                    },
                 }),
             ));
         }
@@ -1879,6 +1884,18 @@ impl FeatureEditor for SketchEditor {
                     },
                 ),
                 ("Esc", "1 段戻す"),
+            ],
+            Tool::Project | Tool::Intersect => vec![
+                ("左", "写す"),
+                (
+                    "X",
+                    if e.draw_construction {
+                        "補助線で写すのをやめる"
+                    } else {
+                        "補助線で写す"
+                    },
+                ),
+                ("Esc", "道具を終える"),
             ],
             _ => vec![("左", "選ぶ・置く"), ("Esc", "道具を終える")],
         };

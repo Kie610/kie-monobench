@@ -248,3 +248,27 @@ fn slice_shows_the_section_without_adding_anything() {
     );
     assert!(current_sketch(h.state()).entities.is_empty());
 }
+
+#[test]
+fn a_section_follows_the_construction_switch() {
+    let mut h = mid_plate();
+    pick_intersect(&mut h);
+    // 交差の道具の中で X: 次に写す断面の線を補助線にする
+    crate::tests::press_key(&mut h, egui::Key::X);
+    h.run();
+    assert!(editor(h.state_mut()).editor.draw_construction);
+    click_at(&mut h, [30.0, 0.0]);
+    h.run();
+    let s = current_sketch(h.state());
+    let line = s
+        .entities
+        .iter()
+        .find(|e| matches!(e, Entity::Line { .. }))
+        .expect("写した線")
+        .id();
+    assert!(s.entity(line).unwrap().is_construction(), "入なら補助線");
+    assert!(
+        s.projections.iter().any(|p| p.entity == line),
+        "元とのつながりは同じ"
+    );
+}

@@ -216,6 +216,12 @@ pub(crate) fn draws(tool: Tool) -> bool {
     )
 }
 
+/// 補助線の切り替え(パレットの線種・X・右クリック)が効く道具か。描く道具のほか、前の形を
+/// 写す投影と交差も、次に作る線を補助線にするかを切り替えに従って決める。
+pub(crate) fn follows_construction(tool: Tool) -> bool {
+    draws(tool) || matches!(tool, Tool::Project | Tool::Intersect)
+}
+
 /// 形を 1 つ作ったら終える道具か。描く道具は続ける(Kie 2026-10-15。使っている道具は
 /// リボンと図の左上の案内で見せる)。選んだ要素を並べる・動かす道具は、選びが変わるので 1 回で終える。
 pub(crate) fn finishes_on_make(tool: Tool) -> bool {

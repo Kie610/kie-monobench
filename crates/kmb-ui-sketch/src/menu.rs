@@ -202,11 +202,13 @@ pub(crate) fn sketch_menu(ui: &mut egui::Ui, cx: &Context, sketch: &Sketch) -> O
         ui.weak(crate::tool_label(cx.tool));
         item(ui, "check", "OK", "Enter", &mut out, Ask::Ok);
         item(ui, "x", "キャンセル", "Esc", &mut out, Ask::Cancel);
-        if crate::view::draws(cx.tool) {
-            let text = if cx.drawing_construction {
-                "補助線で描くのをやめる"
-            } else {
-                "補助線で描く"
+        if crate::view::follows_construction(cx.tool) {
+            let copies = matches!(cx.tool, Tool::Project | Tool::Intersect);
+            let text = match (cx.drawing_construction, copies) {
+                (true, false) => "補助線で描くのをやめる",
+                (false, false) => "補助線で描く",
+                (true, true) => "補助線で写すのをやめる",
+                (false, true) => "補助線で写す",
             };
             let key = kmb_ui::keys::label("sketch_construction");
             item(ui, "dashline", text, &key, &mut out, Ask::DrawConstruction);
