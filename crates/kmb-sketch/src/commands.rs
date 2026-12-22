@@ -36,11 +36,22 @@ impl SketchCommands {
 }
 
 /// 選んだ面に新しく描く平面。原点は面の左下の角(まとめてレビューの R2。[`crate::FaceOrigin`])。
+/// 左下の角が歯車の歯の角なら、歯数を変えると軸のまわりに動くので、歯車の軸を原点にする。
 pub fn picked_sketch_plane(cx: &Context<'_>) -> Option<SketchPlane> {
     cx.picked_plane()?;
     let p = cx.picked?;
     let origin = match cx.output(p.feature, "body") {
-        Some(kmb_core::Value::Shape(h)) => crate::default_origin(cx.kernel.as_ref(), *h, &p.face),
+        Some(kmb_core::Value::Shape(h)) => {
+            let origin = crate::default_origin(cx.kernel.as_ref(), *h, &p.face);
+            match (&origin, kmb_interchange::gear_face(cx, p.feature, &p.face)) {
+                (crate::FaceOrigin::Vertex { faces }, Some(gear))
+                    if gear.is_tooth_corner(faces) =>
+                {
+                    crate::gear_origin(&gear).origin
+                }
+                _ => origin,
+            }
+        }
         _ => crate::FaceOrigin::World,
     };
     Some(SketchPlane::Face {
@@ -53,7 +64,8 @@ pub fn picked_sketch_plane(cx: &Context<'_>) -> Option<SketchPlane> {
 /// 面の上の新しいスケッチに、面の縁を投影する(Kie の決定 2026-10-19: 補助線にせず、押し出せる
 /// 輪郭として写す)。設定「面にスケッチを作る時、面の縁を
 /// 投影する」か、引数 `project_edges: false` で切れる。辺は両側の面の名前で指すので、元の寸法を変えると
-/// 付いて行く(投影の道具で面を押した時と同じ)。円の縁の中心は写さない。
+/// 付いて行く(投影の道具で面を押した時と同じ)。円の縁の中心は写さない。歯車の歯の縁も写さない
+/// (歯数を変えると辺のつながりが変わり、スケッチが計算できなくなる。要る時は投影の道具で写す)。
 fn with_face_edges(cx: &Context<'_>, mut sketch: Sketch) -> Sketch {
     let on = cx
         .arg("project_edges")
@@ -80,11 +92,13 @@ fn with_face_edges(cx: &Context<'_>, mut sketch: Sketch) -> Sketch {
     let Ok((plane, _)) = crate::face_plane(cx.kernel.as_ref(), *h, face, origin) else {
         return sketch;
     };
+    let gear = kmb_interchange::gear_face(cx, *feature, face);
+    let tooth = |faces: &[String; 2]| gear.as_ref().is_some_and(|g| g.is_tooth(faces));
     let items: Vec<crate::RefItem> =
         crate::body_edge_refs(cx.kernel.as_ref(), *feature, *h, &plane)
             .into_iter()
             .filter(|r| {
-                matches!(&r.source, crate::ProjectionSource::Edge { faces, .. } if faces.contains(face))
+                matches!(&r.source, crate::ProjectionSource::Edge { faces, .. } if faces.contains(face) && !tooth(faces))
             })
             .collect();
     for r in &items {

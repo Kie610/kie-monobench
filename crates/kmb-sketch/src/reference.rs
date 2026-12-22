@@ -790,26 +790,30 @@ impl Sketch {
         let section = |src: &ProjectionSource| matches!(src, ProjectionSource::Section { .. });
         let mine = section(&item.source);
         let point = |s: &mut Sketch, p: P2| -> crate::EntityId {
-            let (projected, _) = s.projected_parts();
-            // 断面は断面とだけ点を共有する。独立して動く作業軸は、別の元の点を使い回さない。
+            // 写した点で、断面は断面とだけ点を共有する。独立して動く作業軸は、別の元の点を使い回さない。
+            // 位置の近い点だけを確かめる(辺の多いボディを写すたびに、写した要素を全部たどらない)
             let fits = |s: &Sketch, id: crate::EntityId| {
-                s.projections.iter().all(|pr| {
-                    let uses = pr.entity == id
-                        || s.entity(pr.entity)
-                            .is_some_and(|e| e.points().contains(&id));
-                    !uses
-                        || (section(&pr.source) == mine
+                let users: BTreeSet<crate::EntityId> = s
+                    .entities
+                    .iter()
+                    .filter(|e| e.id() == id || e.points().contains(&id))
+                    .map(|e| e.id())
+                    .collect();
+                let mut from = s
+                    .projections
+                    .iter()
+                    .filter(|pr| users.contains(&pr.entity))
+                    .peekable();
+                from.peek().is_some()
+                    && from.all(|pr| {
+                        section(&pr.source) == mine
                             && ((pr.source.datum_axis().is_none()
                                 && item.source.datum_axis().is_none())
-                                || pr.source.same(&item.source)))
-                })
+                                || pr.source.same(&item.source))
+                    })
             };
             let near = s.entities.iter().find_map(|e| match e {
-                Entity::Point { id, x, y }
-                    if projected.contains(id)
-                        && (x - p[0]).hypot(y - p[1]) < 1e-6
-                        && fits(s, *id) =>
-                {
+                Entity::Point { id, x, y } if (x - p[0]).hypot(y - p[1]) < 1e-6 && fits(s, *id) => {
                     Some(*id)
                 }
                 _ => None,

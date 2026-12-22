@@ -1,0 +1,32 @@
+# 歯車の端の面をクリックしてあけた穴が、歯数を変えた後も同じ所にあり、面に作るスケッチの原点が
+# 歯の角でなく歯車の軸になること(歯の角は歯数を変えると軸のまわりに動く)。
+#! sample empty
+#! size 1280x800
+add_param z 14
+run cad.gear module=2 teeth=14 bore=8
+type "歯数" z
+click ~OK
+expect "OK" missing
+click "全体表示"
+pick f3:end
+run cad.hole_on_face point=[7,0,10] diameter=3
+click ~OK
+expect "OK" missing
+click "全体表示"
+shot 歯数14
+wait
+set_param z 20
+wait
+click "全体表示"
+shot 歯数20
+wait
+key Escape
+# 面だけを選ぶ(歯の多い面は、押した所の近くの角や辺が先に選ばれる)
+click "頂点"
+click "辺"
+pick f3:end
+expect ~"選んだ面:" exists
+run cad.sketch_on_face
+wait
+shot 面のスケッチ
+expect "label:原点" = "円の中心"

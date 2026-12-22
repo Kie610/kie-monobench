@@ -110,6 +110,32 @@ pub fn face_spots(kernel: &dyn Kernel, shape: ShapeHandle, face: &str) -> Vec<Fa
     circles.into_iter().map(|(_, s)| s).collect()
 }
 
+/// 両側の面が `faces` の円か円弧の辺の中心。
+fn circle_center(kernel: &dyn Kernel, shape: ShapeHandle, faces: &[String; 2]) -> Option<P3> {
+    kernel
+        .arc_edges(shape)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|e| e.faces.iter().all(|f| faces.contains(f)))
+        .and_then(|e| Some(e.arc?.center))
+}
+
+/// 歯車の歯が並ぶ面 `gear` の原点(軸を中心にした円の中心。円の辺が無ければ世界の原点を写した点)。
+pub fn gear_origin(gear: &kmb_interchange::GearFace) -> FaceSpot {
+    match &gear.center {
+        Some((faces, at)) => FaceSpot {
+            at: *at,
+            origin: FaceOrigin::Center {
+                faces: faces.clone(),
+            },
+        },
+        None => FaceSpot {
+            at: [0.0; 3],
+            origin: FaceOrigin::World,
+        },
+    }
+}
+
 /// `spots` のうち、平面 `plane` の向きで見て `corner` の隅にいちばん近いもの(角の囲みの隅からの
 /// 距離。同じなら、下の隅なら下の物、次に左の隅なら左の物)。
 pub fn corner_spot<'a>(
@@ -204,6 +230,12 @@ pub fn face_plane(
     let spots = face_spots(kernel, shape, &face);
     if let Some(s) = spots.iter().find(|s| s.origin == *origin) {
         return Ok((moved_to(base, s.at), note));
+    }
+    // 角のある面でも、円の中心を原点にした物(歯車の軸の穴)はその円から決める
+    if let FaceOrigin::Center { faces } = origin
+        && let Some(at) = circle_center(kernel, shape, faces)
+    {
+        return Ok((moved_to(base, at), note));
     }
     let what = match origin {
         FaceOrigin::Vertex { faces } => format!("面 {} が交わる角", faces.join("・")),

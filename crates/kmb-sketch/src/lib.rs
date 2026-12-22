@@ -81,7 +81,9 @@ pub use model::{
 };
 pub use modify::{Chamfer, Continuity, Links, Moved, Transform};
 pub use offset::OFFSET_BRANCHES;
-pub use origin::{Corner, FaceSpot, corner_spot, default_origin, face_plane, face_spots};
+pub use origin::{
+    Corner, FaceSpot, corner_spot, default_origin, face_plane, face_spots, gear_origin,
+};
 pub use pattern::{
     AngularSpacing, CircularPattern, DistanceType, Pattern, PatternAxis, PatternCenter,
     PatternCopy, PatternDef, PatternDirection, PatternId, RectangularPattern,
