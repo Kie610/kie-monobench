@@ -219,7 +219,7 @@ fn projected_lines_and_arcs_that_turn_far_together_are_followed() {
             assert_eq!(s, before, "止める時は入力を変えない");
             continue;
         }
-        assert_eq!(result, Ok(vec![]));
+        assert_eq!(result, Ok(Refreshed::default()));
         let foot = polar(35.0, 25.0);
         for (id, want) in [
             (start, foot),
@@ -237,4 +237,34 @@ fn projected_lines_and_arcs_that_turn_far_together_are_followed() {
             );
         }
     }
+}
+
+/// 面の縁を写した後で元のボディの角を丸めると、角の点を分け合っていた 2 本の写した線の行き先が離れる。
+/// スケッチは止めず、元の辺から離れた方だけを挙げる。元の辺が無くなった線は「見つからない」の方だけに挙げる。
+#[test]
+fn projected_edges_split_by_a_rounded_corner_are_named_without_stopping() {
+    let round = |s1: Option<RefItem>| {
+        [
+            Some(edge("top", "s0", [0.0, 0.0], [27.0, 0.0])),
+            s1,
+            Some(edge("top", "s2", [30.0, 20.0], [0.0, 20.0])),
+            Some(edge("top", "s3", [0.0, 20.0], [0.0, 0.0])),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+    };
+    let ids: Vec<_> = face_outline()
+        .projections
+        .iter()
+        .map(|p| p.entity)
+        .collect();
+    let run = |refs: &[RefItem]| {
+        let mut s = face_outline();
+        refresh_projections_with_values(&mut s, refs, &HashMap::new()).unwrap()
+    };
+    let moved = run(&round(Some(edge("top", "s1", [30.0, 3.0], [30.0, 20.0]))));
+    assert_eq!((moved.lost, moved.strayed), (vec![], vec![ids[0]]));
+    let gone = run(&round(None));
+    assert_eq!((gone.lost, gone.strayed), (vec![ids[1]], vec![]));
 }

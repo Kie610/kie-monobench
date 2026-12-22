@@ -465,3 +465,54 @@ fn the_project_tool_follows_the_construction_switch() {
         "前に写した線は変えない"
     );
 }
+
+/// 端の点を分け合うのに元の辺がとなり合わない 2 本の投影は、片方が元の辺から離れる。その線の数を欄に出し、
+/// 選んで見分けることも、削除して知らせを消すこともできる。
+#[test]
+fn projections_pulled_off_their_source_are_listed_and_can_be_picked_or_deleted() {
+    let mut h = later_sketch(|_, _| {});
+    // 板の外形の、向かい合う水平な辺 2 本
+    let mut flat: Vec<_> = editor(h.state_mut())
+        .refs
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .filter_map(|r| match r.shape {
+            RefShape::Line(a, b) if (a[1] - b[1]).abs() < 1e-9 => Some((r.source.clone(), a, b)),
+            _ => None,
+        })
+        .collect();
+    flat.sort_by(|x, y| x.1[1].total_cmp(&y.1[1]));
+    let (low, high) = (flat[0].clone(), flat[flat.len() - 1].clone());
+    assert!(high.1[1] - low.1[1] > 1.0);
+    let (left, right) = (low.1[0].min(low.2[0]), low.1[0].max(low.2[0]));
+    let joined = |s: &mut Sketch, _: u64| {
+        let a = s.add_point(left, low.1[1]);
+        let b = s.add_point(right, low.1[1]);
+        let c = s.add_point(left, high.1[1]);
+        for (p, source) in [(a, &low.0), (c, &high.0)] {
+            let entity = s.add_line(p, b);
+            s.projections.push(kmb_sketch::Projection {
+                entity,
+                source: source.clone(),
+            });
+        }
+    };
+    let mut h = later_sketch(joined);
+    assert!(h.query_by_label_contains("元が見つからない投影").is_none());
+    assert!(
+        h.query_by_label_contains("元の辺から離れた投影 1 個")
+            .is_some()
+    );
+    let first = current_sketch(h.state()).projections[0].entity;
+    h.get_by_label("離れた投影を選ぶ").click();
+    h.run();
+    let picked = &editor(h.state_mut()).editor.selection;
+    assert_eq!(picked.iter().copied().collect::<Vec<_>>(), [first]);
+    h.get_by_label("離れた投影を削除").click();
+    h.run();
+    h.run();
+    assert_eq!(projections(&h), 1);
+    assert!(h.query_by_label_contains("元の辺から離れた投影").is_none());
+}

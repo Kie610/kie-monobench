@@ -144,6 +144,7 @@ fn a_sketch_follows_a_projected_edge_that_moves_far_away() {
         assert!(
             refresh_projections_with_values(&mut s, &refs, &values)
                 .unwrap()
+                .lost
                 .is_empty()
         );
         let solution = solve(&s, &values).unwrap();
@@ -369,7 +370,7 @@ fn moving_a_projection_does_not_carry_unrelated_or_world_fixed_points() {
             assert_eq!(s, before, "矛盾する時は入力を変えない");
             continue;
         }
-        assert!(result.unwrap().is_empty());
+        assert_eq!(result.unwrap(), crate::Refreshed::default());
         let at = |id| match s.entity(id).unwrap() {
             Entity::Point { x, y, .. } => [*x, *y],
             _ => unreachable!(),
@@ -447,6 +448,7 @@ fn different_projected_endpoint_moves_follow_the_same_branch() {
         assert!(
             refresh_projections_with_values(&mut s, &refs, &values)
                 .unwrap()
+                .lost
                 .is_empty()
         );
         let solution = solve(&s, &values).unwrap();

@@ -500,3 +500,35 @@ fn a_whole_projected_tooth_follows_or_names_the_edges_that_cannot() {
     let (e, _) = made.iter().find(|(_, part)| part == "t3:l7").unwrap();
     assert!(message.contains(&format!("{e}")), "{message}");
 }
+
+/// 確かめること: 最後の歯の歯底と最初の歯の隅の丸みは端の点を分け合う。両方を写してから歯数を 1 枚増やすと
+/// 間に歯が入り、片方は元の辺に重ならない。どの写した線が元から離れたかを知らせ、スケッチは止めない。
+/// 歯数を戻すと知らせは消える。
+#[test]
+fn a_projected_edge_pulled_off_its_source_is_reported() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は円の辺を返さない");
+    }
+    let mut t = Bench::new(Gear::default());
+    let (id, made) = project(&mut t, &["t13:root", "t0:rfillet"]);
+    assert!(t.warnings(id).is_empty(), "{:?}", t.warnings(id));
+    t.teeth(15);
+    let off: Vec<_> = made
+        .iter()
+        .filter(|(e, part)| {
+            let want = ref_shape(&tooth_ref(&t, part).unwrap());
+            !same(&item_shape(&t, id, *e), &want)
+        })
+        .collect();
+    let warnings = t.warnings(id);
+    let [(e, _)] = off[..] else {
+        panic!("離れるのは片方だけ: {off:?} {warnings:?}")
+    };
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(&format!("写した要素 {e} が元の辺から離れています")),
+        "{warnings:?}"
+    );
+    t.teeth(14);
+    assert!(t.warnings(id).is_empty(), "{:?}", t.warnings(id));
+}
