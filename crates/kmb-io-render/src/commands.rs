@@ -126,12 +126,14 @@ fn body_look(cx: &Context<'_>, id: kmb_core::FeatureId) -> Look {
 }
 
 /// ボディの網 `mesh` の面ごとの材質(`mesh.face_names` の順。面の外観の無い面は `None`)。
-pub fn face_looks(
-    data: &kmb_core::DocumentData,
+/// 同じ部品を置いた場所のボディは、元の部品の面の外観も受け継ぐ(3D のビューと同じ)。
+fn face_looks(
+    cx: &Context<'_>,
     root: kmb_core::FeatureId,
     mesh: &kmb_core::Mesh,
 ) -> Vec<Option<Look>> {
-    let looks = kmb_look::appearance::of(data);
+    let data = cx.data;
+    let looks = kmb_look::appearance::resolved(data, cx.registry);
     if !looks.faces.contains_key(&root) {
         return Vec::new();
     }
@@ -169,7 +171,7 @@ fn body_face_looks(
     mesh: &kmb_core::Mesh,
 ) -> Vec<Option<Look>> {
     let root = kmb_core::body_root(cx.data, cx.registry, id);
-    let faces = face_looks(cx.data, root, mesh);
+    let faces = face_looks(cx, root, mesh);
     // 読んだ絵の控えは組み立てごとに 1 つ(モジュールの共有の値)。無ければその場で読む
     let images = cx
         .registry
@@ -178,6 +180,10 @@ fn body_face_looks(
     let decals = kmb_render::decal::decals_of(
         outputs(cx, kmb_look::decor::DECAL),
         |b| kmb_core::body_root(cx.data, cx.registry, b),
+        || {
+            let shown = cx.visible_bodies();
+            kmb_render::decal::placed(cx.data, cx.registry, cx.kernel.as_ref(), &shown)
+        },
         &images,
         &decode,
     );

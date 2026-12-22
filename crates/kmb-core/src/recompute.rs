@@ -1627,7 +1627,8 @@ pub fn body_root(data: &DocumentData, registry: &Registry, id: FeatureId) -> Fea
     root_in(&crate::BodyTable::build(data, registry), data, registry, id)
 }
 
-/// 別のボディから作った新しいボディ([`crate::Feature::body_from`])と、その元のボディ。どちらも
+/// 別のボディから作った新しいボディ([`crate::Feature::body_from`])と、その元のボディ。形を置き直した
+/// だけの出現([`crate::Feature::instance_of`])も入る。どちらも
 /// ボディを最初に作った機能(ボディの名前の鍵)で、タイムラインの順。元がさらに写しなら、前の組が
 /// 先に出るので、順にたどれば最初の元に着く。
 pub fn body_sources(data: &DocumentData, registry: &Registry) -> Vec<(FeatureId, FeatureId)> {
@@ -1635,10 +1636,11 @@ pub fn body_sources(data: &DocumentData, registry: &Registry) -> Vec<(FeatureId,
     data.features
         .iter()
         .filter_map(|f| {
-            let from = registry
-                .instantiate(&f.type_id, &f.data)?
-                .ok()?
-                .body_from()?;
+            let made = registry.instantiate(&f.type_id, &f.data)?.ok()?;
+            let from = made.body_from().or_else(|| match made.instance_of()? {
+                InputRef::Output { feature, .. } => Some(feature),
+                _ => None,
+            })?;
             let new = root_in(&table, data, registry, f.id);
             let src = root_in(&table, data, registry, from);
             (new == f.id && src != new).then_some((new, src))

@@ -94,11 +94,30 @@ pub fn of(data: &DocumentData) -> Appearances {
 }
 
 /// 文書の外観に、別のボディから作ったボディが元のボディから受け継ぐボディの外観を足した物
-/// ([`crate::material::resolved`] と同じ決まり。面の外観は受け継がない)。
+/// ([`crate::material::resolved`] と同じ決まり)。同じ部品を置いた場所のボディ([`placed_bodies`])は、
+/// 面の外観と、元の部品に付けた外観も受け継ぐ(面の名前が元と同じなので、同じ面に出る)。面の名前の
+/// 変わる写し(パターン)と割った残りは、面の外観を受け継がない。
 pub fn resolved(data: &DocumentData, registry: &Registry) -> Appearances {
     let mut a = of(data);
     crate::material::inherit(&mut a.bodies, &kmb_core::body_sources(data, registry));
+    if !a.faces.is_empty() || !a.components.is_empty() {
+        for (new, src) in placed_bodies(data, registry) {
+            a.follow(data, new, src);
+        }
+    }
     a
+}
+
+/// 形を写さずに置き直したボディ(同じ部品をいくつも置いた物)と、その元のボディ。どちらもボディを
+/// 最初に作った機能で、置いた機能の番号の順。
+pub fn placed_bodies(data: &DocumentData, registry: &Registry) -> Vec<(FeatureId, FeatureId)> {
+    kmb_core::BodyTable::build(data, registry)
+        .occurrences()
+        .filter_map(|l| {
+            let of = l.of?;
+            (l.id.part == 0 && of.part == 0).then_some((l.id.root, of.root))
+        })
+        .collect()
 }
 
 /// 文書のボディ `root` の外観の名前([`Appearances::appearance_of`]。元のボディから受け継ぐ外観も)。
@@ -106,6 +125,15 @@ pub fn appearance_of(data: &DocumentData, registry: &Registry, root: FeatureId) 
     resolved(data, registry)
         .appearance_of(data, root)
         .map(str::to_string)
+}
+
+/// ボディ `root` の入っている部品(近い方から外側へ)。
+fn parts_around(data: &DocumentData, root: FeatureId) -> Vec<u64> {
+    let first = data.component_of(root);
+    std::iter::successors(first, |c| c.parent.and_then(|p| data.component(p)))
+        .take(data.components.len() + 1)
+        .map(|c| c.id)
+        .collect()
 }
 
 /// 名前から引いた外観の値。
@@ -125,15 +153,32 @@ impl Appearances {
         if let Some(a) = self.bodies.get(&root) {
             return Some(a);
         }
-        let mut cur = data.component_of(root);
-        for _ in 0..=data.components.len() {
-            let c = cur?;
-            if let Some(a) = self.components.get(&c.id) {
-                return Some(a);
+        parts_around(data, root)
+            .iter()
+            .find_map(|c| self.components.get(c))
+            .map(String::as_str)
+    }
+
+    /// 元のボディ `src` を置き直したボディ `new` に、自分に付けた物が無い所だけ、元の外観を写す。
+    /// 部品の外観は近い部品から順に、置いた側の部品、元の側の部品の順で引く。
+    fn follow(&mut self, data: &DocumentData, new: FeatureId, src: FeatureId) {
+        if !self.bodies.contains_key(&new) {
+            let (own, theirs) = (parts_around(data, new), parts_around(data, src));
+            let look = |c: Option<&u64>| c.and_then(|c| self.components.get(c)).cloned();
+            let from_src = (0..own.len().max(theirs.len()))
+                .map(|i| (look(own.get(i)), look(theirs.get(i))))
+                .find(|(o, t)| o.is_some() || t.is_some())
+                .and_then(|(o, t)| if o.is_none() { t } else { None });
+            if let Some(n) = from_src {
+                self.bodies.insert(new, n);
             }
-            cur = c.parent.and_then(|p| data.component(p));
         }
-        None
+        for (face, name) in self.faces.get(&src).cloned().unwrap_or_default() {
+            if self.face(new, &face).is_none() {
+                let by = self.split_by.get(&src).and_then(|m| m.get(&face)).copied();
+                self.set_face(new, &face, Some(&name), by);
+            }
+        }
     }
 
     /// ボディ `root` の外観を `name` にする。空か `None` なら外す(部品か材料の色に戻る)。

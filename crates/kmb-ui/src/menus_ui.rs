@@ -462,6 +462,10 @@ impl Workspace {
         let decals = kmb_render::decal::decals_of(
             self.decor_outputs(kmb_look::decor::DECAL),
             |b| kmb_core::body_root(data, &self.win.registry, b),
+            || {
+                let (reg, kernel) = (&self.win.registry, self.cur.work.kernel());
+                kmb_render::decal::placed(data, reg, kernel.as_ref(), &self.visible_bodies())
+            },
             &self.win.decal_images,
             &kmb_session::canvas::decode,
         );
