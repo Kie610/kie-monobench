@@ -22,7 +22,7 @@ kieMonoBench {版}。設計したモデルをそのまま加工の経路へ回�
 | ファイル | 中身 |
 |---|---|
 | `kie-monobench-{版}-windows-x64.zip` | Windows 10・11(x64)。画面のアプリ `kie-monobench.exe`、コマンド `kmb.exe`、MCP のサーバー `kmb-mcp.exe`、許諾文 |
-| `kie-monobench-{版}-linux-x86_64.tar.gz` | Linux(x86_64、glibc 2.39 以降)。`kie-monobench`、`kmb`、`kmb-mcp`、許諾文 |
+| `kie-monobench-{版}-linux-x86_64.tar.gz` | Linux(x86_64、glibc 2.43 以降)。`kie-monobench`、`kmb`、`kmb-mcp`、許諾文 |
 | `SHA256SUMS.txt` | 上の 2 つの SHA-256 |
 
 - 展開してそのまま起動します(入れる手順は要りません)。

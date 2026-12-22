@@ -271,7 +271,7 @@ jobs:
             echo "| ファイル | 中身 |"
             echo "|---|---|"
             echo "| \`kie-monobench-$LABEL-windows-x64.zip\` | Windows 10・11(x64)。\`kie-monobench.exe\`、\`kmb.exe\`、\`kmb-mcp.exe\`、許諾文 |"
-            echo "| \`kie-monobench-$LABEL-linux-x86_64.tar.gz\` | Linux(x86_64、glibc 2.39 以降)。\`kie-monobench\`、\`kmb\`、\`kmb-mcp\`、許諾文 |"
+            echo "| \`kie-monobench-$LABEL-linux-x86_64.tar.gz\` | Linux(x86_64、glibc 2.43 以降)。\`kie-monobench\`、\`kmb\`、\`kmb-mcp\`、許諾文 |"
             echo "| \`SHA256SUMS.txt\` | 上の 2 つの SHA-256 |"
             echo
             echo "- アプリが示す版の番号は、最後の正式な版の番号のままです。"
