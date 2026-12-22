@@ -17,7 +17,15 @@ fn harness(ws: Workspace) -> Harness<'static, Workspace> {
 
 /// 見本の部品に研究 `type_id` を足した文書と、研究の番号。
 fn with_study(type_id: &str, data: serde_json::Value) -> (Workspace, FeatureId) {
-    let mut doc = reference_document();
+    study_on(reference_document(), type_id, data)
+}
+
+/// 文書 `doc` に研究 `type_id` を足した画面と、研究の番号。
+fn study_on(
+    mut doc: kmb_core::Document,
+    type_id: &str,
+    data: serde_json::Value,
+) -> (Workspace, FeatureId) {
     let id = doc.alloc_feature_id();
     doc.apply(Transaction::new(
         "研究",
@@ -155,13 +163,16 @@ fn a_flow_study_steps_through_its_frames_on_the_time_bar() {
 }
 
 /// 確かめること: 実際の固有振動の研究を画面の道具で解き、再生と停止で揺れの形が変わる。
+///
+/// 形は箱 1 つにする。見本の部品は細かい丸みと穴で網作りが重く、混んだ Windows の CI では 2 分を超える。
 #[test]
 fn a_modal_study_plays_and_pauses_through_the_connected_ui_tools() {
-    let (mut ws, id) = with_study(
+    let (mut ws, id) = study_on(
+        kmb_samples::drawing_box_document(),
         "fea.modal@1",
         json!({
             "material": "アルミ",
-            "fixed": {"kind": "face", "feature": 8, "face": "f8:side:e6"},
+            "fixed": {"kind": "face", "feature": 5, "face": "f5:side:e6"},
             "size": "6 mm", "modes": "2",
         }),
     );
