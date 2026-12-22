@@ -93,8 +93,8 @@ pub use profile::{
     curves_of, entity_segments, faces_of, open_ends_of, profile_of, regions_of_segments,
 };
 pub use reference::{
-    ITEMS_TYPE, ItemShape, RefItem, RefShape, SketchItem, SketchItems, body_edge_refs, body_refs,
-    datum_axis_ref, flat_circle_refs, origin_ref, refresh_projections,
+    ITEMS_TYPE, ItemShape, RefItem, RefShape, Refreshed, SketchItem, SketchItems, body_edge_refs,
+    body_refs, datum_axis_ref, flat_circle_refs, origin_ref, refresh_projections,
     refresh_projections_with_values, sketch_items, sketch_refs,
 };
 pub use section::{SECTION_TOL, section, section_pieces, section_refs, section_segments};
@@ -258,6 +258,23 @@ impl Payload for SolveDiagnosis {
     const TYPE: &'static str = "sketch.diagnosis@1";
 }
 
+/// 元の形から離れた写した要素がある時だけ付ける派生出力(画面がその線を見分けて描く)。
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct Strayed(Vec<EntityId>);
+
+impl Payload for Strayed {
+    const TYPE: &'static str = "sketch.strayed@1";
+}
+
+/// 元の形から離れた写した要素の出力の名前。
+pub const STRAYED_OUTPUT: &str = "strayed";
+
+/// 出力 [`STRAYED_OUTPUT`] の中身。
+pub fn strayed_of(value: &Value) -> Vec<EntityId> {
+    Strayed::from_value(value).map_or_else(Vec::new, |s| s.0)
+}
+
 /// 破断で分けた片と元の線の対応を、出力の線の名前(`e21` → `e13`)にしたもの。
 fn split_curves(sketch: &Sketch) -> kmb_interchange::split::SplitCurves {
     kmb_interchange::split::SplitCurves(
@@ -369,6 +386,7 @@ impl Feature for Sketch {
             ),
             None => base,
         };
+        let mut strayed = Vec::new();
         // 写した要素の位置を元の形から取り直す(元の寸法を変えると、描いた形がついてくる)
         let mut sketch = self.clone();
         let mut warnings: Vec<String> = noted.into_iter().collect();
@@ -440,8 +458,10 @@ impl Feature for Sketch {
                     refs.push(datum_axis_ref(axis, f, &plane).map_err(EvalError::InvalidData)?);
                 }
             }
-            let lost = refresh_projections_with_values(&mut sketch, &refs, &values)
+            let refreshed = refresh_projections_with_values(&mut sketch, &refs, &values)
                 .map_err(EvalError::InvalidData)?;
+            let lost = refreshed.lost;
+            strayed = refreshed.strayed;
             if sketch
                 .projections
                 .iter()
@@ -449,11 +469,20 @@ impl Feature for Sketch {
             {
                 return Err(EvalError::InvalidData("作業軸の投影が線から点、または点から線に変わりました。投影を選び直してください".into()));
             }
+            let names = |ids: &[EntityId]| {
+                let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                ids.join(", ")
+            };
             if !lost.is_empty() {
-                let ids: Vec<String> = lost.iter().map(ToString::to_string).collect();
                 warnings.push(format!(
                     "写した要素 {} の元の辺や角が見つかりません(前の位置のまま)",
-                    ids.join(", ")
+                    names(&lost)
+                ));
+            }
+            if !strayed.is_empty() {
+                warnings.push(format!(
+                    "写した要素 {} が元の辺から離れています(端でつながるほかの写した線に合わせました)。消して写し直してください",
+                    names(&strayed)
                 ));
             }
         }
@@ -491,6 +520,9 @@ impl Feature for Sketch {
         }
         if let Some(p) = placed {
             out.insert("placed".into(), p.to_value());
+        }
+        if !strayed.is_empty() {
+            out.insert(STRAYED_OUTPUT.into(), Strayed(strayed).to_value());
         }
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)

@@ -13,6 +13,7 @@ pub(super) struct Frame<'a> {
     pub(super) underlay: &'a Segments,
     pub(super) pictures: &'a [kmb_core::OverlayPicture],
     pub(super) refs: &'a [kmb_sketch::RefItem],
+    pub(super) strayed: &'a [EntityId],
     pub(super) sections: &'a [Section],
     pub(super) origins: &'a [([f64; 2], kmb_sketch::FaceOrigin)],
     pub(super) plane: Option<kmb_core::Plane>,
@@ -54,6 +55,7 @@ pub(super) fn draw(
         underlay,
         pictures,
         refs,
+        strayed,
         sections,
         origins,
         plane,
@@ -200,7 +202,7 @@ pub(super) fn draw(
     let construction = l.pal.ink3;
     let reference = ref_ink(&l);
     let (projected_points, _) = sketch.projected_parts();
-    // 拘束の状態の色: 矛盾した拘束の相手は赤、余分な拘束の相手は黄、固定した物は緑
+    // 拘束の状態の色: 矛盾した拘束の相手は赤、余分な拘束の相手と元の辺から離れた投影は黄、固定した物は緑
     let (bad, extra) = match &sol.status {
         SolveStatus::Inconsistent { conflicting } => {
             (members(sketch, conflicting), BTreeSet::new())
@@ -217,6 +219,8 @@ pub(super) fn draw(
             bad_color
         } else if extra.contains(&id) {
             extra_color
+        } else if strayed.contains(&id) {
+            l.pal.warn
         } else if sketch.is_projected(id) || projected_points.contains(&id) {
             reference
         } else if is_construction {

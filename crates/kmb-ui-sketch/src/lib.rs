@@ -649,6 +649,12 @@ fn sketch_of(host: &EditorHost<'_>, entry: &FeatureEntry) -> Option<(Sketch, Sol
     Some((sketch, solution))
 }
 
+/// 計算したスケッチの、元の辺から離れた投影。
+fn strayed_in(host: &EditorHost<'_>, entry: &FeatureEntry) -> Vec<kmb_sketch::EntityId> {
+    host.output(entry.id, kmb_sketch::STRAYED_OUTPUT)
+        .map_or_else(Vec::new, kmb_sketch::strayed_of)
+}
+
 fn to_value(s: Sketch) -> serde_json::Value {
     serde_json::to_value(s).expect("JSON にできる")
 }
@@ -875,12 +881,13 @@ impl SketchEditor {
         (s, sol2)
     }
 
-    /// 元が見つからない投影の欄(網羅版 K4)。直したスケッチを返す。
-    fn lost_projections_panel(
+    /// 元に付いて行けない投影の欄: 元が見つからない物と、元の辺から離れた物。直したスケッチを返す。
+    fn loose_projections_panel(
         &mut self,
         ui: &mut egui::Ui,
         sketch: &Sketch,
         sol: &Solution,
+        strayed: &[kmb_sketch::EntityId],
     ) -> Option<Sketch> {
         let refs = &self.refs.as_ref()?.1;
         let linked = self.linked.as_ref().map_or(&[][..], |(_, l)| l.as_slice());
@@ -890,37 +897,57 @@ impl SketchEditor {
             .filter(|p| !refs.iter().chain(linked).any(|r| r.source.same(&p.source)))
             .map(|p| p.entity)
             .collect();
-        if lost.is_empty() {
-            return None;
-        }
+        let strayed: Vec<kmb_sketch::EntityId> = strayed
+            .iter()
+            .copied()
+            .filter(|id| sketch.is_projected(*id) && !lost.contains(id))
+            .collect();
+        // 両方の欄が並んでも、ボタンの名前で見分けられるようにする
+        let groups = [
+            (
+                format!("元が見つからない投影 {} 個(前の位置のまま)", lost.len()),
+                ["選ぶ", "投影をやめる", "削除"],
+                lost,
+            ),
+            (
+                format!(
+                    "元の辺から離れた投影 {} 個(端でつながるほかの投影に合わせた位置)",
+                    strayed.len()
+                ),
+                ["離れた投影を選ぶ", "離れた投影をやめる", "離れた投影を削除"],
+                strayed,
+            ),
+        ];
         let mut out = None;
-        ui.colored_label(
-            kmb_ui::theme::look(ui.ctx()).pal.inks.sketch_note,
-            format!("元が見つからない投影 {} 個(前の位置のまま)", lost.len()),
-        );
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("選ぶ").clicked() {
-                self.editor.selection = lost.iter().copied().collect();
+        for (note, [pick, release, delete], ids) in groups {
+            if ids.is_empty() {
+                continue;
             }
-            if ui
-                .button("投影をやめる")
-                .on_hover_text("元とのつながりを切り、今の位置で固定した普通の線にする")
-                .clicked()
-            {
-                let mut s = sketch.clone();
-                s.adopt_solution(sol);
-                s.projections.retain(|p| !lost.contains(&p.entity));
-                out = Some(menu::set_fixed(&s, &lost, true));
-            }
-            if ui.button("削除").clicked() {
-                let mut s = sketch.clone();
-                s.adopt_solution(sol);
-                s.remove_entities(&lost);
-                self.editor.selection.retain(|id| !lost.contains(id));
-                out = Some(s);
-            }
-        });
-        ui.separator();
+            ui.colored_label(kmb_ui::theme::look(ui.ctx()).pal.inks.sketch_note, note);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(pick).clicked() {
+                    self.editor.selection = ids.iter().copied().collect();
+                }
+                if ui
+                    .button(release)
+                    .on_hover_text("元とのつながりを切り、今の位置で固定した普通の線にする")
+                    .clicked()
+                {
+                    let mut s = sketch.clone();
+                    s.adopt_solution(sol);
+                    s.projections.retain(|p| !ids.contains(&p.entity));
+                    out = Some(menu::set_fixed(&s, &ids, true));
+                }
+                if ui.button(delete).clicked() {
+                    let mut s = sketch.clone();
+                    s.adopt_solution(sol);
+                    s.remove_entities(&ids);
+                    self.editor.selection.retain(|id| !ids.contains(id));
+                    out = Some(s);
+                }
+            });
+            ui.separator();
+        }
         out
     }
 
@@ -1321,6 +1348,7 @@ impl FeatureEditor for SketchEditor {
                 underlay,
                 pictures: &pictures,
                 refs,
+                strayed: &strayed_in(host, entry),
                 sections,
                 bodies,
                 origins: &origins,
@@ -1470,8 +1498,9 @@ impl FeatureEditor for SketchEditor {
             );
             ui.separator();
         }
-        // 元が見つからない投影
-        if let Some(s) = self.lost_projections_panel(ui, &sketch, &solution) {
+        // 元に付いて行けない投影
+        let strayed = strayed_in(host, entry);
+        if let Some(s) = self.loose_projections_panel(ui, &sketch, &solution, &strayed) {
             return Some(to_value(s));
         }
         // 制御点のスプライン: 次数(既定は 5)

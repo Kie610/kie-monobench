@@ -765,20 +765,33 @@ fn end_order(
     (keep != swap).then_some(keep > swap)
 }
 
+/// 写した要素を元の形から取り直した時に、元の形と合わなかった物。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Refreshed {
+    /// 元の形が見つからない要素
+    pub lost: Vec<crate::EntityId>,
+    /// 元の形は見つかったが、端の点を分け合うほかの写した要素に合わせたので、元の形から離れた要素
+    pub strayed: Vec<crate::EntityId>,
+}
+
 /// 投影の固定目標と寸法を替え、更新前の形から近い解へ付いて行く。
 /// 形を保って解けなければ理由を返し、渡されたスケッチを変更しない。
 pub fn refresh_projections_with_values(
     sketch: &mut Sketch,
     refs: &[RefItem],
     values: &std::collections::HashMap<crate::ConstraintId, f64>,
-) -> Result<Vec<crate::EntityId>, String> {
+) -> Result<Refreshed, String> {
     let before = sketch.clone();
     let (lost, torn) = place_projections(sketch, refs);
     if let Err(reason) = crate::solver::follow_projection_targets(&before, sketch, values, &torn) {
         *sketch = before;
         return Err(reason);
     }
-    Ok(lost)
+    let strayed = torn.entities.into_iter().filter(|e| !lost.contains(e));
+    Ok(Refreshed {
+        strayed: strayed.collect(),
+        lost,
+    })
 }
 
 fn point_of(sketch: &Sketch, id: crate::EntityId) -> P2 {

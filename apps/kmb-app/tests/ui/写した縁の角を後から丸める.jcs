@@ -1,0 +1,35 @@
+# 面のスケッチに自動で写した縁の角を、元のボディの方で後から丸めると、角の点を分け合う縁の片方が元の辺から
+# 離れる。スケッチは止めずに注意を出し、スケッチを開くと離れた投影の数と、選ぶ・やめる・削除のボタンを出す。
+#! sample part
+#! size 1280x800
+pick f8:end
+expect ~"選んだ面:" exists
+run cad.sketch_on_face
+wait
+expect ~"元の辺から離れた投影" missing
+shot 丸める前
+click ~"✓  スケッチを終了"#1
+expect "スケッチの図" missing
+# 板のすぐ後ろへ戻して、角を丸める
+run cad.timeline.roll_back position=2
+wait
+click "等角"
+wait
+click "頂点"
+pick f8:side:e5|f8:side:e6
+run cad.fillet radius="3 mm"
+wait
+click ~OK
+wait
+run cad.timeline.roll_back
+wait
+shot 知らせ
+dclick "button:スケッチ5"#1
+wait
+shot 丸めた後
+expect ~"元の辺から離れた投影 1 個" exists
+click "離れた投影を選ぶ"
+shot 離れた投影を選んだ
+click "離れた投影を削除"
+wait
+expect ~"元の辺から離れた投影" missing
