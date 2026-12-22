@@ -1,19 +1,31 @@
-//! ボディを形のまま動かした機能の動き。動かす機能は、元のボディに付いた物(歯車の諸元など)を知らずに
+//! ボディを別の形として写した機能の動き。写す機能は、元のボディに付いた物(歯車の諸元など)を知らずに
 //! 動きだけを出し、付いた物の位置が要る側が、元のボディの値にこの動きを掛けて読む。
+//!
+//! 面の名前を変えずに置き直しただけの形(ボディの移動・部品の位置・出現)は、置き直した行列をカーネルが
+//! 覚えている([`kmb_core::Kernel::instance_of`])ので、この出力は要らない。面の名前を変えた写し
+//! (パターン・ミラー)は新しい形になり、元との位置の違いが形から分からないので、機能が出す。
 
-use kmb_core::kernel::{self as k, Matrix4, P3};
-use kmb_core::{FeatureId, Payload};
+use kmb_core::kernel::{self as k, IDENTITY, Matrix4, P3};
+use kmb_core::{FeatureId, Kernel, Payload, ShapeHandle};
 use serde::{Deserialize, Serialize};
 
-/// ボディの動きを入れる出力の名前。
-pub const BODY_MOVE_OUTPUT: &str = "body_move";
+/// ボディの出力 `slot`(`body` や写しの出力)の動きを入れる出力の名前。
+pub fn body_move_slot(slot: &str) -> String {
+    format!("body_move:{slot}")
+}
 
-/// ボディ `from` を回して平行に動かした(写した)形が、この機能の `body` であること。
+/// 形の元と、元からの置き方(置き直した形でなければ自分と単位行列)。
+pub(crate) fn base_of(kernel: &dyn Kernel, h: ShapeHandle) -> (ShapeHandle, Matrix4) {
+    kernel.instance_of(h).unwrap_or((h, IDENTITY))
+}
+
+/// ボディ `from` を動かして写した形であること。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BodyMove {
-    /// 動かした元のボディの機能(機能の欄に入っている番号)
+    /// 写した元のボディの機能(機能の欄に入っている番号)
     pub from: FeatureId,
-    /// 元のボディの点を動かした先へ移す行列(大きさと向きの手は変えない)
+    /// 元のボディの形の元(置き直す前の形)の点を、写した先へ移す行列。写した後に元のボディを部品として
+    /// 動かしても変わらないように、置き直す前の形から測る。裏返すこともある
     pub matrix: Matrix4,
 }
 
@@ -22,13 +34,16 @@ impl Payload for BodyMove {
 }
 
 impl BodyMove {
-    /// 点を動かした先。
-    pub fn point(&self, p: P3) -> P3 {
-        k::transform_point(&self.matrix, p)
+    /// ボディ `from` の今の形 `shape` を `m` で動かして写した時の動き。
+    pub fn of_copy(kernel: &dyn Kernel, from: FeatureId, shape: ShapeHandle, m: &Matrix4) -> Self {
+        BodyMove {
+            from,
+            matrix: k::mat_mul(m, &base_of(kernel, shape).1),
+        }
     }
+}
 
-    /// 向きを動かした先(平行に動かす分は掛けない)。
-    pub fn direction(&self, d: P3) -> P3 {
-        k::sub(self.point(d), self.point([0.0; 3]))
-    }
+/// 向き `d` を `m` で動かす(平行に動かす分は掛けない)。
+pub(crate) fn moved_direction(m: &Matrix4, d: P3) -> P3 {
+    k::sub(k::transform_point(m, d), k::transform_point(m, [0.0; 3]))
 }
