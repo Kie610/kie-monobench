@@ -8,4 +8,6 @@ pub(crate) mod render_ui;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]
+mod placed_looks_tests;
+#[cfg(test)]
 mod render_tests;

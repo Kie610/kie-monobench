@@ -434,11 +434,44 @@ fn occurrence_part(cx: &Context<'_>) -> Result<(u64, u64), String> {
         .ok_or_else(|| format!("部品「{name}」は出現ではありません"))
 }
 
-/// 独立した部品にする: 中の出現の機能(入れ子も)に、その時の形を写して持たせる。機能の番号は
-/// 変えないので、ジョイントや参照はそのまま。
+/// 独立させるボディ `bodies`(と今の面の名前)が元の部品から受け継いでいる外観(面の外観も)と材料を、
+/// そのボディに付ける変更(独立させた後も同じ見た目と重さのまま)。
+fn keep_looks(cx: &Context<'_>, bodies: &[(FeatureId, Vec<String>)]) -> Result<Vec<Edit>, String> {
+    use kmb_look::{appearance, material};
+    let data = cx.data;
+    let (before, shown) = (
+        appearance::of(data),
+        appearance::resolved(data, cx.registry),
+    );
+    let (own, used) = (material::of(data), material::resolved(data, cx.registry));
+    let (mut looks, mut materials) = (before.clone(), own.clone());
+    for (root, faces) in bodies {
+        let root = *root;
+        looks.set_body(root, shown.bodies.get(&root).map(String::as_str));
+        for (face, name) in shown.live_faces(data, root) {
+            // 元の部品の面を割った機能は、独立させた形にはもう関わらない
+            if before.face(root, face).is_none() && faces.contains(face) {
+                looks.set_face(root, face, Some(name), None);
+            }
+        }
+        materials.set(root, used.get(root));
+    }
+    let mut edits = Vec::new();
+    if looks != before {
+        edits.push(data.set_section(&looks)?);
+    }
+    if materials != own {
+        edits.push(data.set_section(&materials)?);
+    }
+    Ok(edits)
+}
+
+/// 独立した部品にする: 中の出現の機能(入れ子も)に、その時の形と、元の部品から受け継いでいた外観と
+/// 材料を写して持たせる。機能の番号は変えないので、ジョイントや参照はそのまま。
 pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
     let (id, _) = occurrence_part(cx)?;
     let mut edits = Vec::new();
+    let mut bodies = Vec::new();
     for root in cx.data.component_bodies(id) {
         let Some(mut o) = occurrence(cx.data, root) else {
             continue;
@@ -456,14 +489,19 @@ pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
         };
         let step = cx.kernel.export_step(&[h]).map_err(|e| e.to_string())?;
         let faces = cx.kernel.face_names(h).map_err(|e| e.to_string())?;
-        o.detached = Some(Detached { step, faces });
+        o.detached = Some(Detached {
+            step,
+            faces: faces.clone(),
+        });
         edits.push(Edit::SetData {
             id: root,
             data: serde_json::to_value(&o).map_err(|e| e.to_string())?,
         });
+        bodies.push((root, faces));
     }
+    edits.extend(keep_looks(cx, &bodies)?);
     let name = cx.data.component(id).map_or("", |c| c.name.as_str());
-    log::info!("部品「{name}」を独立させる(出現 {} 個)", edits.len());
+    log::info!("部品「{name}」を独立させる(出現 {} 個)", bodies.len());
     Ok(Outcome::Change {
         label: format!("部品「{name}」を独立した部品にする"),
         edits,

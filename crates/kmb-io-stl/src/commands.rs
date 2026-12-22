@@ -352,7 +352,7 @@ fn face_colors(
     id: FeatureId,
 ) -> std::collections::BTreeMap<String, (String, [u8; 3])> {
     let root = kmb_core::body_root(cx.data, cx.registry, id);
-    let looks = kmb_look::appearance::of(cx.data);
+    let looks = kmb_look::appearance::resolved(cx.data, cx.registry);
     looks
         .live_faces(cx.data, root)
         .filter_map(|(face, n)| {

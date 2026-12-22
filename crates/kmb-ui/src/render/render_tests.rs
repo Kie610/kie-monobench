@@ -414,7 +414,7 @@ fn module_settings_can_be_put_back_to_their_first_values() {
 }
 
 /// 幅 `w`・高さ `h` の一色 `rgb` の BMP(24 ビット。デカールの絵)。
-fn bmp(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+pub(super) fn bmp(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
     let row = (w * 3).div_ceil(4) * 4;
     let size = 54 + row * h;
     let mut b = Vec::with_capacity(size as usize);

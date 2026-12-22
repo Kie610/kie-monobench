@@ -558,3 +558,52 @@ fn a_thread_on_one_placed_plate_shows_on_every_placed_plate() {
         }
     }
 }
+
+/// 元の板の上の面を赤に、ボディをアルミにすると、置いた 2 つの板も 3MF に赤い面で書き、質量も
+/// アルミで数える(出現は元の部品の材料と色に従う)。
+#[test]
+fn placed_plates_take_the_face_color_and_the_material_of_the_part() {
+    let (mut t, hole, c) = holed_plate();
+    run(
+        &mut t,
+        PLACE_OCCURRENCE,
+        json!({"part": c, "count": 2}),
+        None,
+    );
+    let root = body_root(t.doc.data(), &t.reg, hole);
+    let top = t.face_facing(root, [0.0, 0.0, 1.0]);
+    let mut looks = kmb_look::appearance::of(t.doc.data());
+    looks.set_face(root, &top, Some("赤"), None);
+    let mut materials = kmb_look::material::of(t.doc.data());
+    materials.set(root, Some("アルミ"));
+    let ops = vec![
+        t.doc.data().section_op(&looks).unwrap(),
+        t.doc.data().section_op(&materials).unwrap(),
+    ];
+    t.doc.apply(Transaction::new("色と材料", ops)).unwrap();
+    t.recompute();
+    let out = kmb_io_stl::ExportCommands.run(kmb_io_stl::EXPORT_3MF, &t.cx());
+    let Some(Ok(Outcome::File { contents, .. })) = out else {
+        panic!("3MF を書けない");
+    };
+    let model = kmb_io_stl::threemf::unzip_part(&contents, "3D/3dmodel.model").unwrap();
+    let model = String::from_utf8(model).unwrap();
+    let red: Vec<usize> = model
+        .split("<object ")
+        .skip(1)
+        .map(|o| o.matches(" p1=").count())
+        .collect();
+    assert!(
+        red.len() == 3 && red[0] > 0 && red.iter().all(|n| *n == red[0]),
+        "赤い三角形の数: {red:?}"
+    );
+    let masses: Vec<f64> = kmb_asm::mass_rows(&t.cx())
+        .iter()
+        .filter(|r| r.kind == "部品")
+        .map(|r| r.value.mass)
+        .collect();
+    assert!(
+        masses.len() == 3 && masses.iter().all(|m| (m - masses[0]).abs() < 1e-6),
+        "{masses:?}"
+    );
+}

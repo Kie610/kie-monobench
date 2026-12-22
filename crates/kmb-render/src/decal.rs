@@ -40,13 +40,22 @@ pub struct DecalLook {
     pub image: Arc<DecalImage>,
     /// 置き方(絵の中身は持たない)
     pub place: kmb_look::decor::Decal,
+    /// 同じ部品を置いた場所のボディに出す時の、元の部品からの向きの違い([`Placed::turn`])。元の
+    /// 部品で決めた絵の上の向きを、部品と一緒に回す
+    pub turn: [V3; 3],
     /// 今の網から決めた面の平面([`DecalLook::fit`] の前は `None` で、貼らない)
     pub frame: Option<DecalFrame>,
 }
 
+/// 向きを変えない [`DecalLook::turn`]。
+const NO_TURN: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
 impl PartialEq for DecalLook {
     fn eq(&self, o: &Self) -> bool {
-        self.image.key == o.image.key && self.place == o.place && self.frame == o.frame
+        self.image.key == o.image.key
+            && self.place == o.place
+            && self.turn == o.turn
+            && self.frame == o.frame
     }
 }
 
@@ -100,6 +109,7 @@ impl DecalLook {
         DecalLook {
             image,
             place,
+            turn: NO_TURN,
             frame: None,
         }
     }
@@ -108,7 +118,7 @@ impl DecalLook {
     /// 向きが決まらなければ貼らない。
     pub fn fit(&self, mesh: &Mesh, face: usize) -> DecalLook {
         DecalLook {
-            frame: frame_of(mesh, face, &self.place),
+            frame: frame_of(mesh, face, &self.place, &self.turn),
             ..self.clone()
         }
     }
@@ -181,10 +191,13 @@ pub type Decals =
 
 /// 機能の出力(デカールの出力 [`kmb_look::decor::DECAL`] の値。タイムラインの順)から、面ごとの
 /// デカール。同じ面に 2 枚あれば後の機能の物(1 つの面に貼れるのは 1 枚)。`root_of` は面を選んだ
-/// ボディの機能から、ボディの最初の機能を引く。絵は `decode` で読み、読めない物は除く(ログに出す)。
+/// ボディの機能から、ボディの最初の機能を引く。`placed` は同じ部品を置いた場所のボディ([`placed`]。
+/// デカールがある時だけ聞く)で、元の部品の絵を、自分の絵が無い面に受け継ぐ。絵は `decode` で読み、
+/// 読めない物は除く(ログに出す)。
 pub fn decals_of<'a>(
     outputs: impl IntoIterator<Item = &'a kmb_core::Value>,
     root_of: impl Fn(kmb_core::FeatureId) -> kmb_core::FeatureId,
+    placed: impl FnOnce() -> Vec<Placed>,
     images: &DecalImages,
     decode: Decode<'_>,
 ) -> Decals {
@@ -205,7 +218,62 @@ pub fn decals_of<'a>(
             .or_default()
             .insert(place.face.clone(), DecalLook::new(img, place));
     }
+    if out.is_empty() {
+        return out;
+    }
+    for p in placed() {
+        for (face, d) in out.get(&p.of).cloned().unwrap_or_default() {
+            let here = DecalLook { turn: p.turn, ..d };
+            out.entry(p.body).or_default().entry(face).or_insert(here);
+        }
+    }
     out
+}
+
+/// 同じ部品を置いた場所のボディ 1 つ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// 置いたボディ(最初に作った機能)
+    pub body: kmb_core::FeatureId,
+    /// 元のボディ(最初に作った機能)
+    pub of: kmb_core::FeatureId,
+    /// 今の元のボディの向きから、置いたボディの向きへの回転(行の並び)
+    pub turn: [V3; 3],
+}
+
+/// 文書の、同じ部品を置いた場所のボディ([`kmb_look::appearance::placed_bodies`])と、元からの向きの
+/// 違い。`shown` は見えているボディの最後の機能と形。
+pub fn placed(
+    data: &kmb_core::DocumentData,
+    registry: &kmb_core::Registry,
+    kernel: &dyn kmb_core::Kernel,
+    shown: &[(kmb_core::FeatureId, kmb_core::ShapeHandle)],
+) -> Vec<Placed> {
+    use kmb_core::kernel::{IDENTITY, mat_mul, rigid_inverse};
+    let pairs = kmb_look::appearance::placed_bodies(data, registry);
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let at: std::collections::BTreeMap<_, _> = shown
+        .iter()
+        .filter_map(|&(id, h)| {
+            let (_, m) = kernel.instance_of(h)?;
+            Some((kmb_core::body_root(data, registry, id), m))
+        })
+        .collect();
+    // 置き直していないボディ(定義の座標のまま)は単位行列
+    let at = |b| at.get(&b).copied().unwrap_or(IDENTITY);
+    pairs
+        .into_iter()
+        .map(|(body, of)| {
+            let m = mat_mul(&at(body), &rigid_inverse(&at(of)));
+            Placed {
+                body,
+                of,
+                turn: std::array::from_fn(|r| std::array::from_fn(|c| m[r][c] as f32)),
+            }
+        })
+        .collect()
 }
 
 /// 面ごとの材質 `faces`(`mesh.face_names` の順。`None` はボディの材質 `body`)に、デカールを重ねる。
@@ -232,8 +300,13 @@ pub fn with_decals(
         .collect()
 }
 
-/// 面の平面と、絵の置き方から、投影の枠。
-fn frame_of(mesh: &Mesh, face: usize, d: &kmb_look::decor::Decal) -> Option<DecalFrame> {
+/// 面の平面と、絵の置き方と、元の部品からの向きの違い `turn` から、投影の枠。
+fn frame_of(
+    mesh: &Mesh,
+    face: usize,
+    d: &kmb_look::decor::Decal,
+    turn: &[V3; 3],
+) -> Option<DecalFrame> {
     let mut area = 0.0f32;
     let mut center = [0.0f32; 3];
     let mut normal = [0.0f32; 3];
@@ -256,11 +329,13 @@ fn frame_of(mesh: &Mesh, face: usize, d: &kmb_look::decor::Decal) -> Option<Deca
     }
     let center = scale(center, 1.0 / area);
     let n = normalize(normal);
-    // 絵の上: 世界の Z を面へ映した向き。面が上か下を向いていれば世界の Y
-    let world_up = if n[2].abs() > 0.9 {
-        [0.0, 1.0, 0.0]
+    // 絵の上: 元の部品の向きで、世界の Z を面へ映した向き。面が上か下を向いていれば世界の Y。
+    // 元の部品の世界の Y・Z は、ここでは `turn` の列
+    let axis = |c: usize| [turn[0][c], turn[1][c], turn[2][c]];
+    let world_up = if dot(axis(2), n).abs() > 0.9 {
+        axis(1)
     } else {
-        [0.0, 0.0, 1.0]
+        axis(2)
     };
     let up0 = normalize(sub(world_up, scale(n, dot(world_up, n))));
     let right0 = cross(up0, n);
