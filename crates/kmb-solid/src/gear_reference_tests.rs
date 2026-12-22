@@ -409,7 +409,7 @@ fn item_shape(t: &Bench, sketch: FeatureId, id: kmb_sketch::EntityId) -> Shape {
 
 /// 確かめること: 歯の辺を写した後で歯数を変えると、写した線は同じ名前の歯の辺にぴったり重なる。元の辺が
 /// 無くなった(歯が減った・歯元のまっすぐな線が要らなくなった)線は、別の歯へ移らず写した時の形のまま残り、
-/// 切れた参照として知らせる。
+/// 切れた参照として知らせる。45 枚では歯が大きく回り、まっすぐな線の向きが 90° より大きく変わる。
 #[test]
 fn projected_tooth_edges_follow_their_own_tooth_or_report() {
     if TestKernel::new().is_truck() {
@@ -418,7 +418,7 @@ fn projected_tooth_edges_follow_their_own_tooth_or_report() {
     let mut t = Bench::new(Gear::default());
     let (id, made) = project(&mut t, &["t3:tip", "t5:rneck", "t11:l0", "t13:root"]);
     let before: Vec<Shape> = made.iter().map(|(e, _)| item_shape(&t, id, *e)).collect();
-    for (z, lost) in [(20, vec![]), (12, vec!["t13:root"])] {
+    for (z, lost) in [(20, vec![]), (45, vec!["t5:rneck"]), (12, vec!["t13:root"])] {
         t.teeth(z);
         let warnings = t.warnings(id);
         assert_eq!(
@@ -467,4 +467,36 @@ fn projected_neighbours_that_part_stop_the_sketch_instead_of_bending() {
     for ((e, part), was) in made.iter().zip(&before) {
         assert!(same(&item_shape(&t, id, *e), was), "{part} が戻らない");
     }
+}
+
+/// 確かめること: 歯 1 枚の縁(歯形の両側・歯先・歯底・隅の丸み)を全部写した後で歯数を変えると、どの線も
+/// 同じ名前の辺にぴったり重なる。歯形を作る円弧の本数が減る歯数では、つながった線の一部だけ元の辺が無く
+/// なって形を保てないので、その線を言って止める。
+#[test]
+fn a_whole_projected_tooth_follows_or_names_the_edges_that_cannot() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は円の辺を返さない");
+    }
+    let mut t = Bench::new(Gear::default());
+    let flank = |side: char| (0..8).map(move |i| format!("t3:{side}{i}"));
+    let ends = ["tip", "root", "lfillet", "rfillet", "lneck", "rneck"].map(|p| format!("t3:{p}"));
+    let parts: Vec<String> = flank('l').chain(flank('r')).chain(ends).collect();
+    let (id, made) = project(
+        &mut t,
+        &parts.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    t.teeth(20);
+    assert!(t.warnings(id).is_empty(), "{:?}", t.warnings(id));
+    for (e, part) in &made {
+        let want = ref_shape(&tooth_ref(&t, part).unwrap());
+        let now = item_shape(&t, id, *e);
+        assert!(same(&now, &want), "{part}: {now:?}(望み {want:?})");
+    }
+    t.set_teeth(45);
+    t.report = t.doc.recompute(&t.reg, &*t.k);
+    let Some(FeatureStatus::Error { message, .. }) = t.report.feature(id) else {
+        panic!("{:?}", t.report.feature(id))
+    };
+    let (e, _) = made.iter().find(|(_, part)| part == "t3:l7").unwrap();
+    assert!(message.contains(&format!("{e}")), "{message}");
 }

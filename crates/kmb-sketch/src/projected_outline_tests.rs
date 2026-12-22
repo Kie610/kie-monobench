@@ -160,3 +160,81 @@ fn projected_line_ends_follow_the_corner_names_after_a_long_move() {
     };
     assert_eq!([at(a), at(b)], [[20.0, 0.0], [22.0, 0.0]]);
 }
+
+/// 写した線の向きが 90° より大きく変わり、一緒に写した円弧も同じ中心のまわりを回って大きくなる時(歯車の
+/// 歯数を変えた時の歯の辺)、写した物は元の形にぴったり重なり、写した円弧の端に付けて描いた線は長さと
+/// 向きを保って付いて行く。寸法と両立しなければ止める。
+#[test]
+fn projected_lines_and_arcs_that_turn_far_together_are_followed() {
+    let polar = |r: f64, deg: f64| [r * deg.to_radians().cos(), r * deg.to_radians().sin()];
+    let arc = |r: f64, from: f64, to: f64| RefItem {
+        source: ProjectionSource::Edge {
+            feature: BODY,
+            faces: ["top".into(), "tip".into()],
+        },
+        shape: RefShape::Circle {
+            center: [0.0, 0.0],
+            radius: r,
+            arc: Some((polar(r, from), polar(r, to))),
+        },
+    };
+    let flank = |r: f64, deg: f64| edge("top", "flank", polar(r, deg), polar(r + 2.0, deg));
+    for fits in [true, false] {
+        let mut s = Sketch::default();
+        let tip = s.add_projection(&arc(12.0, 80.0, 88.0));
+        let line = s.add_projection(&flank(9.0, 280.0));
+        let Some(&Entity::Arc { start, end, .. }) = s.entity(tip) else {
+            panic!()
+        };
+        let Some(&Entity::Line { a, b, .. }) = s.entity(line) else {
+            panic!()
+        };
+        let q = polar(12.0, 80.0);
+        let free = s.add_point(q[0], q[1] + 5.0);
+        let stem = s.add_line(start, free);
+        s.add_constraint(ConstraintKind::Vertical { line: stem });
+        let mut values: HashMap<_, _> = [(
+            s.add_constraint(ConstraintKind::Length {
+                line: stem,
+                value: "5 mm".into(),
+            }),
+            5.0,
+        )]
+        .into();
+        if !fits {
+            // 写した円弧の両端の間の寸法は、大きくなった円弧と両立しない
+            let gap = 2.0 * 12.0 * 4.0_f64.to_radians().sin();
+            let id = s.add_constraint(ConstraintKind::Distance {
+                a: start,
+                b: end,
+                value: format!("{gap} mm"),
+            });
+            values.insert(id, gap);
+        }
+        let before = s.clone();
+        let refs = [arc(35.0, 25.0, 27.5), flank(32.0, 87.0)];
+        let result = refresh_projections_with_values(&mut s, &refs, &values);
+        if !fits {
+            assert!(result.is_err());
+            assert_eq!(s, before, "止める時は入力を変えない");
+            continue;
+        }
+        assert_eq!(result, Ok(vec![]));
+        let foot = polar(35.0, 25.0);
+        for (id, want) in [
+            (start, foot),
+            (end, polar(35.0, 27.5)),
+            (a, polar(32.0, 87.0)),
+            (b, polar(34.0, 87.0)),
+            (free, [foot[0], foot[1] + 5.0]),
+        ] {
+            let Some(Entity::Point { x, y, .. }) = s.entity(id) else {
+                panic!()
+            };
+            assert!(
+                (x - want[0]).hypot(y - want[1]) < 1e-6,
+                "{id}: {x},{y} != {want:?}"
+            );
+        }
+    }
+}

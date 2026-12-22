@@ -482,19 +482,47 @@ pub fn flat_circle_refs(
 /// 同じ名前の辺・角が幾つもある。その時は、写した要素の今の位置にはっきり近い物へ当て、決まらなければ
 /// 切れた参照にする([`assign`])。
 pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::EntityId> {
+    place_projections(sketch, refs).0
+}
+
+/// 写した要素のうち、元の形の位置に置けなかった物。端の点を分け合う要素の行き先が食い違った(元の辺が
+/// となり合わなくなった・片方の元の辺だけが無くなった)時にできる。
+#[derive(Default)]
+pub(crate) struct Torn {
+    pub entities: BTreeSet<crate::EntityId>,
+    /// 食い違った端の点
+    pub points: BTreeSet<crate::EntityId>,
+}
+
+/// [`refresh_projections`] の中身。元の形が見つからなかった要素と、元の形の位置に置けなかった要素を返す。
+fn place_projections(sketch: &mut Sketch, refs: &[RefItem]) -> (Vec<crate::EntityId>, Torn) {
     let mut lost = Vec::new();
+    // 写した要素ごとの、点を置くべき位置(元の形が無ければ写した時の位置)
+    let mut wanted: Vec<(crate::EntityId, crate::EntityId, P2)> = Vec::new();
     // 位置で見分ける時は、ほかの写しが端の点を動かす前の位置で比べる(当てる形を先に全部決める)
     let matched = assign(sketch, refs);
+    for pr in &sketch.projections {
+        if !matched.contains_key(&pr.entity)
+            && let Some(e) = sketch.entity(pr.entity)
+        {
+            let ids = e.points().into_iter();
+            wanted.extend(ids.map(|id| (pr.entity, id, point_of(sketch, id))));
+        }
+    }
     for pr in sketch.projections.clone() {
         let Some(&item) = matched.get(&pr.entity) else {
             lost.push(pr.entity);
             continue;
         };
+        let mut place = |sketch: &mut Sketch, id: crate::EntityId, at: P2| {
+            sketch.set_point(id, at[0], at[1]);
+            wanted.push((pr.entity, id, at));
+        };
         let Some(entity) = sketch.entity(pr.entity).cloned() else {
             continue;
         };
         match (entity, item.shape) {
-            (Entity::Point { id, .. }, RefShape::Point(p)) => sketch.set_point(id, p[0], p[1]),
+            (Entity::Point { id, .. }, RefShape::Point(p)) => place(sketch, id, p),
             (Entity::Line { a, b, .. }, RefShape::Line(p, q)) => {
                 // 辺の向きが変わっても端が入れ替わらないよう、端の角の名前で当てる。名前で決まらない時
                 // だけ、今の位置に近い向きで当てる(線の向きに線の長さより大きく動くと、近さは両方の
@@ -508,8 +536,8 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
                 } else {
                     (q, p)
                 };
-                sketch.set_point(a, p[0], p[1]);
-                sketch.set_point(b, q[0], q[1]);
+                place(sketch, a, p);
+                place(sketch, b, q);
             }
             (
                 Entity::Circle { id, center, .. },
@@ -517,7 +545,7 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
                     center: c, radius, ..
                 },
             ) => {
-                sketch.set_point(center, c[0], c[1]);
+                place(sketch, center, c);
                 for e in &mut sketch.entities {
                     if let Entity::Circle {
                         id: i, radius: r, ..
@@ -538,14 +566,22 @@ pub fn refresh_projections(sketch: &mut Sketch, refs: &[RefItem]) -> Vec<crate::
                     ..
                 },
             ) => {
-                sketch.set_point(center, c[0], c[1]);
-                sketch.set_point(start, s[0], s[1]);
-                sketch.set_point(end, e[0], e[1]);
+                place(sketch, center, c);
+                place(sketch, start, s);
+                place(sketch, end, e);
             }
             _ => lost.push(pr.entity),
         }
     }
-    lost
+    let mut torn = Torn::default();
+    for (entity, point, at) in wanted {
+        let now = point_of(sketch, point);
+        if (now[0] - at[0]).hypot(now[1] - at[1]) > SAME_PLACE {
+            torn.entities.insert(entity);
+            torn.points.insert(point);
+        }
+    }
+    (lost, torn)
 }
 
 /// 同じ位置と見なす目印の点の間の距離(mm)
@@ -737,8 +773,8 @@ pub fn refresh_projections_with_values(
     values: &std::collections::HashMap<crate::ConstraintId, f64>,
 ) -> Result<Vec<crate::EntityId>, String> {
     let before = sketch.clone();
-    let lost = refresh_projections(sketch, refs);
-    if let Err(reason) = crate::solver::follow_projection_targets(&before, sketch, values) {
+    let (lost, torn) = place_projections(sketch, refs);
+    if let Err(reason) = crate::solver::follow_projection_targets(&before, sketch, values, &torn) {
         *sketch = before;
         return Err(reason);
     }

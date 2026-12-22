@@ -1365,11 +1365,13 @@ pub fn solve(
     Ok(finish(sketch, &sys, x, iterations))
 }
 
-/// 投影先の固定式の目標だけを替え、更新前の座標を初期値として使う。
+/// 投影先の固定式の目標だけを替え、更新前の座標を初期値として使う。`torn` は元の形の位置に置けなかった
+/// 写した要素で、その端の動きは元の形で決まった物と見なさず、形を保って動けるかを確かめる。
 pub(crate) fn follow_projection_targets(
     before: &Sketch,
     after: &mut Sketch,
     values: &HashMap<ConstraintId, f64>,
+    torn: &crate::reference::Torn,
 ) -> Result<(), String> {
     let point = |sketch: &Sketch, id| match sketch.entity(id) {
         Some(Entity::Point { x, y, .. }) => Some([*x, *y]),
@@ -1414,8 +1416,24 @@ pub(crate) fn follow_projection_targets(
             *target = *new;
         }
     }
-    let (x, _) = solve_values_preserving(&sys).map_err(|(x, iterations)| {
+    let mut settled = targets;
+    for v in torn.points.iter().filter_map(|id| sys.points.get(id)) {
+        settled.remove(&v.0);
+        settled.remove(&(v.0 + 1));
+    }
+    let (x, _) = solve_values_driven(&sys, &settled).map_err(|(x, iterations)| {
         let solution = finish(before, &sys, x, iterations);
+        let by_constraint = matches!(
+            &solution.status,
+            SolveStatus::Inconsistent { conflicting } if !conflicting.is_empty()
+        );
+        if !torn.entities.is_empty() && !by_constraint {
+            let ids: Vec<String> = torn.entities.iter().map(ToString::to_string).collect();
+            return format!(
+                "写した要素 {} は、端でつながる線と離れたか元の辺が無くなり、元の辺に付いて行けません。消して写し直してください",
+                ids.join(", ")
+            );
+        }
         inconsistency_reason(before, &solution).unwrap_or_else(|| {
             "投影元の動きに、前の形を保って付いて行けません。拘束と寸法を見直してください".into()
         })
