@@ -1,9 +1,10 @@
 //! 歯車の端の面の、歯の並びと軸。歯の番号で名前の付く辺と角は、歯数を変えると軸のまわりに動くので、
 //! 面に足す物(スケッチの原点・穴の位置の寸法・自動で写す縁)の基準には使わず、軸を使う。
 
-use crate::body_move::{BODY_MOVE_OUTPUT, BodyMove};
+use crate::body_move::{BodyMove, base_of, body_move_slot, moved_direction};
 use crate::gear::{GEAR_OUTPUT, GearKind, GearSpec};
-use kmb_core::{Context, EdgeInfo, FeatureId, InputRef, Payload, Plane, Value};
+use kmb_core::kernel::{self as k, Matrix4};
+use kmb_core::{Context, EdgeInfo, FeatureId, InputRef, Payload, Plane, ShapeHandle, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 歯車の歯が縁に並ぶ、軸に直角な面。
@@ -44,10 +45,12 @@ fn key(p: [f64; 2]) -> (i64, i64) {
 
 /// 機能 `feature` のボディの面 `face` が、諸元([`GEAR_OUTPUT`])を宣言した歯車の軸に直角で、縁に歯が
 /// 並んでいれば、その歯の辺と軸。歯の並びは、軸から同じ距離に歯数以上の角があることで見分ける(歯車の
-/// 後に穴などを足したボディの面でも分かる)。歯車を動かした・写したボディは、動き([`BodyMove`])を軸にも
-/// 掛けて見る。軸の無いラックは見ない。
+/// 後に穴などを足したボディの面でも分かる)。動かした・写したボディや、部品を置いた場所の面は、形を置き直した
+/// 行列([`kmb_core::Kernel::instance_of`])と写した動き([`BodyMove`])を軸にも掛けて見る。軸の無い
+/// ラックは見ない。
 pub fn gear_face(cx: &Context<'_>, feature: FeatureId, face: &str) -> Option<GearFace> {
-    let mut specs = gears_in(cx, feature, &mut BTreeMap::new());
+    let at = (feature, "body".to_string());
+    let mut specs = gears_in(cx, &at, &mut BTreeMap::new());
     specs.retain(|s| s.kind != GearKind::Rack);
     if specs.is_empty() {
         return None;
@@ -55,6 +58,8 @@ pub fn gear_face(cx: &Context<'_>, feature: FeatureId, face: &str) -> Option<Gea
     let Some(Value::Shape(body)) = cx.output(feature, "body") else {
         return None;
     };
+    let (_, pose) = base_of(&**cx.kernel, *body);
+    let specs: Vec<GearSpec> = specs.into_iter().map(|s| moved(s, &pose)).collect();
     let normal = cx
         .kernel
         .faces(*body)
@@ -83,56 +88,101 @@ pub fn gear_face(cx: &Context<'_>, feature: FeatureId, face: &str) -> Option<Gea
         })
 }
 
-/// 機能 `feature` のボディの元になった歯車の諸元(軸はそのボディの中での位置)。同じ機能へは何本もの道で
-/// 着くので(面のスケッチと、そこから足した形など)、求めた答えを `known` に置いて 1 度だけたどる。
+/// 機能の出力(機能と出力の名前)。
+type Slot = (FeatureId, String);
+
+/// 歯車の諸元を、軸を `m` で動かした物にする。
+fn moved(mut s: GearSpec, m: &Matrix4) -> GearSpec {
+    s.axis.origin = k::transform_point(m, s.axis.origin);
+    s.axis.direction = moved_direction(m, s.axis.direction);
+    s.axis.reference = moved_direction(m, s.axis.reference);
+    s
+}
+
+/// 出力 `at` の形の元と、元からの置き方。形でない出力(スケッチの輪郭など)は `None`。
+fn placed(cx: &Context<'_>, at: &Slot) -> Option<(ShapeHandle, Matrix4)> {
+    match cx.output(at.0, &at.1)? {
+        Value::Shape(h) => Some(base_of(&**cx.kernel, *h)),
+        _ => None,
+    }
+}
+
+/// 出力 `at` のボディの元になった歯車の諸元。軸は、`at` の形の元(部品の位置などで置き直す前の形)の中での
+/// 位置。同じ機能へは何本もの道で着くので(面のスケッチと、そこから足した形など)、求めた答えを `known` に
+/// 置いて 1 度だけたどる。
 fn gears_in(
     cx: &Context<'_>,
-    feature: FeatureId,
-    known: &mut BTreeMap<FeatureId, Vec<GearSpec>>,
+    at: &Slot,
+    known: &mut BTreeMap<Slot, Vec<GearSpec>>,
 ) -> Vec<GearSpec> {
-    if let Some(s) = known.get(&feature) {
+    if let Some(s) = known.get(at) {
         return s.clone();
     }
-    known.insert(feature, Vec::new());
-    // 読むボディは、文書に入っている番号の後に足した機能の形のことがあるので、再計算が読んだ形で見る
-    let read = |i: &InputRef| match cx.report.bodies.resolve(feature, i) {
-        InputRef::Output { feature, .. } => Some(feature),
-        _ => None,
-    };
+    known.insert(at.clone(), Vec::new());
+    let feature = at.0;
     let mut specs: Vec<GearSpec> = Vec::new();
     if let Some(v) = cx.output(feature, GEAR_OUTPUT) {
         specs.extend(GearSpec::from_value(v));
     } else if let Some(m) = cx
-        .output(feature, BODY_MOVE_OUTPUT)
+        .output(feature, &body_move_slot(&at.1))
         .and_then(BodyMove::from_value)
     {
-        let from = read(&InputRef::Output {
+        let from = InputRef::Output {
             feature: m.from,
             slot: "body".into(),
-        });
-        specs.extend(from.into_iter().flat_map(|f| gears_in(cx, f, known)));
-        for s in &mut specs {
-            s.axis.origin = m.point(s.axis.origin);
-            s.axis.direction = m.direction(s.axis.direction);
-            s.axis.reference = m.direction(s.axis.reference);
-        }
+        };
+        let from = read(cx, feature, &from).map(|f| gears_in(cx, &f, known));
+        specs.extend(from.into_iter().flatten().map(|s| moved(s, &m.matrix)));
     } else {
-        let inputs = cx
-            .data
-            .feature(feature)
-            .and_then(|f| cx.registry.instantiate(&f.type_id, &f.data)?.ok())
-            .and_then(|f| f.inputs().ok())
-            .unwrap_or_default();
-        for f in inputs.iter().filter_map(read) {
-            for s in gears_in(cx, f, known) {
+        let here = placed(cx, at).map(|(base, _)| base);
+        for f in sources(cx, at, here) {
+            let there = placed(cx, &f);
+            for s in gears_in(cx, &f, known) {
+                // 読んだ形を置き直しただけなら、元の形は同じ。形を変えたなら、読んだ位置で変えている
+                let s = match there {
+                    Some((base, m)) if Some(base) != here => moved(s, &m),
+                    _ => s,
+                };
                 if !specs.contains(&s) {
                     specs.push(s);
                 }
             }
         }
     }
-    known.insert(feature, specs.clone());
+    known.insert(at.clone(), specs.clone());
     specs
+}
+
+/// 機能 `reader` が入力 `input` として読む出力。読むボディは、文書に入っている番号の後に足した機能の形の
+/// ことがあるので、再計算が読んだ形で見る。
+fn read(cx: &Context<'_>, reader: FeatureId, input: &InputRef) -> Option<Slot> {
+    match cx.report.bodies.resolve(reader, input) {
+        InputRef::Output { feature, slot } => Some((feature, slot)),
+        _ => None,
+    }
+}
+
+/// 出力 `at`(形の元は `here`)を作るのに読んだ出力。同じボディの別の置き場所(出現)の形は、元のボディの
+/// 今の形を置き直した物なので、元のボディの形のうち、形の元が同じ物を挙げる。
+fn sources(cx: &Context<'_>, at: &Slot, here: Option<ShapeHandle>) -> Vec<Slot> {
+    let bodies = &cx.report.bodies;
+    let line = bodies.body_of(at.0).and_then(|b| bodies.line(b));
+    if let Some(of) = line.and_then(|l| l.of) {
+        let states = bodies.line(of).map_or(&[][..], |l| &l.states);
+        return states
+            .iter()
+            .rfind(|s| here.is_some() && placed(cx, s).map(|(base, _)| base) == here)
+            .cloned()
+            .into_iter()
+            .collect();
+    }
+    let inputs = cx
+        .data
+        .feature(at.0)
+        .and_then(|f| cx.registry.instantiate(&f.type_id, &f.data)?.ok())
+        .and_then(|f| f.inputs().ok())
+        .unwrap_or_default();
+    inputs.iter().filter_map(|i| read(cx, at.0, i)).collect()
 }
 
 /// 面の縁の辺 `edges` のうち、`plane` の原点を通る軸のまわりに歯が `count` 枚以上並ぶ縁。

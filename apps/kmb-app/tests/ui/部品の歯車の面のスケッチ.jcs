@@ -1,0 +1,29 @@
+# 部品として動かした歯車の面に作るスケッチの原点が、歯の角でなく歯車の軸になること。
+#! sample empty
+#! size 1280x800
+run cad.gear module=2 teeth=14 bore=8
+click ~OK
+expect "OK" missing
+click "全体表示"
+key Escape
+rclick "ボディ1"
+click "新しい部品にする"
+wait
+expect "部品1" exists
+click "ボディ1"
+run asm.move_part
+type "X 距離" 40
+type "Z 回転角" 10
+click ~OK
+expect "OK" missing
+click "全体表示"
+key Escape
+# 面だけを選ぶ(歯の多い面は、押した所の近くの角や辺が先に選ばれる)
+click "頂点"
+click "辺"
+pick f2:end
+expect ~"選んだ面:" exists
+run cad.sketch_on_face
+wait
+shot 面のスケッチ
+expect "label:原点" = "円の中心"

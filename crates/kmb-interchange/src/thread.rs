@@ -4,7 +4,8 @@
 //! 面は名前でなく円筒の幾何(軸・半径・軸の向きの範囲)で示す。後の機能で面の名前が分かれても、
 //! 同じ円筒が残っていれば付いていく。
 
-use kmb_core::kernel::{IDENTITY, Matrix4, mat_mul, rigid_inverse, transform_point};
+use crate::body_move::base_of;
+use kmb_core::kernel::{Matrix4, mat_mul, rigid_inverse, transform_point};
 use kmb_core::{FeatureId, Kernel, Payload, ShapeHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,11 +57,6 @@ pub type ShownBody = (FeatureId, ShapeHandle, FeatureId);
 
 /// ねじの印を出した機能 1 つ: その機能のボディの最初の機能・その機能が出した形・印。
 pub type MarkSource<'a> = (FeatureId, Option<ShapeHandle>, &'a ThreadMarks);
-
-/// 形の元と、元からの置き方(置き直した形でなければ自分と単位行列)。
-fn base_of(kernel: &dyn Kernel, h: ShapeHandle) -> (ShapeHandle, Matrix4) {
-    kernel.instance_of(h).unwrap_or((h, IDENTITY))
-}
 
 /// ボディ(最後の機能)ごとのねじの印。
 ///

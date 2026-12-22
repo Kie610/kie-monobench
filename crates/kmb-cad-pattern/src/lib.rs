@@ -19,8 +19,10 @@ pub use kmb_cad::plane::PlaneRef;
 use kmb_cad::*;
 use kmb_core::kernel::{self as k, P3};
 use kmb_core::{
-    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, RefKind, Registry, Value,
+    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Payload, RefKind, Registry,
+    Value,
 };
+use kmb_interchange::{BodyMove, body_move_slot};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -126,7 +128,8 @@ const COPIES: &str = "copies";
 /// `separate` でなければ、写しを元と足し合わせて 1 つのボディにする(ボディが 2 つ以上なら、
 /// それも足し合わせる)。`separate` なら元は残し、写し 1 をこの機能のボディにする。写しは
 /// どちらでも `copy.N` に出す(写しの順はボディごと、位置の順。写し 2 からは写しのボディの機能が読む)。
-/// 同じ写しを、元のボディと位置の番号でも出す([`body_copy_slot`])。
+/// 同じ写しを、元のボディと位置の番号でも出す([`body_copy_slot`])。写しの出力ごとに、元のボディからの
+/// 動き([`BodyMove`])も出す。
 fn copy_bodies(
     ctx: &EvalCtx<'_>,
     bodies: &[FeatureId],
@@ -146,6 +149,7 @@ fn copy_bodies(
         Ok(())
     };
     let mut copies = Vec::new();
+    let mut moves = Vec::new();
     let mut by_body = Outputs::new();
     for b in bodies {
         let src = body_of(ctx, *b)?;
@@ -156,8 +160,12 @@ fn copy_bodies(
             let copy = kernel
                 .transform(src, m, &format!("@{tag}.{}", i + 1))
                 .map_err(|e| EvalError::Kernel(format!("ボディを写せませんでした({e})")))?;
-            by_body.insert(body_copy_slot(*b, i + 1), Value::Shape(copy));
+            let slot = body_copy_slot(*b, i + 1);
+            let moved = BodyMove::of_copy(kernel, *b, src, m).to_value();
+            by_body.insert(body_move_slot(&slot), moved.clone());
+            by_body.insert(slot, Value::Shape(copy));
             copies.push(copy);
+            moves.push(moved);
         }
     }
     if separate && copies.is_empty() {
@@ -171,6 +179,13 @@ fn copy_bodies(
             add(&mut out, *h)?;
         }
         outputs.insert(copy_slot(i + 1), Value::Shape(*h));
+    }
+    // 足し合わせたボディは、元と写しの両方を持つので動きを出さない
+    if separate {
+        outputs.insert(body_move_slot("body"), moves[0].clone());
+    }
+    for (i, m) in moves.into_iter().enumerate() {
+        outputs.insert(body_move_slot(&copy_slot(i + 1)), m);
     }
     let body = out.ok_or_else(|| EvalError::InvalidData("写すボディを選んでください".into()))?;
     outputs.insert("body".to_string(), Value::Shape(body));
@@ -470,7 +485,7 @@ impl Misses {
         if !self.marks.is_empty() {
             out.insert(
                 kmb_interchange::THREAD_MARKS_OUTPUT.into(),
-                kmb_core::Payload::to_value(&kmb_interchange::ThreadMarks {
+                Payload::to_value(&kmb_interchange::ThreadMarks {
                     marks: self.marks.clone(),
                 }),
             );
@@ -494,10 +509,7 @@ impl Misses {
 /// 予告の形があれば出力に足す。
 fn with_preview(out: &mut Outputs, preview: Option<kmb_core::ToolPreview>) {
     if let Some(p) = preview {
-        out.insert(
-            kmb_core::TOOL_PREVIEW.into(),
-            kmb_core::Payload::to_value(&p),
-        );
+        out.insert(kmb_core::TOOL_PREVIEW.into(), Payload::to_value(&p));
     }
 }
 
@@ -515,7 +527,7 @@ fn outputs(body: kmb_core::ShapeHandle, parts: Vec<Recipe>) -> Outputs {
         ("body".to_string(), Value::Shape(body)),
         (
             "recipe".to_string(),
-            kmb_core::Payload::to_value(&Recipe::Many { parts }),
+            Payload::to_value(&Recipe::Many { parts }),
         ),
     ]
     .into()
