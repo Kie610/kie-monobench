@@ -33,15 +33,41 @@ enum Ask {
     Pair { picks: [Target; 2] },
 }
 
-/// 2 つ選んだ時に仕事へ持ち込む、選んだ物の網の形と選んだボディの網の写し。仕事を始める時に写し、
+/// 形そのものの値を 1 件聞く時の、聞く事と受け取った値。計測の窓と下の帯が 1 つずつ持つ。
+#[derive(Default)]
+pub(super) struct Reading {
+    pub key: Option<BodyKey>,
+    pub facts: Option<measure::Facts>,
+    /// 聞き終えたか(答えが無かった時も)
+    pub done: bool,
+}
+
+impl Reading {
+    /// 聞く事を `key` にする。前と違えば、受け取った値を捨てる。
+    fn ask(&mut self, key: Option<BodyKey>) {
+        if self.key != key {
+            *self = Self {
+                key,
+                ..Default::default()
+            };
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.key.is_some() && !self.done
+    }
+}
+
+/// 2 つ選んだ時に仕事へ持ち込む、選んだ物の網の形と選んだボディの稜線の写し。仕事を始める時に写し、
 /// 画面の場面を仕事へ持ち込まない(網の世代は鍵が決める)。
 pub(super) struct Copied {
     geos: [measure::Geo; 2],
-    meshes: Vec<(FeatureId, Mesh)>,
+    /// 稜線だけの網(辺を指す点を取り出すのに使う。三角は写さない)
+    edges: Vec<(FeatureId, Mesh)>,
 }
 
 impl BodyKey {
-    /// 2 つ選んだ時の鍵か(裏の計算を使わない時は、その場で [`measure::measure_exact`] に任せる)。
+    /// 2 つ選んだ時の鍵か(裏の計算を使わない時、窓は [`measure::measure_exact`] に任せる)。
     pub(super) fn is_pair(&self) -> bool {
         matches!(self.ask, Ask::Pair { .. })
     }
@@ -55,12 +81,21 @@ impl BodyKey {
             measure::resolve(scene, &picks[0])?,
             measure::resolve(scene, &picks[1])?,
         ];
-        let meshes = self
+        let edges = self
             .bodies
             .iter()
-            .map(|(f, _)| Some((*f, scene.mesh(*f)?.clone())))
+            .map(|(f, _)| {
+                let edges = scene.mesh(*f)?.edges.clone();
+                Some((
+                    *f,
+                    Mesh {
+                        edges,
+                        ..Default::default()
+                    },
+                ))
+            })
             .collect::<Option<_>>()?;
-        Some(Copied { geos, meshes })
+        Some(Copied { geos, edges })
     }
 
     /// カーネルに聞く。カーネルの呼び出しの区切りで中止を調べる。2 つ選んだ時は `copied` の網で
@@ -82,7 +117,7 @@ impl BodyKey {
             .map(|b| measure::Facts::Body(Box::new(b.with_face_area(kernel, shape, face))))),
             Ask::Edge { at } => Ok(measure::Facts::edge(kernel, shape, *at)),
             Ask::Pair { picks } => {
-                let Some(Copied { geos, meshes }) = copied else {
+                let Some(Copied { geos, edges }) = copied else {
                     return Ok(None);
                 };
                 let exact = measure::Exact {
@@ -93,10 +128,11 @@ impl BodyKey {
                     .and_then(|start| {
                         measure::refine(
                             &exact,
-                            meshes,
+                            edges,
                             [&picks[0], &picks[1]],
                             [&geos[0], &geos[1]],
                             start,
+                            &cancelled,
                         )
                     })
                     .map(|(d, p, q)| measure::Facts::Shortest(d, p, q)))
@@ -104,12 +140,15 @@ impl BodyKey {
         }
     }
 
-    /// 裏の計算を使わない時に、その場で聞く(2 つ選んだ時は聞かない)。
-    pub(super) fn read_now(&self, kernel: &dyn kmb_core::Kernel) -> Option<measure::Facts> {
-        if self.is_pair() {
-            return None;
-        }
-        self.read(kernel, None, || false).ok().flatten()
+    /// 裏の計算を使わない時に、その場で聞く。
+    pub(super) fn read_now(
+        &self,
+        kernel: &dyn kmb_core::Kernel,
+        scene: &(impl Meshes + ?Sized),
+    ) -> Option<measure::Facts> {
+        self.read(kernel, self.copy(scene).as_ref(), || false)
+            .ok()
+            .flatten()
     }
 }
 enum ReadError {
@@ -136,8 +175,7 @@ impl Workspace {
     /// 聞かない。
     pub(super) fn measure_key(&self) -> Option<BodyKey> {
         let m = self.cur.measure.as_ref()?;
-        let generation = self.cur.scene.generation();
-        if m.generation != generation {
+        if m.generation != self.cur.scene.generation() {
             return None;
         }
         let (features, ask) = match m.picks.as_slice() {
@@ -166,21 +204,27 @@ impl Workspace {
                     },
                 )
             }
-            // 2 つとも動かない点(頂点・円の中心)なら網の値が形の値
-            [a, b] if !(fixed(a) && fixed(b)) => {
-                let mut features = vec![feature_of(a)];
-                if feature_of(b) != features[0] {
-                    features.push(feature_of(b));
-                }
-                (
-                    features,
-                    Ask::Pair {
-                        picks: [a.clone(), b.clone()],
-                    },
-                )
-            }
+            [a, b] => return self.pair_key([a.clone(), b.clone()]),
             _ => return None,
         };
+        self.body_key(features, ask)
+    }
+
+    /// 選んだ 2 つの最短を詰める時に聞く事。2 つとも動かない点(頂点・円の中心)なら網の値が形の値なので
+    /// 聞かない。
+    pub(super) fn pair_key(&self, picks: [Target; 2]) -> Option<BodyKey> {
+        let [a, b] = &picks;
+        if fixed(a) && fixed(b) {
+            return None;
+        }
+        let mut features = vec![feature_of(a)];
+        if feature_of(b) != features[0] {
+            features.push(feature_of(b));
+        }
+        self.body_key(features, Ask::Pair { picks })
+    }
+
+    fn body_key(&self, features: Vec<FeatureId>, ask: Ask) -> Option<BodyKey> {
         let bodies = features
             .into_iter()
             .map(|feature| {
@@ -193,34 +237,53 @@ impl Workspace {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(BodyKey {
-            generation,
+            generation: self.cur.scene.generation(),
             bodies,
             ask,
         })
     }
 
     pub(super) fn measure_body_request(&mut self, key: Option<BodyKey>) -> Option<measure::Facts> {
+        let reading = &mut self.cur.measure.as_mut()?.reading;
+        reading.ask(key);
+        let facts = reading.facts.clone();
+        self.drop_unwanted_read();
+        facts
+    }
+
+    /// 走っている読み取りを、窓も帯も待っていなければやめさせる。
+    pub(super) fn drop_unwanted_read(&self) {
         if let Some(task) = &self.cur.measure_job
-            && Some(&task.key) != key.as_ref()
+            && !self.readings().any(|r| r.key.as_ref() == Some(&task.key))
         {
             task.control.cancel();
         }
-        let m = self.cur.measure.as_mut()?;
-        if m.body_key != key {
-            m.body_key = key;
-            m.body = None;
-            m.body_done = false;
-        }
-        m.body.clone()
     }
 
-    /// 測定中は操作の可否の判定でカーネルを待たず、モジュールの操作を一時的に無効にする。
+    /// 形そのものの値を待つ所(計測の窓、下の帯の順)。
+    fn readings(&self) -> impl Iterator<Item = &Reading> {
+        let window = self.cur.measure.as_ref().map(|m| &m.reading);
+        window
+            .into_iter()
+            .chain(self.cur.picked_pair.as_ref().map(PickedPair::reading))
+    }
+
+    fn readings_mut(&mut self) -> impl Iterator<Item = &mut Reading> {
+        let window = self.cur.measure.as_mut().map(|m| &mut m.reading);
+        window
+            .into_iter()
+            .chain(self.cur.picked_pair.as_mut().map(PickedPair::reading_mut))
+    }
+
+    /// 体積などの測定中は操作の可否の判定でカーネルを待たず、モジュールの操作を一時的に無効にする。
+    /// 2 つの最短は 1 回の問い合わせが短く、操作の判定を待たせないので無効にしない(2 つ選んで
+    /// すぐ操作を始められる)。
     pub(crate) fn measure_frozen_actions(&self) -> Option<Vec<kmb_core::Action>> {
         let task = self
             .cur
             .measure_job
             .as_ref()
-            .filter(|_| self.cur.work.is_recomputing())?;
+            .filter(|t| !t.key.is_pair() && self.cur.work.is_recomputing())?;
         let reason = self.win.t("view-measure-job-running");
         Some(
             task.actions
@@ -237,10 +300,9 @@ impl Workspace {
     /// 文書の変更で始める計算には、読み取り専用の扱いを持ち越さない。
     pub(crate) fn measure_document_changed(&mut self) {
         if let Some(m) = &mut self.cur.measure {
-            m.body_key = None;
-            m.body = None;
-            m.body_done = false;
+            m.reading = Reading::default();
         }
+        self.cur.picked_pair = None;
         if let Some(task) = &mut self.cur.measure_job {
             task.read_only = false;
             task.control.cancel();
@@ -252,16 +314,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(|task| task.read_only && task.source == *self.cur.work.doc().data())
     }
-    pub(super) fn cancel_measure_read(&mut self) {
-        if let Some(task) = &self.cur.measure_job {
-            task.control.cancel();
-        }
-    }
     pub(crate) fn measure_is_waiting(&self) -> bool {
         self.cur
             .measure
             .as_ref()
-            .is_some_and(|m| m.body_key.is_some() && !m.body_done)
+            .is_some_and(|m| m.reading.waiting())
     }
 
     /// 派生データを受け取り、次の読み取りがあれば、文書の計算の空いた所で始める。
@@ -271,54 +328,64 @@ impl Workspace {
                 .cur
                 .measure
                 .as_ref()
-                .is_some_and(|m| m.body_key.is_none())
+                .is_some_and(|m| m.reading.key.is_none())
             && self.measure_key().is_some()
         {
             self.measure_refresh();
         }
-        if self.cur.measure.is_none() {
-            self.cancel_measure_read();
-        }
+        self.drop_unwanted_read();
         if !self.cur.work.is_recomputing()
             && let Some(task) = self.cur.measure_job.take()
+            && !task.control.cancelled()
+            && task.source == *self.cur.work.doc().data()
         {
-            let current = self.cur.measure.as_ref().and_then(|m| m.body_key.as_ref());
-            if !task.control.cancelled()
-                && current == Some(&task.key)
-                && task.source == *self.cur.work.doc().data()
-            {
-                let result = task.receiver.try_recv().unwrap_or(Err(ReadError::Panicked));
-                let m = self.cur.measure.as_mut().expect("同じ要求がある");
-                m.body_done = true;
-                match result {
-                    Ok(body) => m.body = body,
-                    Err(e) => {
-                        let message = match e {
-                            ReadError::Kernel(e) => e.to_string(),
-                            ReadError::Panicked => {
-                                crate::window_state::Words::of(ctx).t("view-measure-job-failed")
-                            }
-                        };
+            let result = task.receiver.try_recv().unwrap_or(Err(ReadError::Panicked));
+            let window = self
+                .cur
+                .measure
+                .as_ref()
+                .is_some_and(|m| m.reading.key.as_ref() == Some(&task.key));
+            let facts = match result {
+                Ok(facts) => facts,
+                Err(e) => {
+                    let message = match e {
+                        ReadError::Kernel(e) => e.to_string(),
+                        ReadError::Panicked => {
+                            crate::window_state::Words::of(ctx).t("view-measure-job-failed")
+                        }
+                    };
+                    // 帯だけが待っていたなら「約」のまま残す(選んだだけで誤りの知らせを出さない)
+                    if window {
                         self.win.fail(Problem::new(ProblemKind::Compute, message));
+                    } else {
+                        log::warn!("下の帯の最小距離を詰められない: {message}");
                     }
+                    None
                 }
+            };
+            for r in self
+                .readings_mut()
+                .filter(|r| r.key.as_ref() == Some(&task.key))
+            {
+                r.done = true;
+                r.facts = facts.clone();
+            }
+            if window {
                 self.measure_refresh();
             }
         }
+        let next = self
+            .readings()
+            .find(|r| r.waiting())
+            .and_then(|r| r.key.clone());
         if !self.win.background || self.cur.work.is_recomputing() || self.cur.measure_job.is_some()
         {
-            if self.measure_is_waiting() {
+            if next.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             return;
         }
-        let Some(key) = self
-            .cur
-            .measure
-            .as_ref()
-            .filter(|m| !m.body_done)
-            .and_then(|m| m.body_key.clone())
-        else {
+        let Some(key) = next else {
             return;
         };
         if key.generation != self.cur.scene.generation()
@@ -347,7 +414,12 @@ impl Workspace {
             },
         );
         let after = self.scene_after(Some(read));
-        let actions = self.win.extensions.actions(&self.context());
+        // 操作を無効にする読み取りの間だけ、始める前に調べた操作を出す(`measure_frozen_actions`)
+        let actions = if key.is_pair() {
+            Vec::new()
+        } else {
+            self.win.extensions.actions(&self.context())
+        };
         let task = BodyReadTask {
             key,
             source: self.cur.work.doc().data().clone(),

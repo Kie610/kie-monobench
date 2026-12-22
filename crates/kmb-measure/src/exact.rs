@@ -67,25 +67,34 @@ impl Exact<'_> {
 /// 網で求めた最短 `start`(距離・a の点・b の点)を、形そのもので詰めた最短。カーネルが答えない時
 /// (対応していない・形が見つからない)と、詰めた値が網の値から表示の許容差より大きく離れる時
 /// (辺の指し違いなど)は `None`(呼ぶ側は網の値を使う)。2 つとも動かない点なら詰めない。
+/// 求める回ごとに `cancelled` を調べ、やめるなら `None`。
 pub fn refine(
     exact: &Exact<'_>,
     scene: &(impl Meshes + ?Sized),
     picks: [&Target; 2],
     geos: [&Geo; 2],
     start: (f64, P, P),
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<(f64, P, P)> {
     let a = exact.side(scene, picks[0], geos[0])?;
     let b = exact.side(scene, picks[1], geos[1])?;
     if matches!((&a, &b), (Side::Fixed(_), Side::Fixed(_))) {
         return None;
     }
-    let found = descend(exact, &a, &b, start.1).ok()?;
+    let found = descend(exact, &a, &b, start.1, cancelled).ok()??;
     (found.0 <= start.0 + 2.0 * MESH_TOLERANCE + 1e-6
         && found.0 >= start.0 - 2.0 * MESH_TOLERANCE - 1e-6)
         .then_some(found)
 }
 
-fn descend(exact: &Exact<'_>, a: &Side, b: &Side, from: P) -> Result<(f64, P, P), KernelError> {
+/// やめるよう頼まれたら `None`。
+fn descend(
+    exact: &Exact<'_>,
+    a: &Side,
+    b: &Side,
+    from: P,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<(f64, P, P)>, KernelError> {
     // a の上の点 p から b のいちばん近い点 q、q から a のいちばん近い点を 1 回とする
     let round = |p: P| -> Result<(P, P, f64), KernelError> {
         let q = exact.project(b, p)?;
@@ -96,6 +105,9 @@ fn descend(exact: &Exact<'_>, a: &Side, b: &Side, from: P) -> Result<(f64, P, P)
     let (mut p, mut q, mut d) = round(p0)?;
     let mut last_step: Option<P> = None;
     for i in 0..ROUNDS {
+        if cancelled() {
+            return Ok(None);
+        }
         let (mut p1, mut q1, mut d1) = round(p)?;
         let step = sub(p1, p);
         let moved = len(step);
@@ -122,5 +134,5 @@ fn descend(exact: &Exact<'_>, a: &Side, b: &Side, from: P) -> Result<(f64, P, P)
             break;
         }
     }
-    Ok((d, p, q))
+    Ok(Some((d, p, q)))
 }

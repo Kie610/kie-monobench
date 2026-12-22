@@ -188,6 +188,8 @@ pub(crate) struct DocState {
     pub(crate) hidden_now: HashSet<FeatureId>,
     /// 測る道具(開いている時だけ)
     pub(crate) measure: Option<measure_ui::Measure>,
+    /// 3D のビューで 2 つ選んでいる時の、下の帯の最小距離
+    pub(crate) picked_pair: Option<measure_ui::PickedPair>,
     pub(crate) measure_job: Option<measure_ui::BodyReadTask>,
     /// 断面で切って見る平面(開いている時だけ。M48)
     pub(crate) section: Option<section_ui::SectionView>,
@@ -336,6 +338,7 @@ impl DocState {
             view_saved: Default::default(),
             hidden_now: HashSet::new(),
             measure: None,
+            picked_pair: None,
             measure_job: None,
             section: None,
             section_before: None,

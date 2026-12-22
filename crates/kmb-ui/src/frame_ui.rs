@@ -329,6 +329,11 @@ impl Workspace {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let info = self.selection_info();
+            // 詰めるのは次の描画から始まる(選んだ後にマウスを動かさなくても進むように)
+            if self.picked_distance_is_waiting() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(16));
+            }
             // 右の端(単位・選んだ物の数値・修飾キー)を先に置き、左の案内は残りの幅に収める
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // 今の文書の長さの単位(候補 19)。押すと設定の「単位」を開く

@@ -1,5 +1,6 @@
 //! 画面の試験: 測る道具で球と平らな面を選ぶと、最短は表示用の網でなく形そのもので詰めた値になり、
 //! 精度の注が消える。裏の計算を使う設定では、受け取るまで網の値と注を出し、受け取ったら差し替える。
+//! 測る道具を開かずに 2 つ選んだ時の、下の帯の最小距離も同じ値になる。
 
 use crate::Workspace;
 use crate::measure::{self, Basis, Target};
@@ -168,4 +169,141 @@ fn in_the_background_the_mesh_value_is_replaced_by_the_true_shortest() {
         }
     }
     assert_eq!(shortest_row(&ws), ("2.000 mm".to_string(), false));
+}
+
+/// 測る道具を開かずに、3D のビューで 2 つの面を選ぶ。
+fn select(ws: &mut Workspace, picks: &[Target]) {
+    for (i, t) in picks.iter().enumerate() {
+        let Target::Face(p) = t else {
+            unreachable!("面")
+        };
+        ws.pick_hit(
+            Some(crate::design::select_ui::Hit::Face(p.clone())),
+            i > 0,
+            false,
+        );
+    }
+}
+
+/// 裏の読み取りが終わるまで進める。
+fn settle(ws: &mut Workspace) {
+    let ctx = egui::Context::default();
+    for _ in 0..20 {
+        ws.measure_tick(&ctx);
+        ws.wait();
+        if ws.cur.measure_job.is_none() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn the_status_bar_shows_the_same_shortest_as_the_measure_panel() {
+    let mut ws = Workspace::new(sphere_and_plate(), None, kmb_bundle::modules());
+    ws.wait();
+    let picks = picks(&ws);
+    assert_mesh_is_off(&ws, &picks);
+    select(&mut ws, &picks);
+    assert_eq!(ws.selection_info().unwrap(), "2 面 | 最小距離: 2.000 mm");
+}
+
+#[test]
+fn in_the_background_the_status_bar_shows_an_approximate_value_until_the_true_shortest_arrives() {
+    let mut ws = Workspace::open(sphere_and_plate(), None, true, kmb_bundle::modules());
+    ws.wait();
+    let picks = picks(&ws);
+    select(&mut ws, &picks);
+    // 受け取るまでは網の値に「約」が付く。待たせず、操作も止めない
+    let before = ws.selection_info().unwrap();
+    assert!(before.starts_with("2 面 | 最小距離: 約 2.0"), "{before}");
+    let ready = |ws: &Workspace| ws.actions().iter().filter(|a| a.disabled.is_none()).count();
+    let usable = ready(&ws);
+    assert!(usable > 0);
+    ws.measure_tick(&egui::Context::default());
+    assert!(ws.cur.measure_job.is_some(), "裏で詰め始める");
+    assert_eq!(ready(&ws), usable, "詰める間も操作を始められる");
+    settle(&mut ws);
+    assert_eq!(ws.selection_info().unwrap(), "2 面 | 最小距離: 2.000 mm");
+    // 計測の窓を開いても、窓と帯の値がそろう
+    ws.toggle_measure();
+    settle(&mut ws);
+    assert_eq!(shortest_row(&ws), ("2.000 mm".to_string(), false));
+    assert_eq!(ws.selection_info().unwrap(), "2 面 | 最小距離: 2.000 mm");
+    ws.toggle_measure();
+    // 選びを変えたら古い値を使わない(1 つにすると距離を出さず、選び直すと測り直す)
+    select(&mut ws, &picks[..1]);
+    assert!(!ws.selection_info().unwrap().contains("最小距離"));
+    select(&mut ws, &picks);
+    assert!(ws.selection_info().unwrap().contains("約 "));
+}
+
+#[test]
+fn the_status_bar_refines_without_any_further_input() {
+    let mut ws = Workspace::open(sphere_and_plate(), None, true, kmb_bundle::modules());
+    ws.wait();
+    let picks = picks(&ws);
+    select(&mut ws, &picks);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([1280.0, 800.0])
+        .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
+    // 入力が無くても、描き直しの頼みだけで詰めた値まで進む(頼みが途切れたら窓は止まる)
+    let shown = |h: &egui_kittest::Harness<'_, Workspace>| {
+        egui_kittest::kittest::Queryable::query_by_label(h, "2 面 | 最小距離: 2.000 mm").is_some()
+    };
+    let began = std::time::Instant::now();
+    while !shown(&h) {
+        assert!(h.ctx.has_requested_repaint(), "描き直しを頼む");
+        assert!(began.elapsed().as_secs() < 60, "詰めた値が帯に出ない");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.step();
+    }
+}
+
+#[test]
+fn the_status_bar_measures_a_curved_edge_on_the_true_shape() {
+    // 穴の縁の円と、板の外の角
+    let mut ws = Workspace::new(
+        kmb_samples::reference_part().doc,
+        None,
+        kmb_bundle::modules(),
+    );
+    ws.wait();
+    let edges = ws.scene_edges().to_vec();
+    let corner = [0.0, 0.0, 10.0];
+    let (feature, round) = edges
+        .iter()
+        .flat_map(|(f, l)| l.iter().map(move |e| (*f, e)))
+        .find(|(_, e)| {
+            e.arc
+                .is_some_and(|a| (a.sweep.abs() - std::f64::consts::TAU).abs() < 1e-6)
+                && (e.a[2] - 10.0).abs() < 1e-6
+        })
+        .expect("上の面の穴の縁");
+    let arc = round.arc.unwrap();
+    let want = {
+        let d = [corner[0] - arc.center[0], corner[1] - arc.center[1]];
+        d[0].hypot(d[1]) - arc.radius
+    };
+    ws.cur.picked_edges = vec![kmb_core::EdgePick {
+        feature,
+        faces: round.faces.clone(),
+    }];
+    let vertex = ws
+        .cur
+        .vertex_cache
+        .iter()
+        .flat_map(|(_, l)| l)
+        .find(|v| {
+            kmb_core::kernel::sub(v.at, corner)
+                .iter()
+                .all(|d| d.abs() < 1e-6)
+        })
+        .expect("板の角")
+        .name
+        .clone();
+    ws.cur.picked_vertices = vec![kmb_core::VertexPick { feature, vertex }];
+    assert_eq!(
+        ws.selection_info().unwrap(),
+        format!("1 頂点 1 辺 | 最小距離: {}", measure::mm(want))
+    );
 }
