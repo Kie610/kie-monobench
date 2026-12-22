@@ -45,12 +45,6 @@ fn samples(shape: &Shape, n: usize) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// 点 `p` から、細かく取った元の点 `on` までの最短。尖った継ぎ目のそばでも確かな値にするため、
-/// 折れ線で近似する最寄りの点は使わない(点の間隔は約 0.05 mm で、距離 2 mm での誤差は 1e-3 mm 未満)。
-fn gap(on: &[[f64; 2]], p: [f64; 2]) -> f64 {
-    on.iter().map(|q| dist(*q, p)).fold(f64::INFINITY, f64::min)
-}
-
 #[test]
 fn a_closed_spline_with_a_corner_at_its_seam_offsets_to_closed_outlines_on_both_sides() {
     let d = 2.0;
@@ -58,7 +52,7 @@ fn a_closed_spline_with_a_corner_at_its_seam_offsets_to_closed_outlines_on_both_
         (0..16).map(|k| (k & 1 > 0, k & 2 > 0, k & 4 > 0, k & 8 > 0))
     {
         let (mut s, id) = teardrop(control, shared);
-        let original = samples(&s.shape(id).unwrap(), 2000);
+        let original = s.shape(id).unwrap();
         let (made, why) = s.offset_corners_why(&[id], d, "2 mm", outward, round);
         let case = format!("control {control} shared {shared} round {round} outward {outward}");
         assert!(why.is_none(), "{case}: {why:?}");
@@ -76,7 +70,7 @@ fn a_closed_spline_with_a_corner_at_its_seam_offsets_to_closed_outlines_on_both_
         // どこも元から距離より近づかず(内側のはみ出しが無い)、角の外は距離どおり
         for m in &made {
             for p in samples(&s.shape(*m).unwrap(), 200) {
-                let gap = gap(&original, p);
+                let gap = original.closest(p).1;
                 assert!(gap > d - 0.03, "{case}: {p:?} は元から {gap}");
                 if p[0] > 6.0 {
                     assert!((gap - d).abs() < 0.03, "{case}: {p:?} は元から {gap}");
@@ -84,7 +78,7 @@ fn a_closed_spline_with_a_corner_at_its_seam_offsets_to_closed_outlines_on_both_
             }
         }
         // 外へなら外側、内へなら内側を通る
-        let tip = original
+        let tip = samples(&original, 2000)
             .iter()
             .map(|p| p[0])
             .fold(f64::NEG_INFINITY, f64::max);
