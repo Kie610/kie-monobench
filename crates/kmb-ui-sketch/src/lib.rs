@@ -125,7 +125,15 @@ impl SketchEditor {
             let kernel = host.kernel.as_ref();
             let (base, _) =
                 kmb_sketch::face_plane(kernel, *h, face, &kmb_sketch::FaceOrigin::World).ok()?;
-            let spots = kmb_sketch::face_spots(kernel, *h, face);
+            let mut spots = kmb_sketch::face_spots(kernel, *h, face);
+            // 歯車の歯が並ぶ面は、角のほかに軸も選べる
+            let cx = kmb_core::Context::new(host.data, host.report, host.registry, host.kernel);
+            if let Some(gear) = kmb_interchange::gear_face(&cx, *feature, face) {
+                let axis = kmb_sketch::gear_origin(&gear);
+                if !axis.origin.is_world() && !spots.contains(&axis) {
+                    spots.push(axis);
+                }
+            }
             self.origins = Some((key, FaceOrigins { base, spots }));
         }
         self.origins.as_ref().map(|(_, o)| o.clone())

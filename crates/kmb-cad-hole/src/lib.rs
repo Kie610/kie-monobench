@@ -1149,7 +1149,17 @@ fn hole_on_face(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         "constraints": []
     });
     let plane = k::Plane::from_point_normal(face.point, face.normal);
-    edge_dimensions(cx, pick.feature, &pick.face, &plane, 1, at, &mut sketch);
+    let sized = edge_dimensions(cx, pick.feature, &pick.face, &plane, 1, at, &mut sketch);
+    // 歯車の面で寸法を付ける縁が無ければ、軸からの位置で置く(歯車の中心を動かすとついてくる)
+    if !sized
+        && let Some((faces, center)) =
+            kmb_interchange::gear_face(cx, pick.feature, &pick.face).and_then(|g| g.center)
+    {
+        let c = plane.to_local(center);
+        sketch["plane"]["origin"] = json!({"at": "center", "faces": faces});
+        sketch["entities"][0]["x"] = json!(round(local[0] - c[0]));
+        sketch["entities"][0]["y"] = json!(round(local[1] - c[1]));
+    }
     let mut hole = json!({
         "target": pick.feature.0,
         "sketch": {"$new": 0},
@@ -1568,8 +1578,9 @@ impl Extension for HoleCommands {
 /// 穴の中心(スケッチの点 `point`、平面の座標 `at`)から、面の縁のうち近い 2 本(平行でないもの)
 /// までの距離を、位置のスケッチの寸法にする。縁はスケッチに写した線(投影)として置くので、
 /// 板の幅などを変えると穴が縁についてくる。
-/// 既に写してある縁はそれを使う。縁がまっすぐでなければ何もしない。`feature` と `face` は
-/// スケッチを置いた面(穴より前のボディ)。
+/// 既に写してある縁はそれを使う。縁がまっすぐでなければ何もしない。歯車の歯の縁は、歯数を変えると
+/// 軸のまわりに動いて穴を引いてしまうので使わない。`feature` と `face` はスケッチを置いた面(穴より前の
+/// ボディ)。寸法を付けたかを返す。
 fn edge_dimensions(
     cx: &Context<'_>,
     feature: FeatureId,
@@ -1578,10 +1589,11 @@ fn edge_dimensions(
     point: u64,
     at: [f64; 2],
     sketch: &mut serde_json::Value,
-) {
+) -> bool {
     let Some(kmb_core::Value::Shape(body)) = cx.output(feature, "body") else {
-        return;
+        return false;
     };
+    let gear = kmb_interchange::gear_face(cx, feature, face);
     // 面の縁のまっすぐな辺(スケッチの平面の座標)と、穴の中心からの距離
     // (距離, 端, 端, 両側の面)
     type Near = (f64, [f64; 2], [f64; 2], [String; 2]);
@@ -1591,6 +1603,7 @@ fn edge_dimensions(
         .unwrap_or_default()
         .into_iter()
         .filter(|e| e.arc.is_none() && e.faces.iter().any(|f| f == face))
+        .filter(|e| gear.as_ref().is_none_or(|g| !g.is_tooth(&e.faces)))
         .filter_map(|e| {
             let (a, b) = (plane.to_local(e.a), plane.to_local(e.b));
             let d = [b[0] - a[0], b[1] - a[1]];
@@ -1605,7 +1618,7 @@ fn edge_dimensions(
         .collect();
     edges.sort_by(|x, y| x.0.total_cmp(&y.0));
     let Some(first) = edges.first().cloned() else {
-        return;
+        return false;
     };
     let unit = |a: [f64; 2], b: [f64; 2]| {
         let l = (b[0] - a[0]).hypot(b[1] - a[1]);
@@ -1628,6 +1641,7 @@ fn edge_dimensions(
     for key in ["entities", "constraints", "projections"] {
         obj.entry(key).or_insert_with(|| json!([]));
     }
+    let mut sized = false;
     for (dist, a, b, faces) in std::iter::once(&first).chain(second) {
         if *dist < 1e-6 {
             continue;
@@ -1671,7 +1685,9 @@ fn edge_dimensions(
                 "line": line,
                 "value": format!("{} mm", round(*dist)),
             }));
+        sized = true;
     }
+    sized
 }
 
 /// 穴の中心が吸い付く点: 面のまっすぐな辺の端と中点、面の内側の縁(既存の穴やボス)の中心、
