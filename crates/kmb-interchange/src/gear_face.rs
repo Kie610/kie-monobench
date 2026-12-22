@@ -1,8 +1,9 @@
 //! 歯車の端の面の、歯の並びと軸。歯の番号で名前の付く辺と角は、歯数を変えると軸のまわりに動くので、
 //! 面に足す物(スケッチの原点・穴の位置の寸法・自動で写す縁)の基準には使わず、軸を使う。
 
+use crate::body_move::{BODY_MOVE_OUTPUT, BodyMove};
 use crate::gear::{GEAR_OUTPUT, GearKind, GearSpec};
-use kmb_core::{Context, EdgeInfo, FeatureId, Payload, Plane, Value};
+use kmb_core::{Context, EdgeInfo, FeatureId, InputRef, Payload, Plane, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 歯車の歯が縁に並ぶ、軸に直角な面。
@@ -43,16 +44,11 @@ fn key(p: [f64; 2]) -> (i64, i64) {
 
 /// 機能 `feature` のボディの面 `face` が、諸元([`GEAR_OUTPUT`])を宣言した歯車の軸に直角で、縁に歯が
 /// 並んでいれば、その歯の辺と軸。歯の並びは、軸から同じ距離に歯数以上の角があることで見分ける(歯車の
-/// 後に穴などを足したボディの面でも分かる)。歯車を後から動かしたボディと、軸の無いラックは見ない。
+/// 後に穴などを足したボディの面でも分かる)。歯車を動かした・写したボディは、動き([`BodyMove`])を軸にも
+/// 掛けて見る。軸の無いラックは見ない。
 pub fn gear_face(cx: &Context<'_>, feature: FeatureId, face: &str) -> Option<GearFace> {
-    let specs: Vec<GearSpec> = cx
-        .data
-        .features
-        .iter()
-        .filter(|f| !f.suppressed)
-        .filter_map(|f| GearSpec::from_value(cx.output(f.id, GEAR_OUTPUT)?))
-        .filter(|s| s.kind != GearKind::Rack)
-        .collect();
+    let mut specs = gears_in(cx, feature, &mut BTreeMap::new());
+    specs.retain(|s| s.kind != GearKind::Rack);
     if specs.is_empty() {
         return None;
     }
@@ -78,9 +74,65 @@ pub fn gear_face(cx: &Context<'_>, feature: FeatureId, face: &str) -> Option<Gea
             (0..3).map(|i| d[i] * normal[i]).sum::<f64>().abs() > 1.0 - 1e-9
         })
         .find_map(|s| {
-            let plane = Plane::from_point_normal(s.axis.origin, s.axis.direction);
+            // 軸の通る点を原点にする(`from_point_normal` の原点は世界の原点を写した点)
+            let plane = Plane {
+                origin: s.axis.origin,
+                ..Plane::from_point_normal(s.axis.origin, s.axis.direction)
+            };
             teeth_around(&edges, &plane, s.teeth)
         })
+}
+
+/// 機能 `feature` のボディの元になった歯車の諸元(軸はそのボディの中での位置)。同じ機能へは何本もの道で
+/// 着くので(面のスケッチと、そこから足した形など)、求めた答えを `known` に置いて 1 度だけたどる。
+fn gears_in(
+    cx: &Context<'_>,
+    feature: FeatureId,
+    known: &mut BTreeMap<FeatureId, Vec<GearSpec>>,
+) -> Vec<GearSpec> {
+    if let Some(s) = known.get(&feature) {
+        return s.clone();
+    }
+    known.insert(feature, Vec::new());
+    // 読むボディは、文書に入っている番号の後に足した機能の形のことがあるので、再計算が読んだ形で見る
+    let read = |i: &InputRef| match cx.report.bodies.resolve(feature, i) {
+        InputRef::Output { feature, .. } => Some(feature),
+        _ => None,
+    };
+    let mut specs: Vec<GearSpec> = Vec::new();
+    if let Some(v) = cx.output(feature, GEAR_OUTPUT) {
+        specs.extend(GearSpec::from_value(v));
+    } else if let Some(m) = cx
+        .output(feature, BODY_MOVE_OUTPUT)
+        .and_then(BodyMove::from_value)
+    {
+        let from = read(&InputRef::Output {
+            feature: m.from,
+            slot: "body".into(),
+        });
+        specs.extend(from.into_iter().flat_map(|f| gears_in(cx, f, known)));
+        for s in &mut specs {
+            s.axis.origin = m.point(s.axis.origin);
+            s.axis.direction = m.direction(s.axis.direction);
+            s.axis.reference = m.direction(s.axis.reference);
+        }
+    } else {
+        let inputs = cx
+            .data
+            .feature(feature)
+            .and_then(|f| cx.registry.instantiate(&f.type_id, &f.data)?.ok())
+            .and_then(|f| f.inputs().ok())
+            .unwrap_or_default();
+        for f in inputs.iter().filter_map(read) {
+            for s in gears_in(cx, f, known) {
+                if !specs.contains(&s) {
+                    specs.push(s);
+                }
+            }
+        }
+    }
+    known.insert(feature, specs.clone());
+    specs
 }
 
 /// 面の縁の辺 `edges` のうち、`plane` の原点を通る軸のまわりに歯が `count` 枚以上並ぶ縁。

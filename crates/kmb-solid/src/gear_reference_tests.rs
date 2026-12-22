@@ -1,11 +1,12 @@
 //! 歯車の面に付けた物が、歯数を変えた後も同じ所に残る試験。確かめること: 歯車の端の面にあけた穴が
 //! (面をクリックしてあけた物も、面のスケッチの点にあけた物も)歯数を増やしても減らしても消えず、軸から
 //! 同じ所にあること。歯の辺を写したスケッチが、歯数を変えると同じ名前の歯の辺に付いて行き、その歯が
-//! 無くなれば別の辺へ移らずに知らせること。
+//! 無くなれば別の辺へ移らずに知らせること。「移動/コピー」で動かした・写した歯車の面でも穴が残ること。
 
 use super::tests::{TestKernel, assert_ok, close, registry};
 use crate::*;
 use kmb_cad_gear::{GEAR, GEAR_BODY, Gear, GearBody};
+use kmb_core::kernel::{self as k, Matrix4};
 use kmb_core::{
     Context, Document, Extension, FacePick, FeatureId, FeatureStatus, Kernel, Op, Outcome, Payload,
     Profile, RecomputeReport, ShapeHandle, Transaction, Value,
@@ -23,6 +24,9 @@ struct Bench {
     report: RecomputeReport,
     outline: FeatureId,
     gear: FeatureId,
+    /// 面を選ぶボディの機能(歯車のボディか、それを動かした・写した機能)と、歯車から見たその位置
+    on: FeatureId,
+    pose: Matrix4,
 }
 
 const WIDTH: f64 = 5.0;
@@ -60,9 +64,36 @@ impl Bench {
             report: RecomputeReport::default(),
             outline,
             gear,
+            on: gear,
+            pose: k::IDENTITY,
         };
         t.recompute();
         t
+    }
+
+    /// 今のボディを、傾いた軸まわりに回して写し、その写しを平行に動かす。
+    fn moved(mut self) -> Self {
+        let (at, axis, by) = ([3.0, -2.0, 1.0], [1.0, 2.0, 0.5], [30.0, -12.0, 7.0]);
+        let turn = json!({"body": self.on.0, "mode": "rotate", "origin": at, "axis": axis,
+            "angle": "35 deg", "copy": true});
+        let shift = json!({"body": {"$new": 0}, "x": "30 mm", "y": "-12 mm", "z": "7 mm"});
+        let edits = [turn, shift].map(|data| kmb_core::Edit::Insert {
+            type_id: kmb_cad_modify::MOVE.into(),
+            name: "移動".into(),
+            data,
+        });
+        self.on = self.doc.apply_edits("移動", edits.into()).unwrap()[1];
+        self.recompute();
+        self.pose = k::mat_mul(
+            &k::translation(by),
+            &k::rotation(at, axis, 35f64.to_radians()),
+        );
+        self
+    }
+
+    /// 歯車の上の端の面の点(歯車の座標)の、動かした後の世界座標。
+    fn world(&self, p: [f64; 2]) -> [f64; 3] {
+        k::transform_point(&self.pose, [p[0], p[1], WIDTH])
     }
 
     fn recompute(&mut self) {
@@ -85,10 +116,10 @@ impl Bench {
         self.doc.apply(Transaction::new("歯数", vec![op])).unwrap();
     }
 
-    /// 歯車の上の端の面。
+    /// 歯車の上の端の面(動かした・写した歯車なら、そのボディの面)。
     fn top(&self) -> FacePick {
         FacePick {
-            feature: self.gear,
+            feature: self.on,
             face: format!("f{}:end", self.gear.0),
         }
     }
@@ -150,13 +181,15 @@ impl Bench {
         assert!(close(got, want, 1e-3), "{what}: 体積 {got}(望み {want})");
         // 位置は穴の壁の網の点で見る(truck は円の辺を返さない)
         let mesh = self.k.mesh(self.body(hole), 0.01).unwrap();
+        let back = k::rigid_inverse(&self.pose);
         let wall: Vec<[f64; 2]> = mesh
             .triangles
             .iter()
             .zip(&mesh.triangle_faces)
             .filter(|(_, f)| mesh.face_names[**f as usize].starts_with(&format!("f{}:", hole.0)))
             .flat_map(|(t, _)| t.map(|i| mesh.positions[i as usize]))
-            .map(|p| [f64::from(p[0]), f64::from(p[1])])
+            .map(|p| k::transform_point(&back, p.map(f64::from)))
+            .map(|p| [p[0], p[1]])
             .collect();
         let on = |p: &[f64; 2], c: &[f64; 2]| ((p[0] - c[0]).hypot(p[1] - c[1]) - 1.0).abs() < 0.02;
         for p in &wall {
@@ -174,39 +207,36 @@ impl Bench {
 /// 14 枚から増やす・減らす。
 const COUNTS: [u32; 2] = [20, 12];
 
+/// 歯車の端の面をクリックして穴をあけ、同じ穴を足してから、歯数を `counts` に変えて穴の位置を見る。
+fn check_clicked_holes(mut t: Bench, counts: &[u32], what: &str) {
+    let holes = kmb_cad_hole::HoleCommands;
+    let at = [[3.3, 4.4], [-4.4, 3.3]];
+    let [first, second] = at.map(|p| json!({"point": t.world(p), "diameter": 2.0}));
+    let added = t.run(&holes, kmb_cad_hole::HOLE_ON_FACE, first, None);
+    let (sketch, hole) = (added[0], added[1]);
+    let point = json!({"point": second["point"]});
+    t.run(&holes, kmb_cad_hole::HOLE_ADD, point, Some(hole));
+    t.check_holes(hole, &at, &format!("{what} 14 枚"));
+    for z in counts {
+        t.teeth(*z);
+        t.check_holes(hole, &at, &format!("{what} {z} 枚"));
+        assert!(t.warnings(sketch).is_empty(), "{:?}", t.warnings(sketch));
+    }
+}
+
 /// 確かめること: 歯車の端の面をクリックしてあけた穴と、後から足した同じ穴は、歯数を増やしても減らしても
 /// クリックした所(軸から 5.5 mm)に残り、穴のスケッチに切れた参照の知らせが出ない。歯の縁が円弧だけでなく
 /// まっすぐな線でできたつめ車でも同じ。
 #[test]
 fn holes_clicked_on_a_gear_stay_after_the_teeth_change() {
-    let ratchet = Gear {
-        kind: kmb_interchange::GearKind::Ratchet,
-        ..Default::default()
-    };
-    for (gear, counts) in [(Gear::default(), &COUNTS[..1]), (ratchet, &COUNTS[..])] {
-        let kind = gear.kind;
-        let mut t = Bench::new(gear);
-        let holes = kmb_cad_hole::HoleCommands;
-        let at = [[3.3, 4.4], [-4.4, 3.3]];
-        let [first, second] = at.map(|p| json!({"point": [p[0], p[1], WIDTH], "diameter": 2.0}));
-        let added = t.run(&holes, kmb_cad_hole::HOLE_ON_FACE, first, None);
-        let (sketch, hole) = (added[0], added[1]);
-        let point = json!({"point": second["point"]});
-        t.run(&holes, kmb_cad_hole::HOLE_ADD, point, Some(hole));
-        t.check_holes(hole, &at, &format!("{kind:?} 14 枚"));
-        for z in counts {
-            t.teeth(*z);
-            t.check_holes(hole, &at, &format!("{kind:?} {z} 枚"));
-            assert!(t.warnings(sketch).is_empty(), "{:?}", t.warnings(sketch));
-        }
+    for (gear, counts) in [(Gear::default(), &COUNTS[..1]), (ratchet(), &COUNTS[..])] {
+        let what = format!("{:?}", gear.kind);
+        check_clicked_holes(Bench::new(gear), counts, &what);
     }
 }
 
-/// 確かめること: 歯車の端の面にスケッチを作り(面の縁を写す既定の設定のまま)、点を置いてあけた穴も、
-/// 歯数を変えて同じ所に残る。歯の角を原点にすると穴は歯と一緒に回って面の外へ出る。
-#[test]
-fn a_hole_on_a_sketch_on_a_gear_stays_after_the_teeth_change() {
-    let mut t = Bench::new(Gear::default());
+/// 歯車の端の面にスケッチを作り(面の縁を写す既定の設定のまま)、点を置いてあけた穴の位置を、歯数を変えて見る。
+fn check_sketched_hole(mut t: Bench, what: &str) {
     let at = [3.3, 4.4];
     let id = t.run(
         &kmb_sketch::SketchCommands::default(),
@@ -217,7 +247,7 @@ fn a_hole_on_a_sketch_on_a_gear_stays_after_the_teeth_change() {
     let mut s: Sketch =
         serde_json::from_value(t.doc.data().feature(id).unwrap().data.clone()).unwrap();
     let plane = plane_of(&t, &s);
-    let local = plane.to_local([at[0], at[1], WIDTH]);
+    let local = plane.to_local(t.world(at));
     let p = s.add_point(local[0], local[1]);
     t.doc
         .apply(Transaction::new(
@@ -238,26 +268,67 @@ fn a_hole_on_a_sketch_on_a_gear_stays_after_the_teeth_change() {
                 data: serde_json::to_value(Hole {
                     points: vec![kmb_core::PointId(p.0)],
                     diameter: "2 mm".into(),
-                    ..Hole::new(t.gear, id)
+                    ..Hole::new(t.on, id)
                 })
                 .unwrap(),
             }],
         )
         .unwrap()[0];
     t.recompute();
-    t.check_holes(hole, &[at], "14 枚");
+    t.check_holes(hole, &[at], &format!("{what} 14 枚"));
     for z in COUNTS {
         t.teeth(z);
-        t.check_holes(hole, &[at], &format!("{z} 枚"));
+        t.check_holes(hole, &[at], &format!("{what} {z} 枚"));
         assert!(t.warnings(id).is_empty(), "{:?}", t.warnings(id));
     }
+}
+
+/// 確かめること: 歯車の端の面のスケッチの点にあけた穴も、歯数を変えて同じ所に残る。歯の角を原点にすると
+/// 穴は歯と一緒に回って面の外へ出る。
+#[test]
+fn a_hole_on_a_sketch_on_a_gear_stays_after_the_teeth_change() {
+    check_sketched_hole(Bench::new(Gear::default()), "動かさない歯車");
+}
+
+/// 縁の辺が少なく、再計算の軽いつめ車。
+fn ratchet() -> Gear {
+    Gear {
+        kind: kmb_interchange::GearKind::Ratchet,
+        ..Default::default()
+    }
+}
+
+/// 確かめること: 「移動/コピー」で傾いた軸まわりに回した写しを、さらに平行に動かした歯車の面でも、
+/// スケッチの点にあけた穴が、歯数を変えて歯車から見て同じ所に残る。
+#[test]
+fn a_hole_on_a_sketch_on_a_moved_gear_stays_after_the_teeth_change() {
+    check_sketched_hole(Bench::new(ratchet()).moved(), "動かしたつめ車");
+}
+
+/// 確かめること: 動かした歯車の面をクリックしてあけた穴も同じ。
+#[test]
+fn holes_clicked_on_a_moved_gear_stay_after_the_teeth_change() {
+    let t = Bench::new(ratchet()).moved();
+    check_clicked_holes(t, &COUNTS[..1], "動かしたつめ車");
+}
+
+/// 確かめること: 輪郭の欄で中心を世界の原点からずらした歯車の面のスケッチの点にあけた穴も同じ。
+#[test]
+fn a_hole_on_a_sketch_on_an_off_center_gear_stays_after_the_teeth_change() {
+    let mut t = Bench::new(Gear {
+        x: "25 mm".into(),
+        y: "-10 mm".into(),
+        ..ratchet()
+    });
+    t.pose = k::translation([25.0, -10.0, 0.0]);
+    check_sketched_hole(t, "中心をずらしたつめ車");
 }
 
 fn plane_of(t: &Bench, s: &Sketch) -> kmb_core::Plane {
     let kmb_sketch::SketchPlane::Face { face, origin, .. } = &s.plane else {
         panic!("面のスケッチでない: {:?}", s.plane);
     };
-    kmb_sketch::face_plane(&*t.k, t.body(t.gear), face, origin)
+    kmb_sketch::face_plane(&*t.k, t.body(t.on), face, origin)
         .unwrap()
         .0
 }

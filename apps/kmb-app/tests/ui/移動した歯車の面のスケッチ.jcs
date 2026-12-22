@@ -1,0 +1,24 @@
+# 「移動/コピー」で動かした歯車の面に作るスケッチの原点が、歯の角でなく歯車の軸になること。
+#! sample empty
+#! size 1280x800
+run cad.gear module=2 teeth=14 bore=8
+click ~OK
+expect "OK" missing
+click "全体表示"
+key Escape
+# ボディが 1 つなので、動かすボディは入っている
+key M
+type "X 距離" 40
+type "Y 距離" -15
+click ~OK
+expect "OK" missing
+click "全体表示"
+# 面だけを選ぶ(歯の多い面は、押した所の近くの角や辺が先に選ばれる)
+click "頂点"
+click "辺"
+pick f2:end
+expect ~"選んだ面:" exists
+run cad.sketch_on_face
+wait
+shot 面のスケッチ
+expect "label:原点" = "円の中心"

@@ -5,8 +5,10 @@
 use kmb_cad::*;
 use kmb_core::kernel::{self as k, P3};
 use kmb_core::{
-    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, RefKind, Registry, Value,
+    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Payload, RefKind, Registry,
+    Value,
 };
+use kmb_interchange::{BODY_MOVE_OUTPUT, BodyMove};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -210,7 +212,15 @@ impl Feature for MoveBody {
             },
             self.mode
         );
-        Ok([("body".to_string(), Value::Shape(h))].into())
+        let moved = BodyMove {
+            from: self.body,
+            matrix: m,
+        };
+        Ok([
+            ("body".to_string(), Value::Shape(h)),
+            (BODY_MOVE_OUTPUT.to_string(), moved.to_value()),
+        ]
+        .into())
     }
 
     fn rename_param(&self, old: &str, new: &str) -> Result<Option<serde_json::Value>, EvalError> {
