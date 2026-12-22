@@ -620,6 +620,29 @@ pub fn sweep(c: Pt, s: Pt, e: Pt, x: &[f64]) -> f64 {
 }
 
 impl Trait {
+    /// 性質が使う変数。
+    pub fn vars(&self, out: &mut Vec<usize>) {
+        let mut pts = |ps: &[Pt]| ps.iter().for_each(|p| pt_vars(*p, out));
+        match self {
+            Trait::Side(a, b, c) | Trait::Sweep(a, b, c) => pts(&[*a, *b, *c]),
+            Trait::DotSign(a, b, c, d) | Trait::CrossSign(a, b, c, d) => pts(&[*a, *b, *c, *d]),
+            Trait::Direction(a, b) => pts(&[*a, *b]),
+            Trait::EllipseSweep(c, ma, mi, s, e) => pts(&[*c, *ma, *mi, *s, *e]),
+            Trait::Positive(i) => out.push(*i),
+            Trait::TangentDot(a, at_a, b, at_b) => {
+                a.vars(out);
+                b.vars(out);
+                at_a.vars(out);
+                at_b.vars(out);
+            }
+            Trait::Inside(ca, ra, cb, rb) => {
+                pts(&[*ca, *cb]);
+                radius_vars(*ra, out);
+                radius_vars(*rb, out);
+            }
+        }
+    }
+
     /// 符号を持つ性質の値(正規化した量)。開きと向きは `None`。
     pub fn signed(&self, x: &[f64]) -> Option<f64> {
         let norm = |a: Pt, b: Pt, c: Pt, d: Pt| {
@@ -1068,20 +1091,56 @@ impl Near<'_> {
 
 /// 寸法の値などで解く。まず一度に解き、形の性質が変わったら少しずつ解き直す。
 pub fn solve_values(sys: &System) -> (Vec<f64>, usize) {
-    let (x, iterations, _) = values_following(sys, None);
+    let (x, iterations, _) = values_following(&sys.equations, &sys.traits, &sys.x0, None);
     (x, iterations)
 }
 
 /// [`solve_values`] を、変数ごとの重み `weight` を付けて(重みの小さい変数ほど動かさずに)解く。
 /// 寸法の値を変えた時に、先に描いた所を据えるのに使う。
 pub fn solve_values_weighted(sys: &System, weight: &[f64]) -> (Vec<f64>, usize) {
-    let (x, iterations, _) = values_following(sys, Some(weight));
+    let (x, iterations, _) = values_following(&sys.equations, &sys.traits, &sys.x0, Some(weight));
     (x, iterations)
 }
 
-/// 初期値から形を保って追える解だけを返す。追えなければ、一度に解いた候補と歩数を返す。
-pub fn solve_values_preserving(sys: &System) -> Result<(Vec<f64>, usize), (Vec<f64>, usize)> {
-    let (x, iterations, kept) = values_following(sys, None);
+/// 固定の式([`Residual::Value`])の目標が動いた `sys` を、残りの変数がそれに形を保って付いて行けるように
+/// 解く。付いて行けなければ、一度に解いた候補と歩数を返す。`settled` は、行き先が外の形でぴったり決まって
+/// いる変数(変数の番号 → 行き先)。
+///
+/// `settled` だけで決まる形は、解き方が選ぶ物ではない。向きが大きく変わっても裏返りとは見なさず、式は
+/// 行き先でだけ確かめる。少しずつ運ぶ途中の位置は行き先への直線の上にあり、回って動く円弧の両端などは
+/// 途中では中心から同じ距離にならないので、途中でも式を求めると、行き先で成り立つ形まで解けなくなる。
+pub fn solve_values_driven(
+    sys: &System,
+    settled: &BTreeMap<usize, f64>,
+) -> Result<(Vec<f64>, usize), (Vec<f64>, usize)> {
+    let mut there = sys.x0.clone();
+    for (&v, &to) in settled {
+        there[v] = to;
+    }
+    let mut vs = vec![];
+    let mut decided = |vars: &dyn Fn(&mut Vec<usize>)| {
+        vs.clear();
+        vars(&mut vs);
+        vs.iter().all(|v| settled.contains_key(v))
+    };
+    let eqs: Vec<_> = sys
+        .equations
+        .iter()
+        .filter(|(_, r)| {
+            // 行き先を与える式と、行き先で成り立たない式(解けない理由になる)は残す
+            matches!(r, Residual::Value(..))
+                || !decided(&|out| r.vars(out))
+                || r.eval(&there).abs() > RESIDUAL_OK
+        })
+        .cloned()
+        .collect();
+    let traits: Vec<_> = sys
+        .traits
+        .iter()
+        .filter(|t| !decided(&|out| t.vars(out)))
+        .cloned()
+        .collect();
+    let (x, iterations, kept) = values_following(&eqs, &traits, &sys.x0, None);
     if kept {
         Ok((x, iterations))
     } else {
@@ -1089,22 +1148,25 @@ pub fn solve_values_preserving(sys: &System) -> Result<(Vec<f64>, usize), (Vec<f
     }
 }
 
-fn values_following(sys: &System, weight: Option<&[f64]>) -> (Vec<f64>, usize, bool) {
-    let eqs = &sys.equations;
-    let x0 = &sys.x0;
-    let (x1, f1, mut iterations) = newton(eqs, x0.clone(), None, None, weight);
-    if max_abs(&f1) <= RESIDUAL_OK && shape_kept(&sys.traits, x0, &x1, 0.0) {
+fn values_following(
+    eqs: &[(Option<ConstraintId>, Residual)],
+    traits: &[Trait],
+    x0: &[f64],
+    weight: Option<&[f64]>,
+) -> (Vec<f64>, usize, bool) {
+    let (x1, f1, mut iterations) = newton(eqs, x0.to_vec(), None, None, weight);
+    if max_abs(&f1) <= RESIDUAL_OK && shape_kept(traits, x0, &x1, 0.0) {
         return (x1, iterations, true);
     }
     // 保存されている位置の残差 f0 を、(1 - t) f0 として t = 0 → 1 で 0 へ近づける
     let f0 = residuals(eqs, x0);
-    let (mut x, mut t, mut h) = (x0.clone(), 0.0_f64, 0.25_f64);
+    let (mut x, mut t, mut h) = (x0.to_vec(), 0.0_f64, 0.25_f64);
     while t < 1.0 {
         let tn = (t + h).min(1.0);
         let shift = &f0 * (1.0 - tn);
         let (xn, fnext, k) = newton(eqs, x.clone(), Some(&shift), None, weight);
         iterations += k;
-        if max_abs(&fnext) <= RESIDUAL_OK && shape_kept(&sys.traits, &x, &xn, 0.0) {
+        if max_abs(&fnext) <= RESIDUAL_OK && shape_kept(traits, &x, &xn, 0.0) {
             x = xn;
             t = tn;
             h = (h * 2.0).min(0.5);
