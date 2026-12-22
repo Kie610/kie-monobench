@@ -207,49 +207,10 @@ pub(crate) fn shape_bounds(shape: &Shape) -> Option<[P2; 2]> {
         .then_some(bounds)
 }
 
-/// 折れ線で得たパラメータを、曲線の式の上の距離で詰める。
-/// 接線と点への向きが直角になる所を探し、距離が増える一歩は小さくする。
+/// 点 `p` に最も近い曲線上の点・そこでの接線・距離。
 pub(crate) fn closest_on_shape(shape: &Shape, p: P2) -> (P2, P2, f64) {
-    let (lo, hi) = shape.domain();
-    let (mut t, _) = shape.closest(p);
-    let distance = |t| len(sub(shape.at(t), p));
-    let mut best = distance(t);
-    for _ in 0..24 {
-        let [at, first, second] = shape.ders(t);
-        let toward = sub(at, p);
-        let derivative = dot(first, first) + dot(toward, second);
-        if derivative.abs() < 1e-300 {
-            break;
-        }
-        let mut step = (-dot(toward, first) / derivative).clamp(-(hi - lo) / 4.0, (hi - lo) / 4.0);
-        let mut next = t;
-        for _ in 0..16 {
-            let trial = if shape.closed() {
-                lo + (t + step - lo).rem_euclid(hi - lo)
-            } else {
-                (t + step).clamp(lo, hi)
-            };
-            if distance(trial) <= best {
-                next = trial;
-                break;
-            }
-            step *= 0.5;
-        }
-        if next == t {
-            break;
-        }
-        t = next;
-        best = distance(t);
-    }
-    if !shape.closed() {
-        for end in [lo, hi] {
-            if distance(end) < best {
-                t = end;
-                best = distance(t);
-            }
-        }
-    }
-    (shape.at(t), shape.tangent(t), best)
+    let (t, d) = shape.closest(p);
+    (shape.at(t), shape.tangent(t), d)
 }
 
 /// 短軸の端の位置: 中心 `center` と長軸の端 `major` の楕円で、点 `p` を通る大きさの短軸

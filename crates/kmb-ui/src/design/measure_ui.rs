@@ -10,7 +10,9 @@ use crate::measure::{self, Basis, Report, Target};
 use crate::view3d::{self, Pick};
 use egui::{Color32, Pos2, Rect};
 
+mod bar;
 mod job;
+pub(crate) use bar::PickedPair;
 pub(crate) use job::BodyReadTask;
 
 /// 測る道具の状態。
@@ -30,9 +32,8 @@ pub struct Measure {
     basis: Basis,
     /// 値を書いた時の文書の長さの単位(変わったら書き直す)
     unit: kmb_core::LengthUnit,
-    body_key: Option<job::BodyKey>,
-    body: Option<measure::Facts>,
-    body_done: bool,
+    /// カーネルに聞く形そのものの値
+    reading: job::Reading,
 }
 
 impl Workspace {
@@ -44,7 +45,7 @@ impl Workspace {
     /// 測る道具を開く・閉じる。開く時に選んでいた面は、そのまま測る物にする。
     pub fn toggle_measure(&mut self) {
         if self.cur.measure.take().is_some() {
-            self.cancel_measure_read();
+            self.drop_unwanted_read();
             return;
         }
         self.cur.gesture = None;
@@ -76,7 +77,12 @@ impl Workspace {
         let (body, exact) = if self.win.background {
             (self.measure_body_request(key), false)
         } else {
-            (key.as_ref().and_then(|k| k.read_now(kernel.as_ref())), true)
+            (
+                key.as_ref()
+                    .filter(|k| !k.is_pair())
+                    .and_then(|k| k.read_now(kernel.as_ref(), &self.cur.scene)),
+                true,
+            )
         };
         let Some(m) = &mut self.cur.measure else {
             return;
@@ -550,8 +556,8 @@ impl Workspace {
             self.measure_refresh();
         }
         if close {
-            self.cancel_measure_read();
             self.cur.measure = None;
+            self.drop_unwanted_read();
         }
     }
 }

@@ -1218,7 +1218,7 @@ impl Workspace {
         summary: &str,
     ) -> Option<crate::FeaturePresentationState> {
         let entry = self.cur.work.doc().data().feature(id)?;
-        let unavailable = self.cur.work.is_recomputing()
+        let unavailable = self.is_busy()
             || !matches!(
                 self.cur.work.report().feature(id),
                 Some(kmb_core::FeatureStatus::Ok { .. })

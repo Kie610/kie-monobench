@@ -338,8 +338,22 @@ impl Workspace {
         }
     }
 
+    /// 機能 `feature` のボディの、2 つの面 `faces` の境目の辺を折れ線にした物(幾つもありうる)。
+    pub(super) fn edge_lines(
+        &mut self,
+        feature: FeatureId,
+        faces: &[String; 2],
+    ) -> Vec<Vec<[f64; 3]>> {
+        self.scene_edges()
+            .iter()
+            .filter(|(f, _)| *f == feature)
+            .flat_map(|(_, l)| l.iter().filter(|e| e.faces == *faces))
+            .map(view3d::edge_polyline)
+            .collect()
+    }
+
     /// 選んでいる物の形(下の帯の数値に使う)。
-    fn geo_of(&mut self, r: &Ref) -> Option<Geo> {
+    pub(super) fn geo_of(&mut self, r: &Ref) -> Option<Geo> {
         match r {
             Ref::Vertex { feature, vertex } => {
                 let at = self.vertex_at(&VertexPick {
@@ -418,6 +432,9 @@ impl Workspace {
     /// 2 つなら「1 頂点 1 面 | 最小距離: … mm」。詳しく測るのは測る道具)。
     pub(crate) fn selection_info(&mut self) -> Option<String> {
         let refs = self.picked_refs();
+        if refs.len() != 2 {
+            self.clear_picked_pair();
+        }
         // 種類ごとの数(「2 辺 1 面」)
         let counts = |refs: &[Ref]| {
             [RefKind::Vertex, RefKind::Edge, RefKind::Face]
@@ -451,9 +468,14 @@ impl Workspace {
                 Some(format!("{} | {text}", r.kind().label()))
             }
             [a, b] => {
-                let (ga, gb) = (self.geo_of(a)?, self.geo_of(b)?);
-                let (d, _, _) = measure::closest(&ga, &gb)?;
-                Some(format!("{} | 最小距離: {}", counts(&refs), measure::mm(d)))
+                let (d, rough) = self.picked_distance(a, b)?;
+                // 計測の窓と同じ値。詰める途中か詰められない曲面・曲線は、網の値に「約」を付ける
+                let about = if rough { "約 " } else { "" };
+                Some(format!(
+                    "{} | 最小距離: {about}{}",
+                    counts(&refs),
+                    measure::mm(d)
+                ))
             }
             many => Some(counts(many)),
         }

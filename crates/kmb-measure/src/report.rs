@@ -309,6 +309,14 @@ pub fn compare(a: &Geo, b: &Geo, want: Basis, xyz_rows: bool) -> Report {
     }
 }
 
+/// 2 つの最短が、形そのもので詰めなければ表示用の網の精度に留まるか(どちらかが曲面・曲線)。
+/// 詰めていない値は、そう断って出す。
+pub fn by_mesh(a: &Geo, b: &Geo) -> bool {
+    [a, b]
+        .iter()
+        .any(|g| matches!(g.kind, Kind::Surface { .. } | Kind::Curve { .. }))
+}
+
 /// [`compare`] の、最短 `min`(距離・a の点・b の点)を渡す形。`exact` は `min` を形そのもので
 /// 求めたか(網で測った値なら、曲面・曲線の精度の注を付ける)。
 pub fn compare_from(
@@ -436,10 +444,7 @@ pub fn compare_from(
     }
     // 網(表示の許容差 0.05 mm)で測った曲面・曲線の値は、そう断る。最短を形そのもので詰めた時は、
     // 網のままの最長だけを断る
-    if [a, b]
-        .iter()
-        .any(|g| matches!(g.kind, Kind::Surface { .. } | Kind::Curve { .. }))
-    {
+    if by_mesh(a, b) {
         if !exact {
             r.rows
                 .push(row("注", "曲面は網で測るため ±0.05 mm ほど".into()));
@@ -663,7 +668,7 @@ pub fn measure_exact(
         };
         let found = match &facts {
             Some(Facts::Shortest(d, p, q)) => Some((*d, *p, *q)),
-            _ => exact.and_then(|e| refine(e, scene, [*ta, *tb], [a, b], min)),
+            _ => exact.and_then(|e| refine(e, scene, [*ta, *tb], [a, b], min, &|| false)),
         };
         return compare_from(a, b, basis, xyz_rows, found.unwrap_or(min), found.is_some());
     }

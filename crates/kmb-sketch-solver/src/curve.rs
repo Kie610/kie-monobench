@@ -430,6 +430,9 @@ pub fn ellipse_angle(c: P2, u: P2, v: P2, p: P2) -> f64 {
     y.atan2(x)
 }
 
+/// 3 点で測った弦と曲線の隔たりから、曲線が弦から離れうる幅を見積もる倍率。
+const SWELL: f64 = 1.5;
+
 impl Shape {
     /// 円弧(中心、始点、終点。反時計回り)。
     pub fn arc(c: P2, s: P2, e: P2) -> Option<Shape> {
@@ -755,49 +758,151 @@ impl Shape {
         }
     }
 
-    /// 点 `p` に最も近い曲線上の点のパラメータと距離。
+    /// 点 `p` に最も近い曲線上の点のパラメータと、その点までの距離。折れ線の弦は近い所を絞るため
+    /// だけに使い、答えは必ず曲線の上の点で測る(弦までの距離は尖った所のそばで本当の値とずれる)。
     pub fn closest(&self, p: P2) -> (f64, f64) {
         let (lo, hi) = self.domain();
-        let samples = self.polyline(0.05 * self.size().max(1e-3));
-        let mut best = (lo, f64::INFINITY);
+        let size = self.size().max(1e-3);
+        let tol = 0.05 * size;
+        let samples = self.polyline(tol);
+        // 弦がいちばん近い区間から始める
+        let first = samples
+            .windows(2)
+            .map(|w| (w[0].0, w[1].0, chord_nearest(w[0].1, w[1].1, p)))
+            .min_by(|a, b| a.2.1.total_cmp(&b.2.1));
+        let mut best = match first {
+            Some((t0, t1, (k, _))) => {
+                let t = self.settle(p, t0, t1, t0 + (t1 - t0) * k);
+                (t, dist(self.at(t), p))
+            }
+            None => (lo, dist(self.at(lo), p)),
+        };
+        // ほかの区間(隣も)に、もっと近い所が残っていないかを確かめる
         for w in samples.windows(2) {
-            let (a, b) = (w[0].1, w[1].1);
-            let d = sub(b, a);
-            let dd = dot(d, d);
-            let k = if dd > 0.0 {
-                (dot(sub(p, a), d) / dd).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let q = lerp(a, b, k);
-            let dq = dist(p, q);
-            if dq < best.1 {
-                best = (w[0].0 + (w[1].0 - w[0].0) * k, dq);
+            // 折れ線の許容差だけ余裕を見ても遠い区間は、曲線を調べるまでもない
+            if chord_nearest(w[0].1, w[1].1, p).1 - SWELL * tol < best.1 {
+                self.nearer(p, w[0], w[1], 1e-7 * size, 0, &mut best);
             }
         }
-        // ニュートン法で (C(t) - p)・C'(t) = 0 へ寄せる
+        // 区間の境のすぐ先に底がある時のために、範囲をまたいで寄せ切る(角では遠ざかるので使わない)
         let mut t = best.0;
-        for _ in 0..12 {
-            let [c, d1, d2] = self.ders(t);
-            let f = dot(sub(c, p), d1);
-            let df = dot(d1, d1) + dot(sub(c, p), d2);
-            if df.abs() < 1e-300 {
+        for _ in 0..4 {
+            let (f, df) = self.toward(p, t);
+            if df <= 0.0 {
                 break;
             }
-            let mut tn = t - f / df;
-            if self.closed() {
-                tn = self.wrap(tn);
+            t = if self.closed() {
+                self.wrap(t - f / df)
             } else {
-                tn = tn.clamp(lo, hi);
-            }
-            if (tn - t).abs() < 1e-15 * (hi - lo).max(1.0) {
-                t = tn;
-                break;
-            }
-            t = tn;
+                (t - f / df).clamp(lo, hi)
+            };
         }
         let d = dist(self.at(t), p);
-        if d <= best.1 { (t, d) } else { best }
+        if d <= best.1 {
+            best = (t, d);
+        }
+        (self.wrap(best.0), best.1)
+    }
+
+    /// 距離の 2 乗の半分を、パラメータで 1 階・2 階微分した値。
+    fn toward(&self, p: P2, t: f64) -> (f64, f64) {
+        let [c, d1, d2] = self.ders(t);
+        let v = sub(c, p);
+        (dot(v, d1), dot(d1, d1) + dot(v, d2))
+    }
+
+    /// 範囲 `t0`〜`t1` の中の距離の谷の底(範囲の端で近づき切るなら端)。`t` から始めるニュートン法で、
+    /// 底をはさむ範囲から出る一歩は二分に替える(尖った所でも行き過ぎない)。
+    fn settle(&self, p: P2, t0: f64, t1: f64, t: f64) -> f64 {
+        let (mut lo, mut hi, mut t) = (t0, t1, t);
+        for _ in 0..60 {
+            let (f, df) = self.toward(p, t);
+            if f > 0.0 {
+                hi = t;
+            } else {
+                lo = t;
+            }
+            let newton = t - f / df;
+            let next = if df > 0.0 && newton >= lo && newton <= hi {
+                newton
+            } else {
+                (lo + hi) / 2.0
+            };
+            let moved = (next - t).abs();
+            t = next;
+            if moved <= 1e-15 * (t1 - t0).abs().max(t.abs()) {
+                break;
+            }
+        }
+        // 谷が 2 つある時や端へ寄る時に、端の方が近ければ端
+        [t0, t1]
+            .into_iter()
+            .fold((t, dist(self.at(t), p)), |best, e| {
+                let d = dist(self.at(e), p);
+                if d < best.1 { (e, d) } else { best }
+            })
+            .0
+    }
+
+    /// 区間 `a`〜`b`(パラメータと点)に `best` より近い所がありうる間、細かく分けて探す。
+    fn nearer(
+        &self,
+        p: P2,
+        a: (f64, P2),
+        b: (f64, P2),
+        gap: f64,
+        depth: usize,
+        best: &mut (f64, f64),
+    ) {
+        let at = |k: f64| a.0 + (b.0 - a.0) * k;
+        let quarter = [0.25, 0.5, 0.75].map(|k| self.at(at(k)));
+        // 曲線は弦からこの幅の中にある(3 点で測った隔たりに余裕を持たせる)
+        let swell = SWELL
+            * quarter
+                .iter()
+                .map(|q| segment_distance(a.1, b.1, *q))
+                .fold(0.0, f64::max);
+        let (k, d) = chord_nearest(a.1, b.1, p);
+        // 丸めの誤差ほどの差を追って分け続けない
+        let gap = if depth < 6 { 1e-6 * gap } else { gap };
+        if d - swell >= best.1 - gap {
+            return;
+        }
+        // ほぼまっすぐで後戻りしない区間では、距離はなだらかに変わる
+        let chord = sub(b.1, a.1);
+        let dd = dot(chord, chord);
+        let along = quarter.map(|q| dot(sub(q, a.1), chord));
+        let plain = swell * swell <= 0.01 * dd
+            && 0.0 < along[0]
+            && along[0] < along[1]
+            && along[1] < along[2]
+            && along[2] < dd;
+        if plain {
+            // 測った 5 点の距離の開きより下へは潜らない(円の中心のように、どこも同じ遠さの所を分け続けない)
+            let (near, far) = [a.1, quarter[0], quarter[1], quarter[2], b.1]
+                .iter()
+                .map(|q| dist(*q, p))
+                .fold((f64::INFINITY, 0.0_f64), |(n, f), d| (n.min(d), f.max(d)));
+            if near - (far - near) >= best.1 - gap {
+                return;
+            }
+        }
+        // そのうえ距離が下に凸なら谷は 1 つなので、底まで寄せれば足りる
+        let one_valley = plain
+            && [0.0, 0.5, 1.0]
+                .iter()
+                .all(|k| self.toward(p, at(*k)).1 > 0.0);
+        if one_valley || depth >= 12 {
+            let t = self.settle(p, a.0, b.0, at(k));
+            let d = dist(self.at(t), p);
+            if d < best.1 {
+                *best = (t, d);
+            }
+            return;
+        }
+        let m = (at(0.5), quarter[1]);
+        self.nearer(p, a, m, gap, depth + 1, best);
+        self.nearer(p, m, b, gap, depth + 1, best);
     }
 
     /// 形の大きさの目安(制御点・端点を囲む箱の対角)。
@@ -1033,6 +1138,11 @@ impl Shape {
 
 /// 点 `p` から線分 `a`-`b` までの距離。
 pub fn segment_distance(a: P2, b: P2, p: P2) -> f64 {
+    chord_nearest(a, b, p).1
+}
+
+/// 線分の上で点 `p` に最も近い所(始まりからの割合)と、そこまでの距離。
+fn chord_nearest(a: P2, b: P2, p: P2) -> (f64, f64) {
     let d = sub(b, a);
     let dd = dot(d, d);
     let k = if dd > 0.0 {
@@ -1040,7 +1150,7 @@ pub fn segment_distance(a: P2, b: P2, p: P2) -> f64 {
     } else {
         0.0
     };
-    dist(lerp(a, b, k), p)
+    (k, dist(lerp(a, b, k), p))
 }
 
 /// 点 `p` から区間(線分・円弧・円)までの距離。
@@ -1253,6 +1363,110 @@ mod tests {
             let t = i as f64 / 20.0;
             assert!(close(j.ders(t)[0], s.ders(t)[0], 1e-9), "{t}");
         }
+    }
+
+    /// `closest` が、曲線の上の本当の点までの距離を返し、細かく取った点のどれよりも遠くない。
+    fn assert_closest(shape: &Shape, on: &[P2], p: P2, case: &str) {
+        let (t, d) = shape.closest(p);
+        let (lo, hi) = shape.domain();
+        assert!((lo..=hi).contains(&t), "{case}: {p:?} のパラメータ {t}");
+        let there = dist(shape.at(t), p);
+        assert!(
+            (there - d).abs() < 1e-9,
+            "{case}: {p:?} の答え {d}、そのパラメータの点までは {there}"
+        );
+        let sampled = on.iter().map(|q| dist(*q, p)).fold(f64::INFINITY, f64::min);
+        assert!(
+            d <= sampled + 1e-9,
+            "{case}: {p:?} の答え {d}、細かく取った点では {sampled}"
+        );
+    }
+
+    #[test]
+    fn the_closest_point_is_on_the_curve_near_corners_and_tight_bends() {
+        let tear = [
+            [0.0, 0.0],
+            [20.0, -10.0],
+            [30.0, 0.0],
+            [20.0, 10.0],
+            [0.0, 0.0],
+        ];
+        let hairpin = [
+            [0.0, 0.0],
+            [30.0, 0.5],
+            [30.5, 1.0],
+            [30.0, 1.5],
+            [0.0, 2.0],
+        ];
+        // 制御点を重ねた所で角になる開いた曲線
+        let kink = [
+            [0.0, 0.0],
+            [10.0, 12.0],
+            [15.0, -3.0],
+            [15.0, -3.0],
+            [15.0, -3.0],
+            [22.0, 14.0],
+            [30.0, 0.0],
+        ];
+        let shapes = [
+            (
+                "継ぎ目に角(制御点)",
+                Shape::spline(&tear, true, false, 3, None),
+            ),
+            (
+                "継ぎ目に角(フィット点)",
+                Shape::spline(&tear, false, false, 3, None),
+            ),
+            ("折り返し", Shape::spline(&hairpin, false, false, 3, None)),
+            ("重ねた制御点", Shape::spline(&kink, true, false, 3, None)),
+            (
+                "閉じた曲線",
+                Shape::spline(&tear[..4], false, true, 3, None),
+            ),
+            (
+                "細い楕円",
+                Shape::ellipse([15.0, 0.0], [30.0, 0.0], [15.0, 0.8], None),
+            ),
+            (
+                "尖った円錐曲線",
+                Some(Shape::Conic {
+                    p: [[0.0, 0.0], [15.0, 20.0], [30.0, 0.0]],
+                    w: 30.0,
+                }),
+            ),
+            (
+                "円弧",
+                Some(Shape::Arc {
+                    c: [15.0, 0.0],
+                    r: 9.0,
+                    a0: 0.4,
+                    sweep: 4.0,
+                    closed: false,
+                }),
+            ),
+        ];
+        for (case, shape) in shapes {
+            let shape = shape.expect(case);
+            let (lo, hi) = shape.domain();
+            let on: Vec<P2> = (0..=2000)
+                .map(|i| shape.at(lo + (hi - lo) * i as f64 / 2000.0))
+                .collect();
+            for i in 0..=26 {
+                for j in 0..=22 {
+                    let p = [-6.0 + 1.63 * i as f64, -17.0 + 1.57 * j as f64];
+                    assert_closest(&shape, &on, p, case);
+                }
+            }
+            // 曲線の上の点は、そのパラメータが返る(同じ所を 2 度通らない曲線の中ほど)
+            for q in on.iter().step_by(97) {
+                let (_, d) = shape.closest(*q);
+                assert!(d < 1e-9, "{case}: {q:?} まで {d}");
+            }
+        }
+        // 円の中心のように、どこも同じ遠さの所
+        let round = Shape::ellipse([3.0, 4.0], [13.0, 4.0], [3.0, 14.0], None).unwrap();
+        let (_, d) = round.closest([3.0, 4.0]);
+        assert!((d - 10.0).abs() < 1e-9, "{d}");
     }
 
     #[test]
