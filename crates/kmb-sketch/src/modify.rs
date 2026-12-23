@@ -468,6 +468,9 @@ impl Sketch {
         let Some((shape, plan)) = self.break_plan(target, at) else {
             return vec![];
         };
+        let before = self.clone();
+        // 切る所に既にある点(線の中点・線の上の点)は、そのまま片の端にする
+        let mut kept = vec![];
         let mut pieces = vec![];
         match plan {
             Plan::Open { lo, hi } => {
@@ -477,7 +480,7 @@ impl Sketch {
                 let (dlo, dhi) = shape.domain();
                 let mut marks = vec![(dlo, s)];
                 for c in [lo, hi].into_iter().flatten() {
-                    let m = self.cut_point(&c);
+                    let m = self.cut_end(c.1, target, c.2, &mut kept);
                     marks.push((c.0, m));
                 }
                 marks.push((dhi, t));
@@ -488,7 +491,8 @@ impl Sketch {
                 }
             }
             Plan::Closed { keep_from, keep_to } => {
-                let (f, t) = (self.cut_point(&keep_from), self.cut_point(&keep_to));
+                let f = self.cut_end(keep_from.1, target, keep_from.2, &mut kept);
+                let t = self.cut_end(keep_to.1, target, keep_to.2, &mut kept);
                 // 押した所を通る片(keep_to から keep_from)が先、残りが後
                 for (t0, t1, p, q) in [
                     (keep_to.0, keep_from.0, t, f),
@@ -502,9 +506,8 @@ impl Sketch {
             Plan::Whole => return vec![],
         }
         if pieces.len() < 2 {
-            // 片を作れなかった: 足した物を戻す
-            let gone: Vec<EntityId> = pieces;
-            self.remove_entities(&gone);
+            // 片を作れなかった: 足した点と外した拘束を戻す
+            *self = before;
             return vec![];
         }
         match e {
@@ -521,6 +524,15 @@ impl Sketch {
                 rest.dedup();
                 for point in rest {
                     self.add_constraint(K::PointOnLine { point, line: first });
+                }
+                // 中点で 2 つに分けると中点の拘束は外れるので、2 本の片を同じ長さに保つ
+                // (中心の点が元の線の真ん中から外れない)
+                let halved = self.constraints.iter().any(|c| {
+                    matches!(c.kind, K::Midpoint { point, line }
+                        if line == target && kept.contains(&point))
+                });
+                if halved && let [a, b] = pieces[..] {
+                    self.add_constraint(K::Equal { a, b });
                 }
             }
             Entity::Spline { .. } | Entity::Conic { .. } => {

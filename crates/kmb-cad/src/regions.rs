@@ -1,4 +1,5 @@
 //! スケッチの輪郭と、線で分けた領域を選ぶ共通部(押し出し・回転が使う)。
+use kmb_core::kernel::P2;
 use kmb_core::{Context, FeatureId, Gesture, Handle, HandleChoice, Profile, ProfileFaces};
 
 /// 機能 `id` の閉じた輪郭(なければ `None`)。
@@ -138,34 +139,44 @@ pub fn outline(p: &Profile) -> Vec<Vec<[f64; 3]>> {
         .collect()
 }
 
+/// 折れ線の輪の重心と符号つきの面積(左回りで正)。面積が無ければ `None`。最初の点から測って
+/// 足すので、原点から遠い輪でも大きな数どうしの引き算で桁が落ちない。
+pub(crate) fn ring_centroid(pts: &[P2]) -> Option<(P2, f64)> {
+    let o = *pts.first()?;
+    let n = pts.len();
+    let at = |i: usize| [pts[i % n][0] - o[0], pts[i % n][1] - o[1]];
+    let (mut s, mut sx, mut sy) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let (u, v) = (at(i), at(i + 1));
+        let k = u[0] * v[1] - v[0] * u[1];
+        s += k;
+        sx += (u[0] + v[0]) * k;
+        sy += (u[1] + v[1]) * k;
+    }
+    (s.abs() > 1e-12).then(|| ([o[0] + sx / (3.0 * s), o[1] + sy / (3.0 * s)], s / 2.0))
+}
+
 /// 輪郭の面の重心(穴を引いた面積で重み付け。面積が無ければ点の平均)。
 pub fn centroid(p: &Profile) -> [f64; 3] {
-    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    // 輪ごとの(重み、重心)。足す時も、最初の輪の重心から測る
+    let mut rings: Vec<(f64, P2)> = Vec::new();
     let mut pts = Vec::new();
     for r in &p.regions {
         let loops = std::iter::once((&r.outer, 1.0)).chain(r.holes.iter().map(|h| (h, -1.0)));
         for (l, sign) in loops {
             let q = l.polyline();
-            let (mut s, mut sx, mut sy) = (0.0, 0.0, 0.0);
-            for i in 0..q.len() {
-                let (u, v) = (q[i], q[(i + 1) % q.len()]);
-                let k = u[0] * v[1] - v[0] * u[1];
-                s += k;
-                sx += (u[0] + v[0]) * k;
-                sy += (u[1] + v[1]) * k;
+            if let Some((c, area)) = ring_centroid(&q) {
+                // 向き(左回り・右回り)によらず、面積の大きさで重みを付ける
+                rings.push((sign * area.abs(), c));
             }
             pts.extend(q);
-            if s.abs() > 1e-12 {
-                // 向き(左回り・右回り)によらず、面積の大きさで重みを付ける
-                let w = sign * (s / 2.0).abs();
-                a += w;
-                cx += w * sx / (3.0 * s);
-                cy += w * sy / (3.0 * s);
-            }
         }
     }
+    let a: f64 = rings.iter().map(|r| r.0).sum();
     let c = if a.abs() > 1e-12 {
-        [cx / a, cy / a]
+        let o = rings[0].1;
+        let sum = |k: usize| rings.iter().map(|(w, c)| w * (c[k] - o[k])).sum::<f64>();
+        [o[0] + sum(0) / a, o[1] + sum(1) / a]
     } else {
         let n = pts.len().max(1) as f64;
         let s = pts.iter().fold([0.0; 2], |s, q| [s[0] + q[0], s[1] + q[1]]);
@@ -353,4 +364,45 @@ pub fn args() -> Vec<kmb_core::Arg> {
             "領域の並び。手順の値 [{\"profile\": 3, \"key\": \"e2.0+e7\"}] か、profile と一緒に名前の並び [\"e2.0+e7\"]。省くと輪郭の全部",
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kmb_core::kernel::{Plane, ProfileEdge, ProfileLoop, Region, Segment};
+
+    /// 点を順につないだ輪。
+    fn ring(pts: &[[f64; 2]]) -> ProfileLoop {
+        ProfileLoop {
+            edges: (0..pts.len())
+                .map(|k| {
+                    let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                    ProfileEdge::new(format!("e{k}"), Segment::Line { a, b }, false)
+                })
+                .collect(),
+        }
+    }
+
+    /// 穴のある輪郭の重心が、原点から遠くても丸めで狂わない。許す誤差は、いちばん遠い座標 1e6 mm の
+    /// 丸め(1.2e-10 mm)が、座標と差し引きに数回ずつ入る分(1e-9 mm)。
+    #[test]
+    fn the_centroid_of_a_region_far_from_the_origin_is_exact() {
+        for at in [0.0, 1e5, 1e6] {
+            let far = |p: [f64; 2]| [p[0] + at, p[1] - at];
+            let p = Profile {
+                plane: Plane::XY,
+                regions: vec![Region {
+                    outer: ring(&[[0.3, 0.7], [10.3, 0.7], [10.3, 10.7], [0.3, 10.7]].map(far)),
+                    holes: vec![ring(
+                        &[[1.3, 1.7], [4.3, 1.7], [4.3, 5.7], [1.3, 5.7]].map(far),
+                    )],
+                }],
+            };
+            let c = centroid(&p);
+            // 外形の左下 (0.3, 0.7) から (100 × 5 − 12 × 2.5) / 88、(100 × 5 − 12 × 3) / 88
+            let want = far([0.3 + 470.0 / 88.0, 0.7 + 464.0 / 88.0]);
+            let gap = (c[0] - want[0]).hypot(c[1] - want[1]);
+            assert!(gap < 1e-9, "{at}: {c:?} {want:?} {gap:e}");
+        }
+    }
 }

@@ -797,6 +797,10 @@ pub struct Sketch {
     /// 選んだ領域の名前に入っていることがあるため)
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub split_from: std::collections::BTreeMap<EntityId, EntityId>,
+    /// 長さ 0 に潰れた線の、潰れる前の両端の差。寸法を 0 から戻す時に元の向きへ開くのに使う
+    /// ([`crate::zero_length`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zero_spans: Vec<crate::zero_length::ZeroSpan>,
     /// 次に配る番号の控え([`NextIds`])
     #[serde(default, skip_serializing_if = "NextIds::is_unset")]
     pub next_ids: NextIds,
@@ -848,6 +852,8 @@ struct SketchFile {
     #[serde(default)]
     split_from: std::collections::BTreeMap<EntityId, EntityId>,
     #[serde(default)]
+    zero_spans: Vec<crate::zero_length::ZeroSpan>,
+    #[serde(default)]
     next_ids: NextIds,
 }
 
@@ -882,6 +888,7 @@ impl TryFrom<SketchFile> for Sketch {
             patterns: f.patterns,
             dim_names: f.dim_names,
             split_from: f.split_from,
+            zero_spans: f.zero_spans,
             next_ids: f.next_ids,
         };
         s.upgrade();
