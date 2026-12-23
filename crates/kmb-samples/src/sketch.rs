@@ -88,6 +88,7 @@ pub fn sample_document() -> Document {
         patterns: vec![],
         dim_names: Default::default(),
         split_from: Default::default(),
+        zero_spans: Default::default(),
         next_ids: Default::default(),
     };
     let param = |i: usize, name: &str, expr: &str| Op::AddParam {

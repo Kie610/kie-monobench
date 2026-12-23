@@ -47,6 +47,7 @@ mod section;
 mod silhouette;
 mod solver;
 mod tools;
+mod zero_length;
 
 pub use auto_constrain::{
     AUTO_ANGLE_DEG, AUTO_GAP, AutoGroup, AutoOptions, AutoResult, Suggestion,
@@ -104,6 +105,7 @@ pub use solver::{
     inconsistency_reason, redundant_with, solve, solve_dragging,
 };
 pub use tools::Spot;
+pub use zero_length::ZeroSpan;
 
 /// 寸法の名前と式の部品。3D スケッチ(kmb-sketch-3d)も同じ決まりで名前を付け、式を計算する。
 pub mod dims {
@@ -704,3 +706,7 @@ mod extend_shared_end_tests;
 mod removal_connection_tests;
 #[cfg(test)]
 mod semicircle_radius_tests;
+#[cfg(test)]
+mod small_drift_tests;
+#[cfg(test)]
+mod zero_length_tests;

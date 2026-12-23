@@ -640,6 +640,7 @@ impl Sketch {
             }
             self.constraints.retain(|c|!matches!(c.kind,K::TangentCircles {a,b} | K::Concentric {a,b} | K::Equal {a,b} if a==b));
             self.patterns_renumber(&map, &BTreeMap::new());
+            self.zero_spans_renumber(&map);
             for p in &mut self.projections {
                 if let Some(id) = map.get(&p.entity) {
                     p.entity = *id;

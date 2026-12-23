@@ -85,6 +85,7 @@ impl Sketch {
     pub fn adopt_solution(&mut self, sol: &Solution) {
         // 古い絶対座標の札は、今の(書き換える前の)位置について相対の座標へ移す
         self.anchor_labels();
+        self.remember_zero_spans(sol);
         for e in &mut self.entities {
             match e {
                 Entity::Point { id, x, y } => {

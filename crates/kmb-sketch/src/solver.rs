@@ -9,6 +9,7 @@ use crate::model::{
     Constraint, ConstraintId, ConstraintKind, Entity, EntityId, OffsetPart, Sketch,
 };
 use crate::pattern::{PatternAxis, PatternCenter, Placement};
+use crate::zero_length::{NO_DIRECTION_MM, ZeroSpan, span};
 use kmb_sketch_solver::sparse::Factor;
 use kmb_sketch_solver::system::*;
 use serde::{Deserialize, Serialize};
@@ -170,6 +171,20 @@ pub fn inconsistency_reason(sketch: &Sketch, sol: &Solution) -> Option<String> {
             .join("、");
         format!("満たせない拘束 {}件: {kinds}", conflicting.len())
     };
+    let drawn = sketch.drawn_points();
+    for c in &sketch.constraints {
+        if conflicting.contains(&c.id)
+            && let Some((a, b)) = crate::zero_length::length_ends(sketch, c)
+            && span(&drawn, a, b).is_some_and(|d| d < NO_DIRECTION_MM)
+            && !sketch.zero_spans.iter().any(|z| z.joins(a, b))
+        {
+            text.push_str(&format!(
+                "。{} が測る点 {a} と {b} は同じ位置に重なっていて、離す向きが分かりません。\
+                 寸法を消し、点を引いて離してから付け直してください",
+                c.id
+            ));
+        }
+    }
     for pattern in &sketch.patterns {
         if !sketch.constraints.iter().any(|c| {
             !c.reference
@@ -1343,7 +1358,55 @@ fn closest_pair(a: Option<Shape>, b: Option<Shape>) -> (f64, f64) {
 ///
 /// 値の変わった寸法があれば、その寸法が測る要素のうち先に作った方の点を動きにくくして
 /// 解く(長方形の幅を変えると、最初の角は動かず反対側の辺が動く)。動かすしかなければ動く。
+///
+/// 保存されている位置で長さ 0 に潰れている線を開く時は、潰れる前の向きから解く
+/// ([`crate::zero_length`])。向きが分からなければ、どちらかへ決め打ちせずに矛盾とする。
 pub fn solve(
+    sketch: &Sketch,
+    values: &HashMap<ConstraintId, f64>,
+) -> Result<Solution, SketchError> {
+    let sol = solve_as_drawn(sketch, values)?;
+    let failed = |s: &Solution| matches!(s.status, SolveStatus::Inconsistent { .. });
+    let closed = sketch.closed_spans();
+    let opens = |z: &ZeroSpan| span(&sol.points, z.a, z.b).is_some_and(|d| d >= NO_DIRECTION_MM);
+    if !closed.is_empty() && (failed(&sol) || closed.iter().any(opens)) {
+        let opened = solve_as_drawn(&sketch.reopened(&closed, values), values)?;
+        if !failed(&opened) {
+            return Ok(opened);
+        }
+    }
+    let unknown = sketch.directionless(values);
+    if unknown.is_empty() || failed(&sol) {
+        return Ok(sol);
+    }
+    // ほかの拘束だけで両端が離れるなら、向きはそちらで決まっている
+    let mut without = sketch.clone();
+    without.constraints.retain(|c| !unknown.contains(&c.id));
+    let mut rest = solve_as_drawn(&without, values)?;
+    let conflicting: Vec<ConstraintId> = sketch
+        .constraints
+        .iter()
+        .filter(|c| unknown.contains(&c.id))
+        .filter(|c| {
+            crate::zero_length::length_ends(sketch, c)
+                .and_then(|(a, b)| span(&rest.points, a, b))
+                .is_some_and(|d| d < NO_DIRECTION_MM)
+        })
+        .map(|c| c.id)
+        .collect();
+    if conflicting.is_empty() {
+        return Ok(sol);
+    }
+    rest.max_residual = conflicting
+        .iter()
+        .filter_map(|id| values.get(id).copied())
+        .fold(rest.max_residual, f64::max);
+    rest.status = SolveStatus::Inconsistent { conflicting };
+    Ok(rest)
+}
+
+/// 保存されている位置から解く。
+fn solve_as_drawn(
     sketch: &Sketch,
     values: &HashMap<ConstraintId, f64>,
 ) -> Result<Solution, SketchError> {

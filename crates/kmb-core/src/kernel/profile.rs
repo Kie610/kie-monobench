@@ -353,12 +353,17 @@ impl ProfileLoop {
     }
 }
 
+/// 折れ線の輪の符号つきの面積(左回りで正)。最初の点から測って足すので、原点から遠い輪郭でも
+/// 大きな数どうしの引き算で桁が落ちない。
 pub fn polygon_area(pts: &[P2]) -> f64 {
+    let Some(&o) = pts.first() else {
+        return 0.0;
+    };
     let n = pts.len();
+    let at = |i: usize| [pts[i % n][0] - o[0], pts[i % n][1] - o[1]];
     let mut a = 0.0;
     for i in 0..n {
-        let p = pts[i];
-        let q = pts[(i + 1) % n];
+        let (p, q) = (at(i), at(i + 1));
         a += p[0] * q[1] - q[0] * p[1];
     }
     a / 2.0
@@ -754,8 +759,20 @@ impl Curves {
 
 #[cfg(test)]
 mod tests {
-    use super::Segment;
+    use super::{Segment, polygon_area};
     use std::f64::consts::FRAC_PI_2;
+
+    /// 原点から遠い輪郭の面積が丸めで狂わない。許す誤差は、座標そのものの丸め(1e6 mm で 1.2e-10 mm)が
+    /// 周の長さ 40 mm の輪郭の面積に出す大きさ(5e-9 mm²)の 2 倍。
+    #[test]
+    fn the_area_of_a_polygon_far_from_the_origin_is_exact() {
+        for at in [0.0, 1e5, 1e6] {
+            let square = [[0.0, 0.0], [10.1, 0.0], [10.1, 9.9], [0.0, 9.9]]
+                .map(|p: [f64; 2]| [p[0] + at, p[1] - at]);
+            let a = polygon_area(&square);
+            assert!((a - 99.99).abs() < 1e-8, "{at}: {a}");
+        }
+    }
 
     #[test]
     fn distance_to_segments() {

@@ -209,6 +209,7 @@ impl Sketch {
             g(c);
         }
         self.patterns_renumber(&m, &cm);
+        self.zero_spans_renumber(&m);
         self.next_ids = crate::NextIds {
             entity: next + 1,
             constraint: constraint_after + cm.len() as u32 + 1,

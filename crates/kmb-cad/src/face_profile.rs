@@ -238,19 +238,8 @@ fn fill_missing(
 
 /// 折れ線の輪の重心と符号つきの面積。
 fn shape_of(pts: &[P2]) -> (P2, f64) {
-    let n = pts.len();
-    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
-    for i in 0..n {
-        let (p, q) = (pts[i], pts[(i + 1) % n]);
-        let w = p[0] * q[1] - q[0] * p[1];
-        a += w;
-        cx += (p[0] + q[0]) * w;
-        cy += (p[1] + q[1]) * w;
-    }
-    if a.abs() < 1e-12 {
-        return (pts.first().copied().unwrap_or([0.0, 0.0]), 0.0);
-    }
-    ([cx / (3.0 * a), cy / (3.0 * a)], a / 2.0)
+    crate::regions::ring_centroid(pts)
+        .unwrap_or_else(|| (pts.first().copied().unwrap_or([0.0, 0.0]), 0.0))
 }
 
 /// 区間の端が同じ点か(面の大きさに対して十分小さい隔たり)。
