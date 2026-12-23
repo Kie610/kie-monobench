@@ -9,6 +9,8 @@ use std::path::PathBuf;
 pub(crate) struct Ran {
     pub(crate) handled: kmb_session::Handled,
     before: usize,
+    /// 押した時に決まる操作か(`role::action::SETTLED`。足した機能を作っている途中にしない)
+    settled: bool,
 }
 
 impl Workspace {
@@ -555,6 +557,11 @@ impl Workspace {
         // 作る前の履歴の長さ(作っている途中をキャンセルした時に戻る所)
         let before = self.cur.work.doc().undo_labels().len();
         let doc = self.tab_uid();
+        let settled = {
+            let role = Some(kmb_interchange::role::action::SETTLED);
+            let all = self.win.extensions.actions(&self.context());
+            all.iter().any(|a| a.id == id && a.role == role)
+        };
         // AI から来た頼みなら、操作が文書のデータから開くファイルも許したフォルダに限る
         let roots = self.ai_roots_now();
         let picks = kmb_session::Picks {
@@ -577,7 +584,11 @@ impl Workspace {
             self.refresh_body_colors();
             self.cur.view_saved = self.doc_view();
         }
-        Ok(Ran { handled, before })
+        Ok(Ran {
+            handled,
+            before,
+            settled,
+        })
     }
 
     /// [`Self::run_through`] の結果を画面に受け取る。機能を足したら、最後に足した機能を返す。
@@ -585,6 +596,7 @@ impl Workspace {
         match ran.handled {
             kmb_session::Handled::Changed(added) => {
                 self.after_change(Ok(()));
+                let added = if ran.settled { Vec::new() } else { added };
                 self.took_change(added, ran.before, file)
             }
             kmb_session::Handled::Other(o) => self.take_outcome(*o, file),

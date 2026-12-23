@@ -15,6 +15,8 @@ kmb-core.workspace = true
 kmb-interchange.workspace = true
 kmb-format.workspace = true
 kmb-cad.workspace = true
+# 独立させる部品に、元の部品のデカールを写す
+kmb-scene.workspace = true
 kmb-sketch-solver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

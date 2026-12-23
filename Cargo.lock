@@ -2349,6 +2349,7 @@ dependencies = [
  "kmb-format",
  "kmb-interchange",
  "kmb-look",
+ "kmb-scene",
  "kmb-sketch-solver",
  "kmb-workspace-hack",
  "log",
