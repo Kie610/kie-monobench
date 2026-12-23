@@ -4,8 +4,10 @@
 use kmb_cad::*;
 use kmb_core::kernel::{self as k, P3};
 use kmb_core::{
-    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, RefKind, Registry, Value,
+    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Payload, RefKind, Registry,
+    Value,
 };
+use kmb_interchange::{BodyMove, BodyMoves, body_move_slot};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -114,7 +116,13 @@ impl Feature for ScaleBody {
             .transform(src, &m, "")
             .map_err(|e| EvalError::Kernel(format!("ボディの大きさを変えられませんでした({e})")))?;
         log::info!("ボディ {} の大きさを変えた(倍率 {s:?})", self.body);
-        Ok([("body".to_string(), Value::Shape(h))].into())
+        let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
+        // 大きさが変わらなければ、カーネルが元の形の置き直しとして覚えている
+        if !k::is_rigid(&m) {
+            let moved = BodyMove::of_copy(ctx.kernel(), self.body, src, &m);
+            out.insert(body_move_slot("body"), BodyMoves(vec![moved]).to_value());
+        }
+        Ok(out)
     }
 
     fn rename_param(&self, old: &str, new: &str) -> Result<Option<serde_json::Value>, EvalError> {

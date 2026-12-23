@@ -24,6 +24,7 @@ both_edges_between_two_faces_that_meet_twice_project_and_keep_their_side = "truc
 projected_neighbours_that_part_stop_the_sketch_instead_of_bending = "truck の回(円の辺を返さないので、歯の辺を写せない)"
 projected_tooth_edges_follow_their_own_tooth_or_report = "truck の回(円の辺を返さないので、歯の辺を写せない)"
 sketches_on_occurrences_of_a_gear_stay_on_the_axis_of_the_chosen_one = "truck の回(穴をあけた形を傾けて置き直す計算が終わらない)"
+a_face_of_gears_overlapping_each_other_is_not_taken_as_a_gear = "truck の回(同じ平面で重なる歯車のブーリアンに失敗する)"
 a_whole_projected_tooth_follows_or_names_the_edges_that_cannot = "truck の回(円の辺を返さないので、歯の辺を写せない)"
 a_projected_edge_pulled_off_its_source_is_reported = "truck の回(円の辺を返さないので、歯の辺を写せない)"
 a_thread_on_a_turned_shaft_starts_at_the_same_place_on_the_shaft = "truck の回(らせんの掃引に対応していない)"
