@@ -1115,6 +1115,7 @@ impl Sketch {
     /// 長さや中点のように、切って意味の変わる拘束は外す。パターンの写しなら、その写しを並びから
     /// 外す([`Sketch::patterns_detach`])。
     pub(crate) fn replace_curve(&mut self, old: EntityId, new: EntityId) {
+        let offsets = self.offsets_prepare(&[old].into(), &|_, _| Some(new));
         let swap = |x: &mut EntityId| {
             if *x == old {
                 *x = new;
@@ -1204,6 +1205,7 @@ impl Sketch {
         if !orphan.is_empty() {
             self.remove_entities(&orphan);
         }
+        self.offsets_settle(offsets);
     }
 
     /// 点が、図形の端ではなく単独の点として置かれていたか(拘束の参照があれば残す目安)。

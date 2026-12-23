@@ -242,7 +242,7 @@ impl Sketch {
     }
 
     /// オフセットの拘束 `id` の関係のうち、ほかの関係や拘束で既に決まるもの(余分)を外す。
-    fn drop_redundant_parts(&mut self, id: crate::ConstraintId) {
+    pub(crate) fn drop_redundant_parts(&mut self, id: crate::ConstraintId) {
         let values = self.measured_values(0.0);
         let Ok(gone) = crate::solver::redundant_parts(self, &values, id) else {
             return;

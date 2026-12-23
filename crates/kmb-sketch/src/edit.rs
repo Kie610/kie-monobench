@@ -207,6 +207,7 @@ impl Sketch {
             .filter(|p| !remaining.contains(p))
             .collect();
         gone.extend(freed);
+        let offsets = self.offsets_prepare(&gone, &|s, old| s.sibling_piece(old, &gone));
         self.patterns_forget(&gone);
         self.entities.retain(|e| !gone.contains(&e.id()));
         // まとまりの拘束(オフセット)は、消えた要素の関係だけ外す
@@ -261,6 +262,7 @@ impl Sketch {
             self.add_constraint(ConstraintKind::Coincident { a, b });
             used.extend([a, b]);
         }
+        self.offsets_settle(offsets);
     }
 
     /// 基準点(mm)に最も近い点。`tol` より遠ければ `None`。同じ近さなら投影でない点
