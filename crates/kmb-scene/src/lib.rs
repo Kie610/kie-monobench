@@ -11,8 +11,8 @@
 use kmb_cad::{Exprs, angle, expr_refs, length, output, parse, rename};
 use kmb_core::kernel::ShapeHandle;
 use kmb_core::{
-    Action, Arg, Context, Descriptor, EvalCtx, EvalError, Extension, Feature, Field, Input,
-    InputRef, Outcome, Outputs, Payload, Place, Ref, RefKind, Registry, Value,
+    Action, Arg, Context, Descriptor, Edit, EvalCtx, EvalError, Extension, Feature, FeatureId,
+    Field, Input, InputRef, Outcome, Outputs, Payload, Place, Ref, RefKind, Registry, Value,
 };
 use kmb_look::decor::{self, Lamp};
 use serde::{Deserialize, Serialize};
@@ -323,6 +323,29 @@ impl Decal {
         })
     }
 
+    /// 面 `face` に、今の値 `now` で `turned`(rad)だけ回して貼り直した物。パラメータを読む式は今の値に
+    /// 替え、数だけの式は書いたまま残す。
+    fn fixed(mut self, now: &decor::Decal, face: Ref, turned: f64) -> Result<Decal, EvalError> {
+        self.face = vec![face];
+        let round = |v: f64| (v * 1e9).round() / 1e9 + 0.0;
+        for (e, v, unit) in [
+            (&mut self.x, now.offset[0], " mm"),
+            (&mut self.y, now.offset[1], " mm"),
+            (&mut self.width, now.width, " mm"),
+            (&mut self.opacity, now.opacity, ""),
+        ] {
+            if !kmb_core::expr_inputs(e)?.is_empty() {
+                *e = format!("{}{unit}", round(v));
+            }
+        }
+        if turned.abs() > 1e-6 || !kmb_core::expr_inputs(&self.angle)?.is_empty() {
+            // −180〜180 度に収める
+            let (s, c) = (now.angle + turned).sin_cos();
+            self.angle = format!("{} deg", round(s.atan2(c).to_degrees()));
+        }
+        Ok(self)
+    }
+
     /// 貼る面(ボディの機能と面の名前)。
     fn target(&self) -> Result<(kmb_core::FeatureId, String), EvalError> {
         match self.face.as_slice() {
@@ -567,6 +590,72 @@ fn decal_face(cx: &Context<'_>) -> Result<Ref, String> {
     })
 }
 
+/// 同じ部品を置いた場所のボディ `bodies`(と面の名前)に、元の部品の面から広がって見えている絵を、
+/// そのボディの面に貼ったデカールとして足す変更(元の部品から独立させた後も、同じ絵が同じ向きで残る)。
+/// 値は今の物で、元のデカールやその式のパラメータを後から変えても変わらない。
+pub fn keep_placed_decals(
+    cx: &Context<'_>,
+    bodies: &[(FeatureId, Vec<String>)],
+) -> Result<Vec<Edit>, String> {
+    let root_of = |id| kmb_core::body_root(cx.data, cx.registry, id);
+    // 面ごとの (デカールの機能, 今の値, 元の部品からの向きの違い)
+    let mut seen: decor::ByFace<(FeatureId, decor::Decal, Option<decor::Turn>)> =
+        Default::default();
+    for f in &cx.data.features {
+        let shown = cx.output(f.id, decor::DECAL);
+        if let Some(d) = shown.and_then(decor::Decal::without_image) {
+            let on = seen.entry(root_of(d.body)).or_default();
+            on.insert(d.face.clone(), (f.id, d, None));
+        }
+    }
+    if seen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shown = cx.visible_bodies();
+    let placed = decor::placed(cx.data, cx.registry, cx.kernel.as_ref(), &shown);
+    decor::spread(&mut seen, &placed, |(id, d, _), p| (id, d, Some(p.turn)));
+    let mut edits = Vec::new();
+    for (root, faces) in bodies {
+        let Some(&(last, h)) = shown.iter().find(|b| root_of(b.0) == *root) else {
+            continue;
+        };
+        let inherited: Vec<_> = seen
+            .get(root)
+            .into_iter()
+            .flatten()
+            .filter_map(|(face, (id, d, turn))| Some((face, *id, d, (*turn)?)))
+            .filter(|(face, ..)| faces.contains(face))
+            .collect();
+        if inherited.is_empty() {
+            continue;
+        }
+        let mesh = cx.kernel.mesh(h, 0.1).map_err(|e| e.to_string())?;
+        for (face, id, d, turn) in inherited {
+            // 向きの決まらない面(閉じた円筒など)には絵が出ていないので、回転はそのまま
+            let turned = mesh
+                .face_names
+                .iter()
+                .position(|n| n == face)
+                .and_then(|i| decor::face_plane(&mesh, i))
+                .map_or(0.0, |(_, n)| decor::turned_by(n, &turn));
+            let entry = cx.data.feature(id).ok_or("デカールの機能がありません")?;
+            let on = Ref::Face {
+                feature: last,
+                face: face.clone(),
+            };
+            let made = parse::<Decal>(&entry.data)
+                .and_then(|made| made.fixed(d, on, turned))
+                .map_err(|e| e.to_string())?;
+            edits.push(Edit::Insert {
+                type_id: entry.type_id.clone(),
+                name: entry.name.clone(),
+                data: serde_json::to_value(made).map_err(|e| e.to_string())?,
+            });
+        }
+    }
+    Ok(edits)
+}
+
 /// 面の大きさから、初めの幅(面の面積の平方根の 6 割、1 mm 単位)。
 fn first_width(cx: &Context<'_>, face: &Ref) -> Option<f64> {
     let Ref::Face { feature, face } = face else {
@@ -696,5 +785,50 @@ mod tests {
         let big = vec![0u8; MAX_BYTES + 1];
         let e = Decal::from_bytes("x.png", &big, face).unwrap_err();
         assert!(e.contains("4 MB"), "{e}");
+    }
+
+    /// 独立させた部品へ写すデカールは、パラメータを読む式だけを今の値に替え、向きの違いを回転に足す。
+    #[test]
+    fn a_kept_decal_no_longer_reads_parameters() {
+        let face = |n: u64| Ref::Face {
+            feature: FeatureId(n),
+            face: "f1:end".into(),
+        };
+        let made = Decal {
+            face: vec![face(1)],
+            file: "x.png".into(),
+            image: "QUJD".into(),
+            px: [4, 2],
+            x: "幅 / 2".into(),
+            y: "1 in".into(),
+            angle: zero_deg(),
+            width: "幅".into(),
+            opacity: "0.5".into(),
+            flip_h: true,
+            flip_v: false,
+        };
+        let now = decor::Decal {
+            body: FeatureId(1),
+            face: "f1:end".into(),
+            image: String::new(),
+            key: 1,
+            px: [4, 2],
+            offset: [15.0, 25.4],
+            width: 30.0,
+            angle: 0.0,
+            opacity: 0.5,
+            flip_h: true,
+            flip_v: false,
+        };
+        let same = made.clone().fixed(&now, face(2), 0.0).unwrap();
+        let want = Decal {
+            face: vec![face(2)],
+            x: "15 mm".into(),
+            width: "30 mm".into(),
+            ..made.clone()
+        };
+        assert_eq!(same, want);
+        let turned = made.fixed(&now, face(2), 1.5 * std::f64::consts::PI);
+        assert_eq!(turned.unwrap().angle, "-90 deg");
     }
 }

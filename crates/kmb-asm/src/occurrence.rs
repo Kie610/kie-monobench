@@ -13,7 +13,11 @@ use kmb_cad::solid;
 use kmb_core::kernel::{self as k, Matrix4};
 use kmb_core::{
     BodyId, Context, DocumentData, Edit, EvalCtx, EvalError, Feature, FeatureId, FeatureStatus,
-    Field, InputRef, Outcome, Outputs, Problem, Registry, Value, body_labels, body_root,
+    Field, InputRef, Outcome, Outputs, Payload, Problem, Registry, ShapeHandle, Value, body_labels,
+    body_root,
+};
+use kmb_interchange::{
+    MarkSource, ShownBody, THREAD_MARKS_OUTPUT, ThreadMark, ThreadMarks, marks_by_body,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -49,6 +53,9 @@ pub struct Detached {
     pub step: String,
     /// 面の名前(形の面の順)。読み直した形に付け直し、面を参照する後ろの機能が外れないようにする
     pub faces: Vec<String>,
+    /// 元の部品から広がっていたねじの見せ方の印(形は変えない。形と同じ位置)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<ThreadMark>,
 }
 
 /// 行の順の 16 個を行列にする。
@@ -98,6 +105,7 @@ impl Feature for Occurrence {
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         let kernel = ctx.kernel();
         let kernel_err = |e: kmb_core::KernelError| EvalError::Kernel(e.to_string());
+        let mut out = Outputs::new();
         let h = match &self.detached {
             Some(d) => {
                 let h = kernel.import_step(&d.step).map_err(kernel_err)?;
@@ -114,6 +122,13 @@ impl Feature for Occurrence {
                     .zip(d.faces.iter().cloned())
                     .filter(|(a, b)| a != b)
                     .collect();
+                if !d.threads.is_empty() {
+                    let marks = d.threads.clone();
+                    out.insert(
+                        THREAD_MARKS_OUTPUT.to_string(),
+                        ThreadMarks { marks }.to_value(),
+                    );
+                }
                 if renames.is_empty() {
                     h
                 } else {
@@ -137,7 +152,8 @@ impl Feature for Occurrence {
                 kernel.instance(src, &m).map_err(kernel_err)?
             }
         };
-        Ok([("body".to_string(), Value::Shape(h))].into())
+        out.insert("body".to_string(), Value::Shape(h));
+        Ok(out)
     }
 }
 
@@ -466,8 +482,43 @@ fn keep_looks(cx: &Context<'_>, bodies: &[(FeatureId, Vec<String>)]) -> Result<V
     Ok(edits)
 }
 
-/// 独立した部品にする: 中の出現の機能(入れ子も)に、その時の形と、元の部品から受け継いでいた外観と
-/// 材料を写して持たせる。機能の番号は変えないので、ジョイントや参照はそのまま。
+/// 出現 `root`(形 `h`)に、元の部品やほかの置き場所のねじから広がっている見せ方の印(`h` の位置)。
+/// 自分のボディに付けたねじは、独立させた後もその機能が出すので入れない。
+fn spread_threads(cx: &Context<'_>, root: FeatureId, h: ShapeHandle) -> Vec<ThreadMark> {
+    let root_of = |id| body_root(cx.data, cx.registry, id);
+    let made: Vec<(FeatureId, Option<ShapeHandle>, ThreadMarks)> = cx
+        .data
+        .features
+        .iter()
+        .filter_map(|f| {
+            let marks = ThreadMarks::from_value(cx.output(f.id, THREAD_MARKS_OUTPUT)?)?;
+            let body = match cx.output(f.id, "body") {
+                Some(Value::Shape(h)) => Some(*h),
+                _ => None,
+            };
+            Some((root_of(f.id), body, marks))
+        })
+        .filter(|m| m.0 != root)
+        .collect();
+    if made.is_empty() {
+        return Vec::new();
+    }
+    let mut shown: Vec<ShownBody> = cx
+        .visible_bodies()
+        .into_iter()
+        .map(|(last, h)| (last, h, root_of(last)))
+        .filter(|b| b.2 != root)
+        .collect();
+    shown.push((root, h, root));
+    let sources: Vec<MarkSource<'_>> = made.iter().map(|(r, h, m)| (*r, *h, m)).collect();
+    marks_by_body(cx.kernel.as_ref(), &shown, &sources)
+        .remove(&root)
+        .unwrap_or_default()
+}
+
+/// 独立した部品にする: 中の出現の機能(入れ子も)に、その時の形と、元の部品から受け継いでいた外観・
+/// 材料・デカール・ねじの見せ方の印を写して持たせる。機能の番号は変えないので、ジョイントや参照は
+/// そのまま。
 pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
     let (id, _) = occurrence_part(cx)?;
     let mut edits = Vec::new();
@@ -492,6 +543,7 @@ pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
         o.detached = Some(Detached {
             step,
             faces: faces.clone(),
+            threads: spread_threads(cx, root, h),
         });
         edits.push(Edit::SetData {
             id: root,
@@ -500,6 +552,7 @@ pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
         bodies.push((root, faces));
     }
     edits.extend(keep_looks(cx, &bodies)?);
+    edits.extend(kmb_scene::keep_placed_decals(cx, &bodies)?);
     let name = cx.data.component(id).map_or("", |c| c.name.as_str());
     log::info!("部品「{name}」を独立させる(出現 {} 個)", bodies.len());
     Ok(Outcome::Change {

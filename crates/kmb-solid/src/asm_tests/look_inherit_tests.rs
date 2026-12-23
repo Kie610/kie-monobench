@@ -2,7 +2,7 @@
 //! 試験の組立と道具は親(`asm_tests`)のものを使う。
 
 use super::*;
-use kmb_cad_modify::{SPLIT, SPLIT_PART};
+use kmb_cad_modify::{MOVE, SPLIT, SPLIT_PART};
 use kmb_cad_pattern::{LINEAR_PATTERN, MIRROR, PATTERN_COPY};
 
 /// 板 30×20×5(y は 10〜30)を、別のボディの写し 2 つ(写しの 2 つ目は写しのボディの機能)と、
@@ -114,4 +114,46 @@ fn copies_and_split_parts_follow_the_material_of_the_source_body() {
         .collect();
     mats.sort();
     assert_eq!(mats, ["真鍮", "銅", "銅", "銅", "銅"]);
+}
+
+/// 「移動/コピー」で写したボディも、元の板の外観と材料に従い、元と同じ重さになる。写しの写しも同じ。
+/// 写しにだけ付けた材料はその写しから先に効く。写さずに動かすだけなら、同じボディのまま。
+#[test]
+fn a_moved_copy_follows_the_look_and_the_material_of_the_source_body() {
+    let reg = registry();
+    let k: Arc<dyn Kernel> = Arc::new(SmlibKernel::new());
+    let mut b = DocBuilder::new();
+    let a = block(&mut b, "板", [0.0, 0.0, 30.0, 20.0], 5.0, 0.0);
+    let copy = |of: FeatureId, copy: bool| json!({"body": of.0, "x": "40 mm", "copy": copy});
+    let c = b.feature(MOVE, "写し", copy(a, true));
+    let cc = b.feature(MOVE, "写しの写し", copy(c, true));
+    let m = b.feature(MOVE, "動かす", copy(a, false));
+    let mut doc = b.finish("写しの材料");
+    assert_eq!(body_root(doc.data(), &reg, m), a);
+    let mut looks = kmb_look::appearance::of(doc.data());
+    looks.set_body(a, Some("赤"));
+    let op = doc.data().section_op(&looks).unwrap();
+    doc.apply(Transaction::new("外観", vec![op])).unwrap();
+    let look = |id| kmb_look::appearance::appearance_of(doc.data(), &reg, id);
+    assert_eq!([a, c, cc].map(look), [(); 3].map(|_| Some("赤".into())));
+    set_material(&mut doc, a, "アルミ");
+    let density = |n: &str| kmb_look::material::phys_material(n).unwrap().density;
+    let mass = |n: &str| 30.0 * 20.0 * 5.0 * density(n) / 1000.0;
+    // 部品表の (材料, 1 個の質量) を個数だけ並べた物が `want` か
+    let check = |doc: &mut Document, want: [&str; 3]| {
+        let mut rows: Vec<(String, f64)> = bom(doc, &reg, &k)
+            .into_iter()
+            .flat_map(|(mat, g, n)| std::iter::repeat_n((mat, g.unwrap()), n))
+            .collect();
+        rows.sort_by(|x, y| x.0.cmp(&y.0));
+        let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(names, want, "{rows:?}");
+        assert!(
+            rows.iter().all(|(n, g)| (g - mass(n)).abs() < 0.01),
+            "{rows:?}"
+        );
+    };
+    check(&mut doc, ["アルミ"; 3]);
+    set_material(&mut doc, c, "真鍮");
+    check(&mut doc, ["アルミ", "真鍮", "真鍮"]);
 }

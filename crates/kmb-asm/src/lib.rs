@@ -1061,6 +1061,7 @@ impl Extension for AsmCommands {
                 .disabled_if(occurrence::place_why(cx)),
             Action::new(DETACH_OCCURRENCE, "独立した部品にする", "cad")
                 .arg(Arg::integer("part", "出現の部品の番号(省くと選んでいるボディの部品)"))
+                .role(kmb_interchange::role::action::SETTLED)
                 .menu("組立")
                 .icon("component")
                 .aliases("どくりつ 独立 しゅつげん 出現 きりはなす 切り離す detach")

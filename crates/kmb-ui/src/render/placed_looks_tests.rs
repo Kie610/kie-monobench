@@ -287,3 +287,62 @@ fn a_decal_turns_with_the_placed_part() {
         [[1, 0, 0], [0, 1, 0], [1, 0, 0]]
     );
 }
+
+/// 絵の枠(絵の無い板は `None`)。
+fn frames(p: &Placed, end: &str) -> [Option<kmb_render::decal::DecalFrame>; 3] {
+    [0, 1, 2].map(|i| p.look(i, end)?.decal?.frame)
+}
+
+/// 2 つの枠が同じ所・同じ向き・同じ大きさか。
+fn same_frame(a: &kmb_render::decal::DecalFrame, b: &kmb_render::decal::DecalFrame) -> bool {
+    [(a.origin, b.origin), (a.u, b.u), (a.v, b.v), (a.n, b.n)]
+        .iter()
+        .all(|(x, y)| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-3))
+}
+
+/// 独立した部品にしても、その場所に見えていた絵は同じ面に同じ向きで残る(部品を回した後でも)。
+/// 後から元の絵を直しても独立させた部品の絵は変わらず、元に戻すと写した絵も一度に消える。
+#[test]
+fn an_independent_part_keeps_the_decal_it_showed() {
+    let mut p = Placed::new();
+    p.decal(0, ":end");
+    let decal = p.ws.document().data().features.last().unwrap().id;
+    let second = p.roots[1];
+    let turn = Edit::Insert {
+        type_id: kmb_cad_modify::MOVE.into(),
+        name: "回す".into(),
+        data: json!({"body": second.0, "mode": "rotate", "axis_ref": {"kind": "origin_z"}, "angle": "50 deg"}),
+    };
+    let made = p.ws.cur.work.apply_edits("回す", vec![turn]);
+    assert!(p.ws.after_change(made.map(|_| ())));
+    p.ws.wait();
+    let before = frames(&p, ":end").map(|f| f.expect("置いた全部に絵がある"));
+    let count = p.ws.document().data().features.len();
+    let part = p.ws.document().data().component_of(second).unwrap().id;
+    p.ws.clear_selection();
+    p.run("asm.occurrence_detach", json!({"part": part}));
+    assert!(
+        p.ws.cur.creating.is_none(),
+        "写した絵の編集パネルは開かない"
+    );
+    let after = frames(&p, ":end");
+    for i in 0..3 {
+        let f = after[i].unwrap_or_else(|| panic!("{i} 番目の絵が消えた"));
+        assert!(same_frame(&before[i], &f), "{i}: {:?} → {f:?}", before[i]);
+    }
+    assert_eq!(p.ws.document().data().features.len(), count + 1);
+    // 元の絵を小さくすると、まだ出現の 3 つ目だけが付いて来る
+    let mut data = p.ws.document().data().feature(decal).unwrap().data.clone();
+    data["width"] = json!("5 mm");
+    let edit = Edit::SetData { id: decal, data };
+    let made = p.ws.cur.work.apply_edits("絵の幅", vec![edit]);
+    assert!(p.ws.after_change(made.map(|_| ())));
+    p.ws.wait();
+    let now = frames(&p, ":end").map(|f| f.expect("絵"));
+    let same = [0, 1, 2].map(|i| same_frame(&before[i], &now[i]));
+    assert_eq!(same, [false, true, false]);
+    p.ws.undo();
+    p.ws.undo();
+    p.ws.wait();
+    assert_eq!(p.ws.document().data().features.len(), count);
+}

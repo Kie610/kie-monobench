@@ -182,7 +182,7 @@ fn body_face_looks(
         |b| kmb_core::body_root(cx.data, cx.registry, b),
         || {
             let shown = cx.visible_bodies();
-            kmb_render::decal::placed(cx.data, cx.registry, cx.kernel.as_ref(), &shown)
+            kmb_look::decor::placed(cx.data, cx.registry, cx.kernel.as_ref(), &shown)
         },
         &images,
         &decode,

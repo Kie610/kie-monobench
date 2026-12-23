@@ -559,6 +559,54 @@ fn a_thread_on_one_placed_plate_shows_on_every_placed_plate() {
     }
 }
 
+/// 板を 2 つ置いて穴にねじ(属性のみ)を付け、1 つ目の置き場所を独立した部品にしても、ねじ山の陰影は
+/// 同じ穴に 1 つずつ残る。後から元のねじを消すと、独立させた板の陰影だけが残る。
+#[test]
+fn an_independent_plate_keeps_the_thread_marks_it_showed() {
+    let (mut t, hole, c) = holed_plate();
+    run(
+        &mut t,
+        PLACE_OCCURRENCE,
+        json!({"part": c, "count": 2}),
+        None,
+    );
+    let placed = placed_bodies(&t, c);
+    let face = hole_wall(&t, hole, hole);
+    let thread = insert(
+        &mut t,
+        kmb_cad_hole::THREAD,
+        "ねじ",
+        json!({"target": hole.0, "face": face, "size": "M4"}),
+    );
+    let before = thread_xs(&t);
+    assert_eq!(before.len(), 3, "{before:?}");
+    let own = t.doc.data().component_of(placed[0]).unwrap().id;
+    run(
+        &mut t,
+        kmb_asm::DETACH_OCCURRENCE,
+        json!({"part": own}),
+        None,
+    );
+    let after = thread_xs(&t);
+    assert_eq!(after.len(), 3, "{before:?} → {after:?}");
+    for (body, xs) in &before {
+        let now = &after[body];
+        assert!(
+            now.len() == 1 && (now[0] - xs[0]).abs() < 1e-6,
+            "{before:?} → {after:?}"
+        );
+    }
+    t.doc
+        .apply(Transaction::new(
+            "ねじを消す",
+            vec![Op::RemoveFeature { id: thread }],
+        ))
+        .unwrap();
+    t.recompute();
+    let left: Vec<FeatureId> = thread_xs(&t).into_keys().collect();
+    assert_eq!(left, vec![placed[0]]);
+}
+
 /// 元の板の上の面を赤に、ボディをアルミにすると、置いた 2 つの板も 3MF に赤い面で書き、質量も
 /// アルミで数える(出現は元の部品の材料と色に従う)。
 #[test]

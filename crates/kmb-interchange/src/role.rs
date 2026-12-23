@@ -87,6 +87,9 @@ pub mod action {
 
     /// パラメータの表の式をまとめて検査し、1回の変更として適用する。
     pub const APPLY_PARAM_BATCH: ActionRole = ActionRole("apply_param_batch");
+    /// 押した時に決まる操作。機能を足しても、画面は「作っている途中」にせず編集パネルを開かない
+    /// (足した機能は、操作のついでに残した物)。いくつの操作に付いてもよい([`super::MARKERS`])
+    pub const SETTLED: ActionRole = ActionRole("settled");
 
     /// 全部(名前の重なりの試験に使う)。
     pub const ALL: &[ActionRole] = &[
@@ -117,6 +120,7 @@ pub mod action {
         NEW_COMPONENT,
         MOVE_COMPONENT,
         SET_VISIBILITY,
+        SETTLED,
     ];
 }
 
@@ -184,6 +188,7 @@ pub const MARKERS: &[ActionRole] = &[
     action::USE_TEMPLATE,
     action::EXPORT_BODIES,
     action::AUTO_EXPLODE,
+    action::SETTLED,
 ];
 
 /// 機能の種類の役割のうち、1 つを探すためでなく種類の性質を示す印(いくつの種類に付いてもよい)。

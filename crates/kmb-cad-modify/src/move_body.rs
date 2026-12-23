@@ -192,6 +192,11 @@ impl Feature for MoveBody {
         v
     }
 
+    /// 写しは元のボディの材料と外観に従う。動かすだけなら同じボディのまま。
+    fn body_from(&self) -> Option<FeatureId> {
+        self.copy.then_some(self.body)
+    }
+
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         let src = body_of(ctx, self.body)?;
         let m = self.matrix(ctx, src)?;
