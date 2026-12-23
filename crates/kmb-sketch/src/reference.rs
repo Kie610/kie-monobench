@@ -770,6 +770,8 @@ fn end_order(
 pub struct Refreshed {
     /// 元の形が見つからない要素
     pub lost: Vec<crate::EntityId>,
+    /// `lost` のうち、端の点を分け合うほかの写した要素と一緒に動いた要素(ほかは前の位置のまま)
+    pub dragged: Vec<crate::EntityId>,
     /// 元の形は見つかったが、端の点を分け合うほかの写した要素に合わせたので、元の形から離れた要素
     pub strayed: Vec<crate::EntityId>,
 }
@@ -787,10 +789,11 @@ pub fn refresh_projections_with_values(
         *sketch = before;
         return Err(reason);
     }
-    let strayed = torn.entities.into_iter().filter(|e| !lost.contains(e));
+    let (dragged, strayed) = torn.entities.into_iter().partition(|e| lost.contains(e));
     Ok(Refreshed {
-        strayed: strayed.collect(),
         lost,
+        dragged,
+        strayed,
     })
 }
 

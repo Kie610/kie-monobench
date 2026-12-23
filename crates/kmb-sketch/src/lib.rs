@@ -258,7 +258,7 @@ impl Payload for SolveDiagnosis {
     const TYPE: &'static str = "sketch.diagnosis@1";
 }
 
-/// 元の形から離れた写した要素がある時だけ付ける派生出力(画面がその線を見分けて描く)。
+/// 元に付いて行けない写した要素の番号の派生出力。ある時だけ付ける([`STRAYED_OUTPUT`]・[`DRAGGED_OUTPUT`])。
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 struct Strayed(Vec<EntityId>);
@@ -267,10 +267,13 @@ impl Payload for Strayed {
     const TYPE: &'static str = "sketch.strayed@1";
 }
 
-/// 元の形から離れた写した要素の出力の名前。
+/// 元の形から離れた写した要素の出力の名前(画面がその線を見分けて描く)。
 pub const STRAYED_OUTPUT: &str = "strayed";
 
-/// 出力 [`STRAYED_OUTPUT`] の中身。
+/// 元の形が見つからず、端でつながるほかの写した要素と一緒に動いた要素の出力の名前(画面の欄が使う)。
+pub const DRAGGED_OUTPUT: &str = "dragged";
+
+/// 出力 [`STRAYED_OUTPUT`]・[`DRAGGED_OUTPUT`] の中身。
 pub fn strayed_of(value: &Value) -> Vec<EntityId> {
     Strayed::from_value(value).map_or_else(Vec::new, |s| s.0)
 }
@@ -387,6 +390,7 @@ impl Feature for Sketch {
             None => base,
         };
         let mut strayed = Vec::new();
+        let mut dragged = Vec::new();
         // 写した要素の位置を元の形から取り直す(元の寸法を変えると、描いた形がついてくる)
         let mut sketch = self.clone();
         let mut warnings: Vec<String> = noted.into_iter().collect();
@@ -462,6 +466,7 @@ impl Feature for Sketch {
                 .map_err(EvalError::InvalidData)?;
             let lost = refreshed.lost;
             strayed = refreshed.strayed;
+            dragged = refreshed.dragged;
             if sketch
                 .projections
                 .iter()
@@ -473,11 +478,18 @@ impl Feature for Sketch {
                 let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
                 ids.join(", ")
             };
-            if !lost.is_empty() {
-                warnings.push(format!(
-                    "写した要素 {} の元の辺や角が見つかりません(前の位置のまま)",
-                    names(&lost)
-                ));
+            let (moved, still): (Vec<EntityId>, Vec<EntityId>) =
+                lost.iter().partition(|e| dragged.contains(e));
+            for (ids, place) in [
+                (still, "前の位置のまま"),
+                (moved, "端でつながるほかの写した線と一緒に動きました"),
+            ] {
+                if !ids.is_empty() {
+                    warnings.push(format!(
+                        "写した要素 {} の元の辺や角が見つかりません({place})",
+                        names(&ids)
+                    ));
+                }
             }
             if !strayed.is_empty() {
                 warnings.push(format!(
@@ -521,8 +533,10 @@ impl Feature for Sketch {
         if let Some(p) = placed {
             out.insert("placed".into(), p.to_value());
         }
-        if !strayed.is_empty() {
-            out.insert(STRAYED_OUTPUT.into(), Strayed(strayed).to_value());
+        for (name, ids) in [(STRAYED_OUTPUT, strayed), (DRAGGED_OUTPUT, dragged)] {
+            if !ids.is_empty() {
+                out.insert(name.into(), Strayed(ids).to_value());
+            }
         }
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)

@@ -713,3 +713,30 @@ fn loops_on_different_planes_give_no_extrudable_region() {
     let sol = solve3d(&s, &HashMap::new()).unwrap();
     assert!(flat_profile(&s, &sol, &kmb_core::Plane::XY).is_none());
 }
+
+/// 取り込んだ線は端の点を分け合わないので、角でつながる 2 本の片方の元の辺が無くなっても、
+/// もう片方の動きに引かれずに前の位置に残る。
+#[test]
+fn an_included_line_without_its_source_stays_when_its_neighbor_moves() {
+    let frame = kmb_core::Plane::XY;
+    let item = |face: &str, a: P3, b: P3| body::BodyItem {
+        source: kmb_sketch::ProjectionSource::Edge {
+            feature: kmb_core::FeatureId(2),
+            faces: ["top".into(), face.into()],
+        },
+        shape: body::BodyShape::Line(a, b),
+    };
+    let mut s = Sketch3d::default();
+    let low = item("s0", [0.0, 0.0, 5.0], [30.0, 0.0, 5.0]);
+    let right = item("s1", [30.0, 0.0, 5.0], [30.0, 20.0, 5.0]);
+    body::include_item(&mut s, &low, &frame);
+    let gone = body::include_item(&mut s, &right, &frame);
+    let shorter = item("s0", [0.0, 0.0, 5.0], [27.0, 0.0, 5.0]);
+    assert_eq!(body::refresh_includes(&mut s, &[shorter], &frame), [gone]);
+    let sol = solve3d(&s, &vals(&s, &[])).unwrap();
+    let (a, b) = s.line_ends(gone).unwrap();
+    assert_eq!(
+        (sol.points[&a], sol.points[&b]),
+        ([30.0, 0.0, 5.0], [30.0, 20.0, 5.0])
+    );
+}

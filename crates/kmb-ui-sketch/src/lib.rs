@@ -649,9 +649,14 @@ fn sketch_of(host: &EditorHost<'_>, entry: &FeatureEntry) -> Option<(Sketch, Sol
     Some((sketch, solution))
 }
 
-/// 計算したスケッチの、元の辺から離れた投影。
-fn strayed_in(host: &EditorHost<'_>, entry: &FeatureEntry) -> Vec<kmb_sketch::EntityId> {
-    host.output(entry.id, kmb_sketch::STRAYED_OUTPUT)
+/// 計算したスケッチの、元に付いて行けない投影。`output` は `STRAYED_OUTPUT`(元の辺から離れた)か
+/// `DRAGGED_OUTPUT`(元が見つからず、ほかの投影と一緒に動いた)。
+fn unfollowed_in(
+    host: &EditorHost<'_>,
+    entry: &FeatureEntry,
+    output: &str,
+) -> Vec<kmb_sketch::EntityId> {
+    host.output(entry.id, output)
         .map_or_else(Vec::new, kmb_sketch::strayed_of)
 }
 
@@ -881,13 +886,15 @@ impl SketchEditor {
         (s, sol2)
     }
 
-    /// 元に付いて行けない投影の欄: 元が見つからない物と、元の辺から離れた物。直したスケッチを返す。
+    /// 元に付いて行けない投影の欄: 元が見つからない物(`dragged` はそのうち端が動いた物)と、元の辺から
+    /// 離れた物。直したスケッチを返す。
     fn loose_projections_panel(
         &mut self,
         ui: &mut egui::Ui,
         sketch: &Sketch,
         sol: &Solution,
         strayed: &[kmb_sketch::EntityId],
+        dragged: &[kmb_sketch::EntityId],
     ) -> Option<Sketch> {
         let refs = &self.refs.as_ref()?.1;
         let linked = self.linked.as_ref().map_or(&[][..], |(_, l)| l.as_slice());
@@ -902,10 +909,15 @@ impl SketchEditor {
             .copied()
             .filter(|id| sketch.is_projected(*id) && !lost.contains(id))
             .collect();
+        let place = match lost.iter().filter(|id| dragged.contains(id)).count() {
+            0 => "前の位置のまま".into(),
+            n if n == lost.len() => "端でつながるほかの投影と一緒に動いた".into(),
+            n => format!("うち {n} 個は端でつながるほかの投影と一緒に動いた"),
+        };
         // 両方の欄が並んでも、ボタンの名前で見分けられるようにする
         let groups = [
             (
-                format!("元が見つからない投影 {} 個(前の位置のまま)", lost.len()),
+                format!("元が見つからない投影 {} 個({place})", lost.len()),
                 ["選ぶ", "投影をやめる", "削除"],
                 lost,
             ),
@@ -1348,7 +1360,7 @@ impl FeatureEditor for SketchEditor {
                 underlay,
                 pictures: &pictures,
                 refs,
-                strayed: &strayed_in(host, entry),
+                strayed: &unfollowed_in(host, entry, kmb_sketch::STRAYED_OUTPUT),
                 sections,
                 bodies,
                 origins: &origins,
@@ -1499,8 +1511,9 @@ impl FeatureEditor for SketchEditor {
             ui.separator();
         }
         // 元に付いて行けない投影
-        let strayed = strayed_in(host, entry);
-        if let Some(s) = self.loose_projections_panel(ui, &sketch, &solution, &strayed) {
+        let [strayed, dragged] = [kmb_sketch::STRAYED_OUTPUT, kmb_sketch::DRAGGED_OUTPUT]
+            .map(|output| unfollowed_in(host, entry, output));
+        if let Some(s) = self.loose_projections_panel(ui, &sketch, &solution, &strayed, &dragged) {
             return Some(to_value(s));
         }
         // 制御点のスプライン: 次数(既定は 5)

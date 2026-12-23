@@ -522,13 +522,17 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
             let control = editor.tool == Tool::ControlSpline;
             if let Some(w) = click {
                 let p = inp.pick(w);
+                let here = |q: &Pick| {
+                    (q.point.is_some() && q.point == p.point) || dist(q.pos, w) <= inp.tol
+                };
                 // 最初の点を押すと閉じる
-                let first = editor.spline_pts.first().copied();
-                let closes = editor.spline_pts.len() >= 3
-                    && first.is_some_and(|f| {
-                        (f.point.is_some() && f.point == p.point) || dist(f.pos, w) <= inp.tol
-                    });
+                let closes =
+                    editor.spline_pts.len() >= 3 && editor.spline_pts.first().is_some_and(here);
                 if !closes {
+                    // 直前の点と同じ所は足さない(重なった点は曲線を崩す)。離れた前の点へ戻るのは止めない
+                    if editor.spline_pts.last().is_some_and(here) {
+                        return None;
+                    }
                     editor.spline_pts.push(p);
                     return None;
                 }
