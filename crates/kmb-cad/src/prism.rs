@@ -4,7 +4,7 @@
 //! 穴を外周へ橋でつないでから耳を切り落として蓋を三角形に分ける。蓋の分け方は伸ばす長さに
 //! よらないので、[`PrismCap`] を一度作れば長さを変えて何度でも柱にできる。
 
-use kmb_core::kernel::{cross, dot};
+use kmb_core::kernel::{cross, dot, polygon_area};
 
 type P3 = [f64; 3];
 type P2 = [f64; 2];
@@ -53,7 +53,7 @@ impl PrismCap {
             .collect();
         // 外周は左回り、穴は右回り
         for (i, l) in rings.iter_mut().enumerate() {
-            let ccw = area(&flat[i]) > 0.0;
+            let ccw = polygon_area(&flat[i]) > 0.0;
             if ccw != depth[i].is_multiple_of(2) {
                 l.reverse();
             }
@@ -349,16 +349,6 @@ fn in_tri(p: P2, a: P2, b: P2, c: P2) -> bool {
     let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
     let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
     !(neg && pos)
-}
-
-fn area(l: &[P2]) -> f64 {
-    (0..l.len())
-        .map(|k| {
-            let (a, b) = (l[k], l[(k + 1) % l.len()]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum::<f64>()
-        / 2.0
 }
 
 fn inside(l: &[P2], p: P2) -> bool {
