@@ -36,6 +36,7 @@ mod model;
 mod modify;
 mod names;
 mod offset;
+mod offset_follow;
 mod origin;
 mod pattern;
 mod pattern_expr;
@@ -702,6 +703,8 @@ mod constraint_summary_tests;
 mod endpoint_trim_tests;
 #[cfg(test)]
 mod extend_shared_end_tests;
+#[cfg(test)]
+mod offset_source_cut_tests;
 #[cfg(test)]
 mod removal_connection_tests;
 #[cfg(test)]
