@@ -2,7 +2,8 @@
 //! (面をクリックしてあけた物も、面のスケッチの点にあけた物も)歯数を増やしても減らしても消えず、軸から
 //! 同じ所にあること。歯の辺を写したスケッチが、歯数を変えると同じ名前の歯の辺に付いて行き、その歯が
 //! 無くなれば別の辺へ移らずに知らせること。「移動/コピー」・パターン・ミラー・部品の位置で動かした・
-//! 写した歯車の面でも穴が残り、部品の出現の面でもスケッチが残ること。
+//! 写した歯車(写しを元と足し合わせた物も)と、「尺度」で大きさを変えた歯車の面でも穴が残り、部品の出現の
+//! 面でもスケッチが残ること。
 
 use super::tests::{TestKernel, assert_ok, close, registry};
 use crate::*;
@@ -30,6 +31,12 @@ struct Bench {
     pose: Matrix4,
     /// 歯車のボディそのものを部品として動かしたか(位置を再計算のたびに読み直す)
     part: bool,
+    /// 写しを元と足し合わせるか([`Bench::copied`])
+    join: bool,
+    /// 面を選ぶ歯車の面の名前に、足し合わせた写しが足した番号(`@f4.2` など)
+    mark: String,
+    /// 面を選ぶボディの歯車の数
+    gears: f64,
 }
 
 const WIDTH: f64 = 5.0;
@@ -70,6 +77,9 @@ impl Bench {
             on: gear,
             pose: k::IDENTITY,
             part: false,
+            join: false,
+            mark: String::new(),
+            gears: 1.0,
         };
         t.recompute();
         t
@@ -107,7 +117,8 @@ impl Bench {
     }
 
     /// 今のボディを、パターンかミラー `type_id` で別のボディに写し、`at` 番目(1 から)の写しを選ぶ。
-    /// `step` は、今のボディから見たその写しの位置。
+    /// `step` は、今のボディから見たその写しの位置。`join` なら、写しを元と足し合わせた 1 つのボディの中の
+    /// その写しを選ぶ。
     fn copied(
         mut self,
         type_id: &str,
@@ -118,13 +129,29 @@ impl Bench {
         let from = self.on;
         data["kind"] = json!("bodies");
         data["bodies"] = json!([from.0]);
-        data["separate"] = json!(true);
+        data["separate"] = json!(!self.join);
         self.on = self.insert(type_id, data);
-        if at > 1 {
+        if self.join {
+            let copies = match self.output(self.on, "copies") {
+                Value::Scalar(q) => q.value,
+                other => panic!("写しの数がない: {other:?}"),
+            };
+            self.gears *= copies + 1.0;
+            self.mark += &format!("@f{}.{at}", self.on.0);
+        } else if at > 1 {
             let copy = json!({"of": self.on.0, "index": at, "source": from.0, "at": at});
             self.on = self.insert(kmb_cad_pattern::PATTERN_COPY, copy);
         }
         self.pose = k::mat_mul(&step, &self.pose);
+        self
+    }
+
+    /// 今のボディの大きさを、歯車の軸の外の点を中心に `s` 倍に変える。
+    fn scaled(mut self, s: f64) -> Self {
+        let c = [40.0, 5.0, -3.0];
+        let data = json!({"body": self.on.0, "point": c, "factor": s.to_string()});
+        self.on = self.insert(kmb_cad_modify::SCALE, data);
+        self.pose = k::mat_mul(&kmb_cad_modify::scaling(c, [s; 3]), &self.pose);
         self
     }
 
@@ -189,7 +216,10 @@ impl Bench {
         // 写しの面の名前には、元の名前の後ろに写しの番号が付く
         let end = format!("f{}:end", self.gear.0);
         let names = self.k.face_names(self.body(self.on)).unwrap();
-        let face = names.into_iter().find(|n| n.starts_with(&end));
+        let face = names.into_iter().find(|n| match self.join {
+            true => *n == format!("{end}{}", self.mark),
+            false => n.starts_with(&end),
+        });
         FacePick {
             feature: self.on,
             face: face.expect("上の端の面"),
@@ -248,22 +278,32 @@ impl Bench {
             .iter()
             .map(|r| r.outer.signed_area() + r.holes.iter().map(|h| h.signed_area()).sum::<f64>())
             .sum();
-        let want = (area - std::f64::consts::PI * at.len() as f64) * WIDTH;
+        // 歯車の幅の向きと、歯車 1 つの体積が、動かした後に何倍になったか
+        let origin = k::transform_point(&self.pose, [0.0; 3]);
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .map(|d| k::sub(k::transform_point(&self.pose, d), origin));
+        let depth = WIDTH * k::dot(z, z).sqrt();
+        let times = k::dot(k::cross(x, y), z).abs();
+        let want =
+            area * WIDTH * times * self.gears - std::f64::consts::PI * at.len() as f64 * depth;
         let got = self.k.mass(self.body(hole)).unwrap().volume;
         assert!(close(got, want, 1e-3), "{what}: 体積 {got}(望み {want})");
         // 位置は穴の壁の網の点で見る(truck は円の辺を返さない)
         let mesh = self.k.mesh(self.body(hole), 0.01).unwrap();
-        let back = k::rigid_inverse(&self.pose);
-        let wall: Vec<[f64; 2]> = mesh
+        let wall: Vec<[f64; 3]> = mesh
             .triangles
             .iter()
             .zip(&mesh.triangle_faces)
             .filter(|(_, f)| mesh.face_names[**f as usize].starts_with(&format!("f{}:", hole.0)))
             .flat_map(|(t, _)| t.map(|i| mesh.positions[i as usize]))
-            .map(|p| k::transform_point(&back, p.map(f64::from)))
-            .map(|p| [p[0], p[1]])
+            .map(|p| p.map(f64::from))
             .collect();
-        let on = |p: &[f64; 2], c: &[f64; 2]| ((p[0] - c[0]).hypot(p[1] - c[1]) - 1.0).abs() < 0.02;
+        // 穴の軸(歯車の軸の向き)からの距離が半径 1 か
+        let axis = k::normalize(z);
+        let on = |p: &[f64; 3], c: &[f64; 2]| {
+            let off = k::cross(k::sub(*p, self.world(*c)), axis);
+            (k::dot(off, off).sqrt() - 1.0).abs() < 0.02
+        };
         for p in &wall {
             assert!(
                 at.iter().any(|c| on(p, c)),
@@ -392,9 +432,9 @@ fn turned_copy(t: Bench) -> Bench {
     t.copied(kmb_cad_pattern::CIRCULAR_PATTERN, data, 2, step)
 }
 
-/// 傾いた平面のミラーの写し。
+/// 傾いた平面のミラーの写し(歯を増やしても元の歯車に重ならない所に置く)。
 fn mirrored_copy(t: Bench) -> Bench {
-    let (at, n) = ([40.0, 0.0, 3.0], k::normalize([2.0, 0.5, 1.0]));
+    let (at, n) = ([60.0, 0.0, 3.0], k::normalize([2.0, 0.5, 1.0]));
     let data = json!({"origin": at, "normal": n});
     // 平面の上の点からの距離の 2 倍だけ、法線と逆へ動かす
     let mut step = k::IDENTITY;
@@ -430,6 +470,93 @@ fn a_hole_on_a_sketch_on_a_copied_gear_stays_after_the_teeth_change() {
 fn holes_clicked_on_a_copied_gear_stay_after_the_teeth_change() {
     let t = turned_copy(mirrored_copy(Bench::new(ratchet())));
     check_clicked_holes(t, &COUNTS[..1], "写したつめ車");
+}
+
+/// y の向きに 90 mm おきに並べる矩形状パターン(3 個)の 2 つ目の写し。
+fn row_copy(t: Bench) -> Bench {
+    let row = json!({"direction": [0.0, 1.0, 0.0], "spacing": "90 mm", "count": "3"});
+    let step = k::translation([0.0, 180.0, 0.0]);
+    t.copied(kmb_cad_pattern::LINEAR_PATTERN, row, 2, step)
+}
+
+/// 写しを元と足し合わせるつめ車。
+fn joined() -> Bench {
+    Bench {
+        join: true,
+        ..Bench::new(ratchet())
+    }
+}
+
+/// 確かめること: パターン・ミラーで写した歯車を元と足し合わせて 1 つのボディにしても、写しの面の
+/// スケッチの点にあけた穴が、歯数を変えて選んだ写しから見て同じ所に残る。足し合わせた物をさらに写しても、
+/// 動かした歯車を写しても同じ。
+#[test]
+fn a_hole_on_a_sketch_on_a_joined_copy_of_a_gear_stays_after_the_teeth_change() {
+    let row = row_copy(joined().moved());
+    check_sketched_hole(row, "動かした後に矩形状パターンで足し合わせた写し");
+    check_sketched_hole(turned_copy(joined()), "円形状パターンで足し合わせた写し");
+    check_sketched_hole(mirrored_copy(joined()), "ミラーで足し合わせた写し");
+    // 足し合わせた 2 つを、間を空けてさらに写す
+    let step = k::translation([0.0, 0.0, 200.0]);
+    let up = json!({"direction": [0.0, 0.0, 1.0], "spacing": "200 mm", "count": "2"});
+    let twice = mirrored_copy(joined()).copied(kmb_cad_pattern::LINEAR_PATTERN, up, 1, step);
+    check_sketched_hole(twice, "足し合わせた写しの写し");
+}
+
+/// 確かめること: 足し合わせた写しの面をクリックしてあけた穴も同じ。
+#[test]
+fn holes_clicked_on_a_joined_copy_of_a_gear_stay_after_the_teeth_change() {
+    check_clicked_holes(
+        mirrored_copy(joined()),
+        &COUNTS[..1],
+        "足し合わせた写しのつめ車",
+    );
+}
+
+/// 確かめること: 足し合わせた元の歯車の面では元の軸が原点になる(写しの軸と取り違えない)。
+#[test]
+fn a_hole_on_a_sketch_on_the_first_gear_of_a_joined_body_stays_after_the_teeth_change() {
+    let mut t = row_copy(joined());
+    t.mark = String::new();
+    t.pose = k::IDENTITY;
+    check_sketched_hole(t, "足し合わせた元のつめ車");
+}
+
+/// 確かめること: 軸の外の点を中心に大きさを変えた歯車の面でも、スケッチの点にあけた穴が、歯数を変えて
+/// 歯車から見て同じ所に残る。大きくしても小さくしても、写した物でも同じ。
+#[test]
+fn a_hole_on_a_sketch_on_a_scaled_gear_stays_after_the_teeth_change() {
+    let scaled = |s| Bench::new(ratchet()).scaled(s);
+    check_sketched_hole(scaled(2.0), "2 倍のつめ車");
+    check_sketched_hole(turned_copy(scaled(0.75)), "0.75 倍のつめ車の写し");
+}
+
+/// 確かめること: 大きさを変えた歯車の面をクリックしてあけた穴も同じ。倍率 1(形を置き直すだけ)でも同じ。
+#[test]
+fn holes_clicked_on_a_scaled_gear_stay_after_the_teeth_change() {
+    for s in [2.0, 1.0] {
+        let t = Bench::new(ratchet()).moved().scaled(s);
+        check_clicked_holes(t, &COUNTS[..1], &format!("{s} 倍のつめ車"));
+    }
+}
+
+/// 確かめること: 写しが元に重なって歯の並びが欠けた面では、歯車の軸と決めつけない。
+#[test]
+fn a_face_of_gears_overlapping_each_other_is_not_taken_as_a_gear() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は同じ平面で重なる歯車のブーリアンに失敗する");
+    }
+    let mut t = Bench::new(ratchet());
+    let on_gear = |t: &Bench| {
+        let pick = t.top();
+        let cx = Context::new(t.doc.data(), &t.report, &t.reg, &t.k);
+        kmb_interchange::gear_face(&cx, pick.feature, &pick.face).is_some()
+    };
+    assert!(on_gear(&t));
+    let row = json!({"kind": "bodies", "bodies": [t.gear.0], "direction": [0.0, 1.0, 0.0],
+        "spacing": "45 mm", "count": "2"});
+    t.on = t.insert(kmb_cad_pattern::LINEAR_PATTERN, row);
+    assert!(!on_gear(&t));
 }
 
 /// 確かめること: 部品として回して動かした歯車の面でも、スケッチの点にあけた穴と、面をクリックしてあけた

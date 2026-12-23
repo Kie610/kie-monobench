@@ -11,7 +11,7 @@
 //! | [`ThreadMarks`](`cad.thread_marks@1`、出力 `thread_marks`) | ねじ・ねじ穴(kmb-cad-hole) | 3D のビューのねじ山の陰影 |
 //! | [`WrapSpec`](`cad.wrap_spec@1`、出力 `wrap`) | 巻き付け(kmb-cad-wrap) | 回転軸で彫る加工(平らな経路を同じ式で巻く) |
 //! | [`GearSpec`](`gear.spec@1`、出力 `gear`)・[`gear::CamSpec`]・[`gear::CouplingSpec`]・[`gear::BeltDrive`] | 歯車と機構(kmb-cad-gear ほか) | 組立のかみ合わせと比、加工の工具の太さの確かめ、歯車の面のスケッチと穴の基準([`gear_face`]) |
-//! | [`BodyMove`](`geom.body_move@1`、出力 `body_move:<ボディの出力>`) | ボディのパターン・ミラー(kmb-cad-pattern) | 写した歯車の軸([`gear_face`]) |
+//! | [`BodyMoves`](`geom.body_moves@1`、出力 `body_move:<ボディの出力>`) | ボディのパターン・ミラー(kmb-cad-pattern)、尺度(kmb-cad-modify) | 写した・大きさを変えた歯車の軸([`gear_face`]) |
 //! | [`motion::MotionStudies`](区画 `asm.motion`)・[`contact::Contacts`](区画 `asm.contacts`) | 組立(kmb-asm) | 画面・kmb-session |
 //! | [`animation::Storyboard`](区画 `asm.animation`)・ジョイントの今の様子 [`animation::Drive`] | 組立(kmb-asm) | 画面・レンダリングの書き出し・kmb-session |
 //! | [`configuration::Configurations`](区画 `config.table`) | 構成表(kmb-config) | 画面・kmb-session |
@@ -37,7 +37,7 @@ pub mod thread;
 pub mod visibility;
 pub mod wrap;
 
-pub use body_move::{BodyMove, body_move_slot};
+pub use body_move::{BodyMove, BodyMoves, body_move_slot};
 pub use datum::{
     DATUM_OUTPUT, DatumAxis, DatumPlane, DatumPoint, datum_axes, datum_axis, datum_axis_choices,
     datum_choices, datum_plane, datum_planes, datum_point, datum_points, selected_datum,

@@ -22,7 +22,7 @@ use kmb_core::{
     EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Payload, RefKind, Registry,
     Value,
 };
-use kmb_interchange::{BodyMove, body_move_slot};
+use kmb_interchange::{BodyMove, BodyMoves, body_move_slot};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -129,7 +129,7 @@ const COPIES: &str = "copies";
 /// それも足し合わせる)。`separate` なら元は残し、写し 1 をこの機能のボディにする。写しは
 /// どちらでも `copy.N` に出す(写しの順はボディごと、位置の順。写し 2 からは写しのボディの機能が読む)。
 /// 同じ写しを、元のボディと位置の番号でも出す([`body_copy_slot`])。写しの出力ごとに、元のボディからの
-/// 動き([`BodyMove`])も出す。
+/// 動き([`BodyMoves`])も出す。足し合わせたボディには、元と写しの全部の動きを出す。
 fn copy_bodies(
     ctx: &EvalCtx<'_>,
     bodies: &[FeatureId],
@@ -150,19 +150,25 @@ fn copy_bodies(
     };
     let mut copies = Vec::new();
     let mut moves = Vec::new();
+    // この機能のボディに足し合わせた形の動き
+    let mut joined = Vec::new();
     let mut by_body = Outputs::new();
     for b in bodies {
         let src = body_of(ctx, *b)?;
         if !separate {
             add(&mut out, src)?;
+            joined.push(BodyMove::of_copy(kernel, *b, src, &k::IDENTITY));
         }
         for (i, m) in transforms.iter().enumerate() {
             let copy = kernel
                 .transform(src, m, &format!("@{tag}.{}", i + 1))
                 .map_err(|e| EvalError::Kernel(format!("ボディを写せませんでした({e})")))?;
             let slot = body_copy_slot(*b, i + 1);
-            let moved = BodyMove::of_copy(kernel, *b, src, m).to_value();
-            by_body.insert(body_move_slot(&slot), moved.clone());
+            let moved = BodyMove::of_copy(kernel, *b, src, m);
+            by_body.insert(
+                body_move_slot(&slot),
+                BodyMoves(vec![moved.clone()]).to_value(),
+            );
             by_body.insert(slot, Value::Shape(copy));
             copies.push(copy);
             moves.push(moved);
@@ -180,12 +186,18 @@ fn copy_bodies(
         }
         outputs.insert(copy_slot(i + 1), Value::Shape(*h));
     }
-    // 足し合わせたボディは、元と写しの両方を持つので動きを出さない
-    if separate {
-        outputs.insert(body_move_slot("body"), moves[0].clone());
-    }
     for (i, m) in moves.into_iter().enumerate() {
-        outputs.insert(body_move_slot(&copy_slot(i + 1)), m);
+        if !separate || i == 0 {
+            joined.push(m.clone());
+        }
+        outputs.insert(
+            body_move_slot(&copy_slot(i + 1)),
+            BodyMoves(vec![m]).to_value(),
+        );
+    }
+    // 写しが無くボディが 1 つなら、元の形をそのまま出すので、動きは要らない
+    if joined.len() > 1 || separate {
+        outputs.insert(body_move_slot("body"), BodyMoves(joined).to_value());
     }
     let body = out.ok_or_else(|| EvalError::InvalidData("写すボディを選んでください".into()))?;
     outputs.insert("body".to_string(), Value::Shape(body));
