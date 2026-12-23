@@ -516,3 +516,63 @@ fn projections_pulled_off_their_source_are_listed_and_can_be_picked_or_deleted()
     assert_eq!(projections(&h), 1);
     assert!(h.query_by_label_contains("元の辺から離れた投影").is_none());
 }
+
+/// 元の辺が無くなった投影の端が、端でつながるほかの投影と一緒に動いた時は、欄も注意もそう言う。
+/// 動いていなければ「前の位置のまま」と言う。
+#[test]
+fn a_lost_projection_says_whether_its_end_moved_with_its_neighbor() {
+    let mut h = later_sketch(|_, _| {});
+    let refs = &editor(h.state_mut()).refs.as_ref().unwrap().1;
+    let (source, a, b) = refs
+        .iter()
+        .find_map(|r| match r.shape {
+            RefShape::Line(a, b) if (a[1] - b[1]).abs() < 1e-9 => Some((r.source.clone(), a, b)),
+            _ => None,
+        })
+        .unwrap();
+    // 元の辺のある線 a-b と、元の辺の無い線 b-c。b は写した時に `off` だけ先にあった
+    let shown = |off: f64| {
+        let h = later_sketch(|s, body| {
+            let p = s.add_point(a[0], a[1]);
+            let q = s.add_point(b[0] + off, b[1]);
+            let r = s.add_point(b[0] + off, b[1] + 7.0);
+            let kept = s.add_line(p, q);
+            let gone = s.add_line(q, r);
+            s.projections.push(kmb_sketch::Projection {
+                entity: kept,
+                source: source.clone(),
+            });
+            s.projections.push(kmb_sketch::Projection {
+                entity: gone,
+                source: kmb_sketch::ProjectionSource::Edge {
+                    feature: kmb_core::FeatureId(body),
+                    faces: ["無い面".into(), "もう無い面".into()],
+                },
+            });
+        });
+        assert!(h.query_by_label_contains("元の辺から離れた投影").is_none());
+        let id = h.state().selected().unwrap();
+        let Some(kmb_core::FeatureStatus::Ok { outputs, .. }) = h.state().report().feature(id)
+        else {
+            panic!("止まらない")
+        };
+        let panel = [
+            "元が見つからない投影 1 個(前の位置のまま)",
+            "元が見つからない投影 1 個(端でつながるほかの投影と一緒に動いた)",
+        ]
+        .map(|t| h.query_by_label(t).is_some());
+        let gone = current_sketch(h.state()).projections[1].entity;
+        let note = kmb_core::warnings_of(outputs);
+        assert_eq!(note.len(), 1, "{note:?}");
+        let note = [
+            format!("写した要素 {gone} の元の辺や角が見つかりません(前の位置のまま)"),
+            format!(
+                "写した要素 {gone} の元の辺や角が見つかりません(端でつながるほかの写した線と一緒に動きました)"
+            ),
+        ]
+        .map(|t| note[0] == t);
+        (panel, note)
+    };
+    assert_eq!(shown(0.0), ([true, false], [true, false]));
+    assert_eq!(shown(3.0), ([false, true], [false, true]));
+}

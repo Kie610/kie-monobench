@@ -195,3 +195,48 @@ fn undo_while_drawing_a_spline_takes_back_only_the_last_point() {
     undo(&mut h);
     assert_eq!(spline_points(&h), Vec::<usize>::new());
 }
+
+/// スプラインを描く時に直前の点と同じ所をもう一度押しても、点は重ならず、続けて描ける。
+/// 前に置いた離れた点へ戻るのは止めない。
+#[test]
+fn clicking_the_same_place_twice_does_not_stack_spline_points() {
+    for tool in [Tool::FitSpline, Tool::ControlSpline] {
+        let mut h = empty_sketch();
+        let (a, b, c) = ([-4.03, 11.15], [0.15, 14.28], [4.32, 10.1]);
+        clicks(&mut h, tool, &[a, a, b, b, [b[0] + 0.02, b[1]], c, c]);
+        assert_eq!(editor(h.state_mut()).editor.spline_pts.len(), 3, "{tool:?}");
+        click_at(&mut h, b);
+        assert_eq!(
+            editor(h.state_mut()).editor.spline_pts.len(),
+            4,
+            "{tool:?}: 離れた前の点へ戻れる"
+        );
+        press_enter(&mut h);
+        let s = current_sketch(h.state());
+        let points: Vec<usize> = s
+            .entities
+            .iter()
+            .filter_map(|e| match e {
+                Entity::Spline { points, .. } => Some(points.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(points, [4], "{tool:?}");
+    }
+}
+
+/// 直前に置いた点がスケッチの点に吸い付いていても、同じ点をもう一度押した分は足さない。
+#[test]
+fn clicking_the_same_sketch_point_twice_does_not_stack_spline_points() {
+    let mut h = empty_sketch();
+    clicks(&mut h, Tool::Line, &[[-6.63, 8.54], [-1.42, 8.54]]);
+    stop(&mut h);
+    clicks(
+        &mut h,
+        Tool::FitSpline,
+        &[[-1.42, 8.54], [-1.42, 8.54], [4.32, 10.1]],
+    );
+    let pts = &editor(h.state_mut()).editor.spline_pts;
+    assert!(pts[0].point.is_some(), "線の端の点に付く");
+    assert_eq!(pts.len(), 2);
+}

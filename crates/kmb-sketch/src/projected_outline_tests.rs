@@ -268,3 +268,27 @@ fn projected_edges_split_by_a_rounded_corner_are_named_without_stopping() {
     let gone = run(&round(None));
     assert_eq!((gone.lost, gone.strayed), (vec![ids[1]], vec![]));
 }
+
+/// 元の辺が無くなった線は前の位置に残るが、残っているほかの写した線と端を分け合う時は、その端が一緒に動く。
+/// 動いた線だけを「一緒に動いた」に挙げる。
+#[test]
+fn a_projected_edge_without_its_source_is_named_as_moved_only_when_its_end_moved() {
+    let ids: Vec<_> = face_outline()
+        .projections
+        .iter()
+        .map(|p| p.entity)
+        .collect();
+    let run = |right: f64| {
+        let refs = [
+            edge("top", "s0", [0.0, 0.0], [right, 0.0]),
+            edge("top", "s2", [30.0, 20.0], [0.0, 20.0]),
+            edge("top", "s3", [0.0, 20.0], [0.0, 0.0]),
+        ];
+        let mut s = face_outline();
+        let r = refresh_projections_with_values(&mut s, &refs, &HashMap::new()).unwrap();
+        assert_eq!((r.lost, r.strayed), (vec![ids[1]], vec![]));
+        r.dragged
+    };
+    assert_eq!(run(27.0), [ids[1]], "下の端が動いた");
+    assert_eq!(run(30.0), [], "動いていない");
+}
