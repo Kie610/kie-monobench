@@ -745,6 +745,7 @@ fn a_reference_dimension_needs_no_value_and_adds_no_input() {
         reference: true,
         at: None,
         label: None,
+        side: None,
     });
     let v = dimension_values(&s, &|n| match n {
         "w" => Some(kmb_core::Quantity::mm(40.0)),

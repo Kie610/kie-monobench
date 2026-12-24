@@ -633,6 +633,9 @@ impl Sketch {
                 }
                 *e = e.with_points(e.id(), &|p| map.get(&p).copied().unwrap_or(p));
             }
+            // つないで長さの変わる円弧の、弧長の寸法は外す
+            self.constraints
+                .retain(|c| !matches!(c.kind, K::ArcLength { arc: a, .. } if a == arc || a == old));
             for constraint in &mut self.constraints {
                 if let Some(kind) = crate::arrange::remap(&constraint.kind, &map) {
                     constraint.kind = kind;

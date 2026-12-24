@@ -267,6 +267,16 @@ pub(crate) fn options(
                     },
                 ));
             }
+            let mut k = K::ArcLength {
+                arc: *c,
+                value: String::new(),
+            };
+            if let Some(l) = kmb_sketch::measure(sketch, sol, &k) {
+                if let Some(v) = k.value_mut() {
+                    *v = dim_expr(editor, fmt_mm(l));
+                }
+                v.push(("弧長", k));
+            }
         }
         ([Kind::Point, Kind::Point], [a, b]) => {
             v.push(("一致", K::Coincident { a: *a, b: *b }));
@@ -418,7 +428,7 @@ pub(crate) fn options(
         use crate::dim_choice::{DimChoice, Gap, apply};
         let round = kinds.contains(&Kind::Round) && sel.len() == 2;
         let mut extra = vec![base.clone()];
-        if round {
+        if round && !matches!(base, K::ArcLength { .. }) {
             for gap in [Gap::Near, Gap::Far] {
                 let c = DimChoice {
                     gap: Some(gap),
@@ -435,6 +445,7 @@ pub(crate) fn options(
                 K::CircleDistance { far: false, .. } => "円周から(近い側)",
                 K::CircleDistance { far: true, .. } => "円周から(遠い側)",
                 K::LinearDiameter { .. } => "中心線からの直径",
+                K::ArcLength { .. } => "弧長",
                 _ if round => "中心からの距離",
                 _ => continue,
             };
@@ -948,7 +959,7 @@ fn dimension_tool(
     let Some(kind) = kind else {
         editor.dim_kind = None;
         if !sel.is_empty() {
-            ui.weak("この選び方に付ける寸法はありません(線分、円、点 2 つ、点と線分、線分 2 本)");
+            ui.weak("この選び方に付ける寸法はありません(線分、円、円弧とその端の点、点 2 つ、点と線分、線分 2 本)");
         }
         return None;
     };
@@ -1057,6 +1068,7 @@ pub(crate) fn constraint_name(k: &K) -> &'static str {
         K::HorizontalDistance { .. } => "水平距離",
         K::VerticalDistance { .. } => "垂直距離",
         K::Length { .. } => "長さ",
+        K::ArcLength { .. } => "弧長",
         K::Radius { .. } => "半径",
         K::Diameter { .. } => "直径",
         K::Angle { .. } => "角度",

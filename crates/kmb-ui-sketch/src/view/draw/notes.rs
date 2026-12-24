@@ -77,6 +77,7 @@ pub(super) fn notes(
         };
         let body = match c.kind {
             ConstraintKind::Radius { .. } => format!("R{body}"),
+            ConstraintKind::ArcLength { .. } => format!("⌒{body}"),
             ConstraintKind::Diameter { .. } | ConstraintKind::LinearDiameter { .. } => {
                 format!("Ø{body}")
             }

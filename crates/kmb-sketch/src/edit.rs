@@ -85,7 +85,7 @@ impl Sketch {
     pub fn adopt_solution(&mut self, sol: &Solution) {
         // 古い絶対座標の札は、今の(書き換える前の)位置について相対の座標へ移す
         self.anchor_labels();
-        self.remember_zero_spans(sol);
+        self.remember_zero(sol);
         for e in &mut self.entities {
             match e {
                 Entity::Point { id, x, y } => {
@@ -438,6 +438,7 @@ pub fn refs(kind: &ConstraintKind) -> Vec<EntityId> {
         K::PointOnCircle { point, circle } => vec![*point, *circle],
         K::PointOnCurve { point, curve } => vec![*point, *curve],
         K::Tangent { line, circle } => vec![*line, *circle],
+        K::ArcLength { arc, .. } => vec![*arc],
         K::Radius { circle, .. } | K::Diameter { circle, .. } => vec![*circle],
         K::CircleDistance { circle, other, .. } => vec![*circle, *other],
         K::LinearDiameter { point, line, .. } => vec![*point, *line],

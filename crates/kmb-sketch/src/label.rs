@@ -3,7 +3,7 @@
 //!
 //! - 長さ・距離・点と線の距離など: 測る 2 点の真ん中を原点に、線(測る向き)に沿う軸と、
 //!   それに直角な軸の (沿う量, 離れる量)。横・縦の距離は軸が X・Y のまま
-//! - 半径・直径: 中心から見た向き(rad)と、円周から外への距離(半径を変えても札は円の外のまま)
+//! - 半径・直径・弧長: 中心から見た向き(rad)と、円周から外への距離(半径を変えても札は円の外のまま)
 //! - 角度: 2 本の線の交点から見た向き(1 本目の線の向きからの rad)と、交点からの距離
 //!
 //! 古いファイルの `at`(平面の絶対座標)は、保存されている図形の位置について読み替える。
@@ -179,7 +179,9 @@ fn frame(g: &Geom, kind: &K) -> Option<Frame> {
             let o = g.anchor(*other)?;
             line(mid(c, o), unit(c, o))
         }
-        K::Radius { circle, .. } | K::Diameter { circle, .. } => {
+        K::Radius { circle, .. }
+        | K::Diameter { circle, .. }
+        | K::ArcLength { arc: circle, .. } => {
             let (center, r) = g.round(*circle)?;
             Some(Frame::Round { center, r })
         }

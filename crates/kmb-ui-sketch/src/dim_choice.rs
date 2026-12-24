@@ -1,8 +1,8 @@
 //! 寸法の道具で、置く前に右クリックで選び直す寸法の種類。
-//! 半径か直径か、横・縦・沿う向き、円は中心から測るか円周の近い・遠い側から測るか、中心線からは
+//! 半径か直径か弧長か、横・縦・沿う向き、円は中心から測るか円周の近い・遠い側から測るか、中心線からは
 //! 直径か距離か、駆動か被駆動(参照)か。
 
-use kmb_sketch::{ConstraintKind as K, Entity, EntityId, Sketch};
+use kmb_sketch::{ConstraintKind as K, Entity, EntityId, Sketch, own_end};
 
 /// 2 点・線分の寸法の向き。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,11 +20,19 @@ pub(crate) enum Gap {
     Far,
 }
 
+/// 円・円弧の寸法の種類。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Round {
+    Radius,
+    Diameter,
+    /// 円弧だけ
+    ArcLength,
+}
+
 /// 選び直した寸法の種類(選びが変わると戻す)。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct DimChoice {
-    /// 真なら半径、偽なら直径
-    pub radius: Option<bool>,
+    pub round: Option<Round>,
     pub orient: Option<Orient>,
     pub gap: Option<Gap>,
     /// 中心線から: 真なら直径、偽なら距離
@@ -37,17 +45,15 @@ pub(crate) struct DimChoice {
 pub(crate) fn apply(kind: K, c: &DimChoice, sketch: &Sketch, sel: &[EntityId]) -> K {
     let value = String::new();
     let mut k = kind;
-    if let Some(r) = c.radius {
-        k = match k {
-            K::Diameter { circle, .. } | K::Radius { circle, .. } if r => K::Radius {
-                circle,
-                value: value.clone(),
-            },
-            K::Diameter { circle, .. } | K::Radius { circle, .. } => K::Diameter {
-                circle,
-                value: value.clone(),
-            },
-            other => other,
+    if let Some(r) = c.round
+        && let Some(circle) = round_of(&k)
+    {
+        let value = value.clone();
+        k = match r {
+            Round::Radius => K::Radius { circle, value },
+            Round::Diameter => K::Diameter { circle, value },
+            Round::ArcLength if is_arc(circle, sketch) => K::ArcLength { arc: circle, value },
+            Round::ArcLength => k,
         };
     }
     if let Some(o) = c.orient
@@ -111,10 +117,16 @@ pub(crate) fn options(
         f(&mut n);
         n
     };
-    match kind {
-        K::Diameter { .. } => v.push(("半径にする", with(&|n| n.radius = Some(true)))),
-        K::Radius { .. } => v.push(("直径にする", with(&|n| n.radius = Some(false)))),
-        _ => {}
+    if let Some(circle) = round_of(kind) {
+        if !matches!(kind, K::Radius { .. }) {
+            v.push(("半径にする", with(&|n| n.round = Some(Round::Radius))));
+        }
+        if !matches!(kind, K::Diameter { .. }) {
+            v.push(("直径にする", with(&|n| n.round = Some(Round::Diameter))));
+        }
+        if !matches!(kind, K::ArcLength { .. }) && is_arc(circle, sketch) {
+            v.push(("弧長にする", with(&|n| n.round = Some(Round::ArcLength))));
+        }
     }
     if two_points(kind, sketch).is_some() && round_pair(sel, sketch).is_none() {
         v.push(("水平の寸法", with(&|n| n.orient = Some(Orient::Horizontal))));
@@ -148,6 +160,19 @@ pub(crate) fn options(
     v
 }
 
+/// 半径・直径・弧長の寸法が測る円・円弧。
+fn round_of(k: &K) -> Option<EntityId> {
+    match k {
+        K::Radius { circle, .. } | K::Diameter { circle, .. } => Some(*circle),
+        K::ArcLength { arc, .. } => Some(*arc),
+        _ => None,
+    }
+}
+
+fn is_arc(id: EntityId, sketch: &Sketch) -> bool {
+    matches!(sketch.entity(id), Some(Entity::Arc { .. }))
+}
+
 /// 寸法が測る 2 点(線分の長さは両端)。
 fn two_points(k: &K, sketch: &Sketch) -> Option<(EntityId, EntityId)> {
     match k {
@@ -169,7 +194,7 @@ fn line_of(sel: &[EntityId], sketch: &Sketch) -> Option<EntityId> {
     }
 }
 
-/// 選んだ 2 つのうち、円・円弧と相手(点・線分・円・円弧)。
+/// 選んだ 2 つのうち、円・円弧と相手(点・線分・円・円弧)。円弧とその端の点は、間が無いので除く。
 fn round_pair(sel: &[EntityId], sketch: &Sketch) -> Option<(EntityId, EntityId)> {
     let round = |id: &EntityId| {
         matches!(
@@ -189,6 +214,7 @@ fn round_pair(sel: &[EntityId], sketch: &Sketch) -> Option<(EntityId, EntityId)>
         )
     };
     match sel {
+        [a, b] if own_end(sketch, *a, *b) || own_end(sketch, *b, *a) => None,
         [a, b] if round(a) && other(b) => Some((*a, *b)),
         [a, b] if round(b) && other(a) => Some((*b, *a)),
         _ => None,

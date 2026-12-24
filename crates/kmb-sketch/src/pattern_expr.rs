@@ -94,6 +94,7 @@ impl PatternExpressions {
             angle,
             count_max,
             signed,
+            positive: false,
         };
         match self {
             Self::Circular { count, angle } => vec![

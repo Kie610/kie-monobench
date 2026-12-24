@@ -91,7 +91,7 @@ pub(crate) fn measure_text(
         parts.push(format!("線 {n} 本の長さの合計 {}", fmt.length(len)));
     }
     Some(if parts.is_empty() {
-        "この組は測れません(線分、円、点 2 つ、点と線分、線分 2 本を選ぶ)".into()
+        "この組は測れません(線分、円、円弧とその端の点、点 2 つ、点と線分、線分 2 本を選ぶ)".into()
     } else {
         format!("測った値  {}", parts.join("   "))
     })
@@ -104,6 +104,7 @@ pub(crate) fn measure_name(k: &ConstraintKind) -> &'static str {
         ConstraintKind::HorizontalDistance { .. } => "横の距離",
         ConstraintKind::VerticalDistance { .. } => "縦の距離",
         ConstraintKind::Angle { .. } => "角度",
+        ConstraintKind::ArcLength { .. } => "弧長",
         ConstraintKind::Radius { .. } => "半径",
         ConstraintKind::Diameter { .. } | ConstraintKind::LinearDiameter { .. } => "直径",
         ConstraintKind::CircleDistance { .. } => "円周からの距離",

@@ -1,8 +1,10 @@
-//! 長さ 0 に潰れた線の、潰れる前の向きを覚えて、値を戻した時に元の向きへ開く。
+//! 寸法を 0 にして潰れた図形の、潰れる前の向きと側を覚えて、値を戻した時に元の向き・側へ開く。
 //!
-//! 線の両端が 1 点に集まると、座標からは向きが分からない。そのまま長さを戻すと、向きが丸めの
-//! 誤差で決まって反対側へ開くか、長さの式の微分が 0 で解けない。解いた位置を保存する時
-//! ([`Sketch::adopt_solution`])に潰れる前の両端の差を控え、[`crate::solve`] が開く時に使う。
+//! 線の両端や円弧の中心と端が 1 点に集まると、座標からは向きが分からない。点と線の距離が 0 に
+//! なると、点が線のどちら側にあったかが分からない。そのまま値を戻すと、向きと側が丸めの誤差で
+//! 決まって反対側へ開くか、長さの式の微分が 0 で解けない。解いた位置を保存する時
+//! ([`Sketch::adopt_solution`])に、潰れる前の 2 点の差([`ZeroSpan`])と側([`Constraint::side`])を
+//! 控え、[`crate::solve`] が開く時に使う。
 
 use crate::model::{Constraint, ConstraintId, ConstraintKind as K, Entity, EntityId, Sketch};
 use crate::solver::Solution;
@@ -51,12 +53,15 @@ fn dimensioned(
             K::VerticalDistance { a, b, .. } if z.joins(a, b) => {
                 d[1] = v.copysign(z.was[1]);
             }
-            _ => match length_ends(sketch, c) {
-                Some((a, b)) if z.joins(a, b) => {
+            _ => match length_spans(sketch, c)
+                .into_iter()
+                .find(|(a, b, _)| z.joins(*a, *b))
+            {
+                Some((.., k)) => {
                     let l = z.was[0].hypot(z.was[1]);
-                    d = [z.was[0] * v / l, z.was[1] * v / l];
+                    d = [z.was[0] * k * v / l, z.was[1] * k * v / l];
                 }
-                _ => continue,
+                None => continue,
             },
         }
         found = true;
@@ -64,15 +69,113 @@ fn dimensioned(
     found.then_some(d)
 }
 
-/// 線の長さか 2 点の距離の寸法が測る 2 点。
-pub(crate) fn length_ends(sketch: &Sketch, c: &Constraint) -> Option<(EntityId, EntityId)> {
+/// 寸法が長さを決める 2 点の組と、寸法の値に掛けると 2 点の距離になる数(線の長さ・2 点の距離・
+/// 円弧の半径と直径)。
+pub(crate) fn length_spans(sketch: &Sketch, c: &Constraint) -> Vec<(EntityId, EntityId, f64)> {
+    let arc = |id: EntityId, k: f64| match sketch.entity(id) {
+        Some(Entity::Arc {
+            center, start, end, ..
+        }) => vec![(*center, *start, k), (*center, *end, k)],
+        _ => vec![],
+    };
     match c.kind {
-        K::Distance { a, b, .. } => Some((a, b)),
+        K::Distance { a, b, .. } => vec![(a, b, 1.0)],
         K::Length { line, .. } => match sketch.entity(line) {
-            Some(Entity::Line { a, b, .. }) => Some((*a, *b)),
-            _ => None,
+            Some(Entity::Line { a, b, .. }) => vec![(*a, *b, 1.0)],
+            _ => vec![],
         },
-        _ => None,
+        K::Radius { circle, .. } => arc(circle, 1.0),
+        K::Diameter { circle, .. } => arc(circle, 0.5),
+        _ => vec![],
+    }
+}
+
+/// 点 `p` から直線 a-b への符号つき距離(線の左が正)。線の両端が重なっていれば、側が無いので 0。
+fn line_side(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let u = [b[0] - a[0], b[1] - a[1]];
+    let l = u[0].hypot(u[1]);
+    if l < NO_DIRECTION_MM {
+        return 0.0;
+    }
+    (u[0] * (p[1] - a[1]) - u[1] * (p[0] - a[0])) / l
+}
+
+/// 中心の間が `d`、半径が `r1`・`r2` の 2 つの円の、接し方の近さ。外から接する形に近ければ正、
+/// 内から接する形に近ければ負(どちらかの半径が 0 なら見分けられず 0)。
+pub(crate) fn tangent_side(d: f64, r1: f64, r2: f64) -> f64 {
+    (d - (r1 - r2).abs()).abs() - (d - (r1 + r2)).abs()
+}
+
+/// 今の位置で測った側 `now` が読めなければ、控えてある側 `kept` を使う。
+pub(crate) fn side_or_kept(now: f64, kept: Option<f64>) -> f64 {
+    match kept {
+        Some(k) if now.abs() < NO_DIRECTION_MM => k,
+        _ => now,
+    }
+}
+
+/// 側を測るための、図形の位置(保存されている位置か、解いた位置)。
+struct Placed<'a> {
+    entities: &'a HashMap<EntityId, &'a Entity>,
+    points: &'a BTreeMap<EntityId, [f64; 2]>,
+    /// 解いた円の半径(`None` なら保存されている半径)
+    radii: Option<&'a BTreeMap<EntityId, f64>>,
+}
+
+impl Placed<'_> {
+    fn line(&self, id: EntityId) -> Option<([f64; 2], [f64; 2])> {
+        match self.entities.get(&id)? {
+            Entity::Line { a, b, .. } => Some((*self.points.get(a)?, *self.points.get(b)?)),
+            _ => None,
+        }
+    }
+
+    fn round(&self, id: EntityId) -> Option<([f64; 2], f64)> {
+        match self.entities.get(&id)? {
+            Entity::Circle { center, radius, .. } => Some((
+                *self.points.get(center)?,
+                match self.radii {
+                    Some(r) => *r.get(&id)?,
+                    None => *radius,
+                },
+            )),
+            Entity::Arc { center, start, .. } => Some((
+                *self.points.get(center)?,
+                span(self.points, *center, *start)?,
+            )),
+            _ => None,
+        }
+    }
+
+    /// 拘束の式が、位置の符号で選ぶ側(ソルバの式の作り方と同じ量)。側を選ばない拘束は `None`。
+    fn side(&self, kind: &K) -> Option<f64> {
+        let p = |id: &EntityId| self.points.get(id).copied();
+        Some(match kind {
+            K::PointLineDistance { point, line, .. } | K::LinearDiameter { point, line, .. } => {
+                let (a, b) = self.line(*line)?;
+                line_side(p(point)?, a, b)
+            }
+            K::Tangent { line, circle } => {
+                let (a, b) = self.line(*line)?;
+                line_side(self.round(*circle)?.0, a, b)
+            }
+            K::HorizontalDistance { a, b, .. } => p(b)?[0] - p(a)?[0],
+            K::VerticalDistance { a, b, .. } => p(b)?[1] - p(a)?[1],
+            K::TangentCircles { a, b } => {
+                let ((c1, r1), (c2, r2)) = (self.round(*a)?, self.round(*b)?);
+                tangent_side((c2[0] - c1[0]).hypot(c2[1] - c1[1]), r1, r2)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// 図形の形を保つ点の結び付き。円弧と楕円は中心から、ほかは並びの順に隣どうし。
+fn links(e: &Entity) -> Vec<(EntityId, EntityId)> {
+    let p = e.points();
+    match e {
+        Entity::Arc { .. } | Entity::Ellipse { .. } => p[1..].iter().map(|q| (p[0], *q)).collect(),
+        _ => p.windows(2).map(|w| (w[0], w[1])).collect(),
     }
 }
 
@@ -88,29 +191,68 @@ impl Sketch {
             .collect()
     }
 
-    /// 解いた位置を保存する前に呼ぶ。`sol` で潰れる線と 2 点の寸法について、潰れる前の差を控え、
+    /// 解いた位置を保存する前に呼ぶ。`sol` で潰れる図形と寸法について、潰れる前の向きと側を控え、
     /// 開いた物の控えは外す。
-    pub(crate) fn remember_zero_spans(&mut self, sol: &Solution) {
+    pub(crate) fn remember_zero(&mut self, sol: &Solution) {
+        let drawn = self.drawn_points();
+        let entities: HashMap<EntityId, &Entity> =
+            self.entities.iter().map(|e| (e.id(), e)).collect();
+        let before = Placed {
+            entities: &entities,
+            points: &drawn,
+            radii: None,
+        };
+        let after = Placed {
+            entities: &entities,
+            points: &sol.points,
+            radii: Some(&sol.radii),
+        };
+        for c in &mut self.constraints {
+            let unread = |s: &f64| s.abs() < NO_DIRECTION_MM;
+            c.side = match after.side(&c.kind) {
+                Some(s) if unread(&s) && !c.reference => {
+                    before.side(&c.kind).filter(|s| !unread(s)).or(c.side)
+                }
+                _ => None,
+            };
+        }
+
         let mut ends: Vec<(EntityId, EntityId)> = self
             .entities
             .iter()
-            .filter_map(|e| match e {
-                Entity::Line { a, b, .. } => Some((*a, *b)),
-                _ => None,
+            .flat_map(|e| match e {
+                Entity::Line { a, b, .. } => vec![(*a, *b)],
+                Entity::Arc { .. } | Entity::Ellipse { .. } => links(e),
+                _ => vec![],
             })
-            .chain(self.constraints.iter().filter_map(|c| match c.kind {
-                K::Distance { a, b, .. } if !c.reference => Some((a, b)),
-                _ => None,
-            }))
-            .filter(|(a, b)| span(&sol.points, *a, *b).is_some_and(|d| d < NO_DIRECTION_MM))
             .collect();
+        let center = |circle: &EntityId| {
+            entities
+                .get(circle)
+                .and_then(|e| e.points().first().copied())
+        };
+        for c in self.constraints.iter().filter(|c| !c.reference) {
+            match &c.kind {
+                K::Distance { a, b, .. } => ends.push((*a, *b)),
+                K::PointOnCircle { point, circle } => {
+                    ends.extend(center(circle).map(|c| (c, *point)));
+                }
+                K::Polygon { circle, sides } => {
+                    let corners = sides.iter().filter_map(|s| entities.get(s));
+                    if let Some(c) = center(circle) {
+                        ends.extend(corners.flat_map(|e| e.points()).map(|p| (c, p)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ends.retain(|(a, b)| span(&sol.points, *a, *b).is_some_and(|d| d < NO_DIRECTION_MM));
         if ends.is_empty() {
             self.zero_spans.clear();
             return;
         }
         ends.sort();
         ends.dedup();
-        let drawn = self.drawn_points();
         let old = std::mem::take(&mut self.zero_spans);
         self.zero_spans = ends
             .into_iter()
@@ -176,11 +318,10 @@ impl Sketch {
             }
         };
         for e in &self.entities {
-            if matches!(e, Entity::Line { a, b, .. } if closed.iter().any(|z| z.joins(*a, *b))) {
-                continue;
-            }
-            for w in e.points().windows(2) {
-                join(w[0], w[1]);
+            for (a, b) in links(e) {
+                if !closed.iter().any(|z| z.joins(a, b)) {
+                    join(a, b);
+                }
             }
         }
         for c in &self.constraints {
@@ -251,7 +392,7 @@ impl Sketch {
             .iter()
             .filter(|c| !c.reference && values.get(&c.id).is_some_and(|v| *v >= NO_DIRECTION_MM))
             .filter(|c| {
-                length_ends(self, c).is_some_and(|(a, b)| {
+                length_spans(self, c).into_iter().any(|(a, b, _)| {
                     let drawn = drawn.get_or_insert_with(|| self.drawn_points());
                     a != b
                         && span(drawn, a, b).is_some_and(|d| d < NO_DIRECTION_MM)

@@ -353,6 +353,11 @@ pub enum ConstraintKind {
         line: EntityId,
         value: String,
     },
+    /// 円弧 `arc` の長さ(半径 × 始点から終点までの開き角)。0 より大きい値だけ
+    ArcLength {
+        arc: EntityId,
+        value: String,
+    },
     Radius {
         circle: EntityId,
         value: String,
@@ -503,6 +508,7 @@ impl ConstraintKind {
             | ConstraintKind::HorizontalDistance { value, .. }
             | ConstraintKind::VerticalDistance { value, .. }
             | ConstraintKind::Length { value, .. }
+            | ConstraintKind::ArcLength { value, .. }
             | ConstraintKind::Radius { value, .. }
             | ConstraintKind::Diameter { value, .. }
             | ConstraintKind::CircleDistance { value, .. }
@@ -519,6 +525,7 @@ impl ConstraintKind {
             | ConstraintKind::HorizontalDistance { value, .. }
             | ConstraintKind::VerticalDistance { value, .. }
             | ConstraintKind::Length { value, .. }
+            | ConstraintKind::ArcLength { value, .. }
             | ConstraintKind::Radius { value, .. }
             | ConstraintKind::Diameter { value, .. }
             | ConstraintKind::CircleDistance { value, .. }
@@ -531,6 +538,11 @@ impl ConstraintKind {
     /// 寸法が角度か(そうでなければ長さ)。
     pub fn is_angle(&self) -> bool {
         matches!(self, ConstraintKind::Angle { .. })
+    }
+
+    /// 0 では形にならず、0 より大きい値だけを受ける寸法か。
+    pub fn is_positive(&self) -> bool {
+        matches!(self, ConstraintKind::ArcLength { .. })
     }
 }
 
@@ -551,6 +563,10 @@ pub struct Constraint {
     /// 札が付いて来る([`Sketch::label_at`]・[`Sketch::place_label`])。なければ形の外側に出す
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<[f64; 2]>,
+    /// 保存されている位置から側(線のどちらにあるか、内と外など)が読めない間だけ持つ、読めなく
+    /// なる前の側([`crate::zero_length`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<f64>,
 }
 
 impl Constraint {
@@ -562,6 +578,7 @@ impl Constraint {
             reference: false,
             at: None,
             label: None,
+            side: None,
         }
     }
 }
