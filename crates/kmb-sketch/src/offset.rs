@@ -2,6 +2,7 @@
 //! 半径を変え、隣どうしの交わる所で角を作る。円は同心の円を足す。
 
 use crate::geom::{Curve, EPS, add, angle_of, cross, dot, intersect, len, scale, sub};
+use crate::joints::Joints;
 use crate::model::{ConstraintKind as K, Entity, EntityId, OffsetPart, Sketch};
 use std::f64::consts::{PI, TAU};
 
@@ -207,7 +208,7 @@ impl Sketch {
     }
 
     /// 寸法を今の形で測った値(式は評価できないので)。`added` の寸法は `distance`。
-    fn measured_values(
+    pub(crate) fn measured_values(
         &self,
         distance: f64,
     ) -> std::collections::HashMap<crate::ConstraintId, f64> {
@@ -287,8 +288,9 @@ impl Sketch {
         parts: &mut Vec<OffsetPart>,
     ) -> Result<Vec<EntityId>, &'static str> {
         let n = chain.len();
-        let closed =
-            n > 1 && chain[0].from == chain[n - 1].to || n == 1 && chain[0].from == chain[0].to;
+        let joints = self.stored_joints();
+        let closed = n > 1 && joints.same(chain[0].from, chain[n - 1].to)
+            || n == 1 && chain[0].from == chain[0].to;
         // 閉じた輪郭の向き(反時計回りなら正)で、外向きの側を決める。円弧は折れ線にして測る
         let mut ring: Vec<[f64; 2]> = vec![];
         for st in chain {
@@ -357,7 +359,12 @@ impl Sketch {
         }
         let joint = |i: usize, j: usize| -> Joint {
             let (e, b) = (shapes[i].2, shapes[j].1);
-            if len(sub(e, b)) < 1e-7 * (1.0 + distance) {
+            // 別の点でつながる端は位置がわずかに違うことがあるので、その差を除いて比べる
+            let gap = match (self.pos(chain[i].to), self.pos(chain[j].from)) {
+                (Some(p), Some(q)) => sub(p, q),
+                _ => [0.0, 0.0],
+            };
+            if len(sub(sub(e, b), gap)) < 1e-7 * (1.0 + distance) {
                 return Joint::One(e, true);
             }
             // ずらすと開く角(外の角)を丸める: 曲がる向きとずらす向きが逆
@@ -582,7 +589,7 @@ fn turn(inc: [f64; 2], out: [f64; 2]) -> f64 {
     cross(inc, out).atan2(dot(inc, out))
 }
 
-/// 選んだ線分と円弧を、端でつながる連なりに分けて並べる(向きをそろえる)。3 本以上の線が
+/// 選んだ線分と円弧を、つながった端([`Sketch::joints`])で連なりに分けて並べる(向きをそろえる)。3 本以上の線が
 /// 1 点で会う(分かれ目がある)なら真も返す。
 ///
 /// 分かれ目のある閉じた形は、外周を 1 つの閉じた輪郭にする([`outer_loops`])。残りの線と
@@ -607,12 +614,14 @@ fn chains(s: &Sketch, ids: &[EntityId]) -> (Vec<Vec<Step>>, bool) {
             _ => None,
         })
         .collect();
-    let degree = |p: EntityId, r: &[Step]| r.iter().filter(|x| x.from == p || x.to == p).count();
+    let joints = s.stored_joints();
+    let meets = |x: &Step, p: EntityId| joints.same(x.from, p) || joints.same(x.to, p);
+    let degree = |p: EntityId, r: &[Step]| r.iter().filter(|x| meets(x, p)).count();
     let branched = rest
         .iter()
         .any(|x| degree(x.from, &rest) > 2 || degree(x.to, &rest) > 2);
     let mut out = if branched {
-        outer_loops(s, &rest)
+        outer_loops(s, &joints, &rest)
     } else {
         vec![]
     };
@@ -630,15 +639,18 @@ fn chains(s: &Sketch, ids: &[EntityId]) -> (Vec<Vec<Step>>, bool) {
         let mut chain = vec![first];
         loop {
             let last = *chain.last().expect("1 つはある");
-            if last.to == chain[0].from {
+            if joints.same(last.to, chain[0].from) {
                 break;
             }
             let inc = s.arrive(&last);
             let Some((i, next)) = rest
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| x.from == last.to || x.to == last.to)
-                .map(|(i, x)| (i, if x.from == last.to { *x } else { x.flipped() }))
+                .filter(|(_, x)| meets(x, last.to))
+                .map(|(i, x)| {
+                    let forward = joints.same(x.from, last.to);
+                    (i, if forward { *x } else { x.flipped() })
+                })
                 .min_by(|(_, x), (_, y)| {
                     let bend = |st: &Step| turn(inc, s.leave(st)).abs();
                     bend(x).total_cmp(&bend(y))
@@ -659,19 +671,20 @@ fn chains(s: &Sketch, ids: &[EntityId]) -> (Vec<Vec<Step>>, bool) {
 /// つながった線の組ごとに、各点で最も右へ曲がる線へ進んで面の縁を回る。右に面を見て回るので、
 /// 囲まれた面は時計回り、外の面(外周)だけが反時計回り(面積が正)になる。外周のうち 2 度通る線
 /// (外へ突き出た枝や、2 つの輪郭を結ぶ線)は除き、残りを同じ点へ戻る所で閉じた輪郭に切る。
-fn outer_loops(s: &Sketch, steps: &[Step]) -> Vec<Vec<Step>> {
+fn outer_loops(s: &Sketch, joints: &Joints, steps: &[Step]) -> Vec<Vec<Step>> {
     let mut out = vec![];
     let mut left: Vec<Step> = steps.to_vec();
     while let Some(seed) = left.pop() {
         // つながった線の組
         let mut group = vec![seed];
-        let mut points = vec![seed.from, seed.to];
+        let ends = |x: &Step| [joints.of(x.from), joints.of(x.to)];
+        let mut points = ends(&seed).to_vec();
         while let Some(i) = left
             .iter()
-            .position(|x| points.contains(&x.from) || points.contains(&x.to))
+            .position(|x| ends(x).iter().any(|p| points.contains(p)))
         {
             let x = left.remove(i);
-            points.extend([x.from, x.to]);
+            points.extend(ends(&x));
             group.push(x);
         }
         points.sort();
@@ -703,7 +716,7 @@ fn outer_loops(s: &Sketch, steps: &[Step]) -> Vec<Vec<Step>> {
                 };
                 let Some(next) = dirs
                     .iter()
-                    .filter(|x| x.from == cur.to)
+                    .filter(|x| joints.same(x.from, cur.to))
                     .min_by(|x, y| bend(x).total_cmp(&bend(y)))
                 else {
                     break;
@@ -735,11 +748,11 @@ fn outer_loops(s: &Sketch, steps: &[Step]) -> Vec<Vec<Step>> {
             .collect();
         let mut stack: Vec<Step> = vec![];
         for st in once {
-            if stack.last().is_some_and(|l| l.to != st.from) {
+            if stack.last().is_some_and(|l| !joints.same(l.to, st.from)) {
                 stack.clear();
             }
             stack.push(st);
-            if let Some(k) = stack.iter().position(|x| x.from == st.to) {
+            if let Some(k) = stack.iter().position(|x| joints.same(x.from, st.to)) {
                 out.push(stack.split_off(k));
             }
         }

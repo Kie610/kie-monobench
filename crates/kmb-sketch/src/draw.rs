@@ -330,30 +330,10 @@ impl Sketch {
         if d <= EPS {
             return None;
         }
-        let lines: Vec<(EntityId, EntityId)> = self
-            .entities
-            .iter()
-            .filter_map(|e| match e {
-                Entity::Line {
-                    id,
-                    a,
-                    b,
-                    construction: false,
-                } if *a == corner => Some((*id, *b)),
-                Entity::Line {
-                    id,
-                    a,
-                    b,
-                    construction: false,
-                } if *b == corner => Some((*id, *a)),
-                _ => None,
-            })
-            .collect();
-        let [(l1, o1), (l2, o2)] = lines.as_slice() else {
-            return None;
-        };
+        self.join_meeting_end(corner);
+        let [(l1, o1), (l2, o2)] = self.corner_arms(corner)?;
         let c = self.pos(corner)?;
-        let (d1, d2) = (sub(self.pos(*o1)?, c), sub(self.pos(*o2)?, c));
+        let (d1, d2) = (sub(self.pos(o1)?, c), sub(self.pos(o2)?, c));
         let (n1, n2) = (len(d1), len(d2));
         if n1 <= d + EPS || n2 <= d + EPS {
             return None;
@@ -364,19 +344,8 @@ impl Sketch {
         let (p1, p2) = (add(c, scale(d1, d / n1)), add(c, scale(d2, d / n2)));
         let t1 = self.add_point(p1[0], p1[1]);
         let t2 = self.add_point(p2[0], p2[1]);
-        for (line, to) in [(*l1, t1), (*l2, t2)] {
-            for e in &mut self.entities {
-                if let Entity::Line { id, a, b, .. } = e
-                    && *id == line
-                {
-                    if *a == corner {
-                        *a = to;
-                    } else {
-                        *b = to;
-                    }
-                }
-            }
-        }
+        self.replace_line_end(l1, corner, t1);
+        self.replace_line_end(l2, corner, t2);
         let cut = self.add_line(t1, t2);
         let c1 = self.add_line(corner, t1);
         let c2 = self.add_line(corner, t2);
@@ -384,11 +353,11 @@ impl Sketch {
         self.set_construction(c2, true);
         self.add_constraint(K::PointOnLine {
             point: corner,
-            line: *l1,
+            line: l1,
         });
         self.add_constraint(K::PointOnLine {
             point: corner,
-            line: *l2,
+            line: l2,
         });
         self.add_constraint(K::Length {
             line: c1,

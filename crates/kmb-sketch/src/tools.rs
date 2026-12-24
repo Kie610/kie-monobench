@@ -428,10 +428,12 @@ impl Sketch {
 
     /// 角の半径の上限と、両側の線分で使える距離(mm)。解いた座標を採ったスケッチで読む。
     pub fn corner_limits(&self, corner: EntityId) -> Option<(f64, [f64; 2])> {
-        let [(_, a), (_, b)] = self.corner_arms(corner)?;
-        let at = self.pos(corner)?;
-        let da = sub(self.pos(a)?, at);
-        let db = sub(self.pos(b)?, at);
+        let mut s = self.clone();
+        s.join_meeting_end(corner);
+        let [(_, a), (_, b)] = s.corner_arms(corner)?;
+        let at = s.pos(corner)?;
+        let da = sub(s.pos(a)?, at);
+        let db = sub(s.pos(b)?, at);
         let lengths = [len(da), len(db)];
         if lengths.iter().any(|n| *n < EPS) {
             return None;
@@ -445,71 +447,52 @@ impl Sketch {
         Some((lengths[0].min(lengths[1]) * (angle / 2.0).tan(), lengths))
     }
 
-    /// 角 `corner` に線分が 1 本しか来ず、別の線分の端の点が角と同じ位置にある(一致の拘束か、
-    /// 重なっている)なら、その端を `corner` へつなぎ替える。別々に描いて端を合わせた 2 本の
-    /// 線分も、1 つの角として丸め・面取りできるようにする。つなぎ替えた点が、ほかに一致の拘束の
-    /// 相手としてしか使われていなければ、点とその拘束を消す。合う線分が 1 本でなければ何もしない。
+    /// 角 `corner` に線分が 1 本しか来ず、つながった端([`Sketch::joints`])の別の点に別の線分が 1 本
+    /// 来ているなら、その端を `corner` へつなぎ替える。別々に描いて端を合わせた 2 本の線分も、1 つの
+    /// 角として丸め・面取りできるようにする。つなぎ替えた点をほかの線や寸法が使っていなければ、
+    /// 点とその一致の拘束を消し、使っていれば `corner` と一致させて残す。合う線分が 1 本でなければ
+    /// 何もしない。
     pub(crate) fn join_meeting_end(&mut self, corner: EntityId) {
-        let Some(c) = self.pos(corner) else {
-            return;
-        };
-        let ends_at = |e: &Entity, p: EntityId| matches!(e, Entity::Line { a, b, construction: false, .. } if *a == p || *b == p);
-        if self.entities.iter().filter(|e| ends_at(e, corner)).count() != 1 {
+        if self.lines_ending_at(|p| p == corner).len() != 1 {
             return;
         }
-        let tied = |s: &Sketch, q: EntityId| {
-            s.constraints.iter().any(|k| {
-                matches!(k.kind, K::Coincident { a, b }
-                    if (a, b) == (corner, q) || (a, b) == (q, corner))
-            })
-        };
-        let near = |s: &Sketch, q: EntityId| {
-            q != corner && (tied(s, q) || s.pos(q).is_some_and(|p| len(sub(p, c)) < EPS))
-        };
-        let others: Vec<(EntityId, EntityId)> = self
-            .entities
-            .iter()
-            .filter_map(|e| match e {
-                Entity::Line {
-                    id,
-                    a,
-                    b,
-                    construction: false,
-                } if *a != corner && *b != corner => [*a, *b]
-                    .into_iter()
-                    .find(|q| near(self, *q))
-                    .map(|q| (*id, q)),
-                _ => None,
-            })
-            .collect();
-        let [(line, q)] = others[..] else {
+        let joints = self.stored_joints();
+        let others = self.lines_ending_at(|p| p != corner && joints.same(p, corner));
+        let [(line, q, _)] = others[..] else {
             return;
         };
-        for e in &mut self.entities {
-            if let Entity::Line { id, a, b, .. } = e
-                && *id == line
-            {
-                if *a == q {
-                    *a = corner;
-                } else {
-                    *b = corner;
-                }
-            }
-        }
+        self.replace_line_end(line, q, corner);
+        let ties = |k: &K| match *k {
+            K::Coincident { a, b } => (a, b) == (corner, q) || (a, b) == (q, corner),
+            _ => false,
+        };
+        let fixed = |s: &Sketch, p: EntityId| {
+            s.constraints
+                .iter()
+                .any(|k| matches!(k.kind, K::Fix { point } if point == p))
+        };
+        let both_fixed = fixed(self, corner) && fixed(self, q);
         let still_used = self.entities.iter().any(|e| uses(e).contains(&q))
+            || self.projections.iter().any(|p| p.entity == q)
             || self.constraints.iter().any(|k| {
                 refs(&k.kind).contains(&q)
-                    && !matches!(k.kind, K::Coincident { a, b } if a == corner || b == corner)
+                    && !ties(&k.kind)
+                    && !(both_fixed && matches!(k.kind, K::Fix { .. }))
             });
         if !still_used {
             self.constraints.retain(|k| !refs(&k.kind).contains(&q));
             self.entities.retain(|e| e.id() != q);
+        } else if !both_fixed && !crate::ends::tied(self, corner, q) {
+            self.add_constraint(K::Coincident { a: corner, b: q });
         }
     }
 
-    pub(crate) fn corner_arms(&self, corner: EntityId) -> Option<[(EntityId, EntityId); 2]> {
-        let lines: Vec<(EntityId, EntityId)> = self
-            .entities
+    /// 補助線でない線分のうち、どちらかの端が `at` に合う物(線分、合った端、反対の端)。
+    fn lines_ending_at(
+        &self,
+        at: impl Fn(EntityId) -> bool,
+    ) -> Vec<(EntityId, EntityId, EntityId)> {
+        self.entities
             .iter()
             .filter_map(|e| match e {
                 Entity::Line {
@@ -517,15 +500,24 @@ impl Sketch {
                     a,
                     b,
                     construction: false,
-                } if *a == corner => Some((*id, *b)),
-                Entity::Line {
-                    id,
-                    a,
-                    b,
-                    construction: false,
-                } if *b == corner => Some((*id, *a)),
+                } => {
+                    if at(*a) {
+                        Some((*id, *a, *b))
+                    } else {
+                        at(*b).then_some((*id, *b, *a))
+                    }
+                }
                 _ => None,
             })
+            .collect()
+    }
+
+    /// 点 `corner` を端に使う線分がちょうど 2 本なら、線分と反対の端の組。
+    pub(crate) fn corner_arms(&self, corner: EntityId) -> Option<[(EntityId, EntityId); 2]> {
+        let lines: Vec<(EntityId, EntityId)> = self
+            .lines_ending_at(|p| p == corner)
+            .into_iter()
+            .map(|(line, _, far)| (line, far))
             .collect();
         lines.try_into().ok()
     }
@@ -554,17 +546,7 @@ impl Sketch {
             return other;
         }
         let to = self.add_point(at[0], at[1]);
-        for e in &mut self.entities {
-            if let Entity::Line { id, a, b, .. } = e
-                && *id == line
-            {
-                if *a == corner {
-                    *a = to;
-                } else {
-                    *b = to;
-                }
-            }
-        }
+        self.replace_line_end(line, corner, to);
         to
     }
 

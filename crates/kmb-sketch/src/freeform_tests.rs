@@ -662,7 +662,7 @@ fn chains_hits_and_offsets_know_the_new_curves() {
         (None, [20.0, 0.0]),
     ];
     let sp = s.add_spline(&pts, false, false).unwrap();
-    let mut chain = s.chain_of(line);
+    let mut chain = s.chain_of(&solve_mm(&s), line);
     chain.sort();
     assert_eq!(chain, vec![line, sp]);
     let sol = solve_mm(&s);

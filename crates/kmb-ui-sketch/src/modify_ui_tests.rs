@@ -599,3 +599,96 @@ fn a_corner_point_is_broken_or_deleted_without_losing_the_lines() {
     assert_eq!((line_ends(&h).len(), end_points(&h)), (4, 5));
     assert_eq!(h.state().report().error_count(), 0);
 }
+
+/// 確かめること: フィレットの道具で、離れた 2 本の線分は 2 本目を端の近くで押しても、交わる所まで
+/// 延ばして丸める。交差した 2 本は押した側を残す。1 回の取り消しで元の 2 本に戻る。
+#[test]
+fn fillet_by_two_lines_that_do_not_meet_at_an_end() {
+    let far = |h: &Harness<'static, Workspace>, p: [f64; 2]| {
+        line_ends(h).iter().any(|(_, a, b)| {
+            [a, b]
+                .iter()
+                .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 0.3)
+        })
+    };
+    // (2 本の線分、押す所、残る端、残らない端)
+    type Case = (
+        [[[f64; 2]; 2]; 2],
+        [[f64; 2]; 2],
+        Vec<[f64; 2]>,
+        Vec<[f64; 2]>,
+    );
+    let cases: [Case; 2] = [
+        (
+            [[[14.0, 18.0], [19.0, 18.0]], [[24.0, 15.0], [24.0, 5.0]]],
+            [[16.0, 18.0], [24.0, 15.0]],
+            vec![[14.0, 18.0], [22.0, 18.0], [24.0, 16.0], [24.0, 5.0]],
+            vec![[19.0, 18.0], [24.0, 15.0]],
+        ),
+        (
+            [[[14.0, 12.0], [26.0, 12.0]], [[20.0, 18.0], [20.0, 5.0]]],
+            [[16.0, 12.0], [20.0, 8.0]],
+            vec![[14.0, 12.0], [18.0, 12.0], [20.0, 10.0], [20.0, 5.0]],
+            vec![[26.0, 12.0], [20.0, 18.0]],
+        ),
+    ];
+    for (lines, clicks, kept, gone) in cases {
+        let mut h = sketch_with_rectangle();
+        for [a, b] in lines {
+            editor(h.state_mut()).set_tool(Tool::Line);
+            h.run();
+            click_at(&mut h, a);
+            click_at(&mut h, b);
+            press_key(&mut h, egui::Key::Escape);
+            press_key(&mut h, egui::Key::Escape);
+        }
+        let before = current_sketch(h.state());
+        assert_eq!(line_ends(&h).len(), 6);
+        editor(h.state_mut()).set_tool(Tool::Fillet);
+        h.run();
+        type_text(&mut h, "2");
+        for p in clicks {
+            click_at(&mut h, p);
+        }
+        let notice = editor(h.state_mut()).editor.notice.clone();
+        assert_ne!(current_sketch(h.state()), before, "{notice:?}");
+        for p in kept {
+            assert!(far(&h, p), "{p:?} に端がある: {:?}", line_ends(&h));
+        }
+        for p in gone {
+            assert!(!far(&h, p), "{p:?} に端が残らない: {:?}", line_ends(&h));
+        }
+        assert_eq!(h.state().report().error_count(), 0);
+        h.get_by_label("元に戻す").click();
+        h.run();
+        assert_eq!(current_sketch(h.state()), before);
+    }
+}
+
+/// 確かめること: 平行な 2 本を押すと、フィレットでも面取りでも何も変えずに平行だと知らせる。
+#[test]
+fn a_corner_of_parallel_lines_is_refused_with_the_reason() {
+    for tool in [Tool::Fillet, Tool::Chamfer] {
+        let mut h = sketch_with_rectangle();
+        for y in [18.0, 12.0] {
+            editor(h.state_mut()).set_tool(Tool::Line);
+            h.run();
+            click_at(&mut h, [14.0, y]);
+            click_at(&mut h, [22.0, y]);
+            press_key(&mut h, egui::Key::Escape);
+            press_key(&mut h, egui::Key::Escape);
+        }
+        let before = current_sketch(h.state());
+        editor(h.state_mut()).set_tool(tool);
+        h.run();
+        click_at(&mut h, [17.0, 18.0]);
+        click_at(&mut h, [17.0, 12.0]);
+        assert_eq!(current_sketch(h.state()), before);
+        let notice = editor(h.state_mut())
+            .editor
+            .notice
+            .clone()
+            .unwrap_or_default();
+        assert!(notice.contains("平行"), "{tool:?}: {notice}");
+    }
+}

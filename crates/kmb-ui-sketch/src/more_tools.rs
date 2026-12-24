@@ -3,7 +3,7 @@
 
 use crate::view::{Editor, Pick, Tool, Transform, arc_points, slot_cap, typed_length, typed_value};
 use egui::{Pos2, Stroke};
-use kmb_sketch::{Entity, EntityId, Sketch, Solution};
+use kmb_sketch::{CornerRefusal, Entity, EntityId, Sketch, Solution};
 use std::f64::consts::{PI, TAU};
 
 /// この道具の流れをここで扱うか。
@@ -98,7 +98,7 @@ pub(crate) fn hint(t: Tool, step: usize) -> &'static str {
         (Tool::ArcSlot, 2) => "中心線の終わりの向きをクリック(反時計回り)",
         (Tool::ArcSlot, _) => "幅の位置をクリック、または幅を打って Enter",
         (Tool::Chamfer, _) => {
-            "落とす角か線分を 2 本クリック。数字を打つ: 2 で等しい距離、2, 3 で距離 2 つ、2<45 で距離と角度(角に近い側の線分が 1 本目)"
+            "落とす角か線分を 2 本クリック(交差なら押した側を残す)。数字を打つ: 2 で等しい距離、2, 3 で距離 2 つ、2<45 で距離と角度(角に近い側の線分が 1 本目)"
         }
         (Tool::LinearPattern, 0) => "選んだ要素を並べる: 基準の点をクリック",
         (Tool::LinearPattern, _) => "次の 1 つの位置をクリック(間隔と向き。数は先に打つ。既定は 3)",
@@ -339,9 +339,63 @@ fn selected(editor: &Editor, sketch: &Sketch) -> Vec<EntityId> {
 
 /// 角の処理を全部断った理由。文章への変換は、画面の表示言語が分かる所で行う。
 pub(crate) enum CornerFailure {
-    TooLong { maximum: f64 },
-    Edges { lengths: [f64; 2] },
+    TooLong {
+        maximum: f64,
+    },
+    Edges {
+        lengths: [f64; 2],
+    },
     Invalid,
+    /// 2 本の線分が平行で交わらない
+    Parallel,
+    /// 長さや両端の位置が決まっていて、延ばすことも切ることもできない
+    Held,
+}
+
+/// 角の丸め・面取りの道具で `w` を押した。角の点ならその角を、線分なら 2 本目を押した時にその 2 本の
+/// 角を処理する。端がつながっていない 2 本は、交わる所まで延ばすか、押した側を残して切る。
+pub(crate) fn click_corner(
+    editor: &mut Editor,
+    sketch: &Sketch,
+    sol: &Solution,
+    w: [f64; 2],
+    tol: f64,
+) -> Option<Sketch> {
+    let point = sketch.nearest_point(sol, w[0], w[1], tol).map(|h| h.entity);
+    let meeting = point.map_or(vec![], |p| sketch.lines_meeting_at(sol, p));
+    // 線分が 1 本だけ来ている端は、角ではなくその線分を押したとみなす
+    let line = match meeting[..] {
+        [line] => Some(line),
+        [] => sketch
+            .hits(sol, w[0], w[1], tol)
+            .into_iter()
+            .map(|h| h.entity)
+            .find(|id| matches!(sketch.entity(*id), Some(Entity::Line { .. }))),
+        _ => None,
+    };
+    let Some(line) = line else {
+        return apply_corners(editor, sketch, sol, &[(point?, None)]);
+    };
+    if editor.picked.is_empty() || editor.picked[..] == [line] {
+        editor.picked = vec![line];
+        editor.corner_at = w;
+        return None;
+    }
+    let first = std::mem::take(&mut editor.picked)[0];
+    let mut s = sketch.clone();
+    s.adopt_solution(sol);
+    match s.corner_of_lines([(first, editor.corner_at), (line, w)]) {
+        Ok(corner) => make_corners(editor, s, &[(corner, Some(first))]),
+        Err(why) => {
+            editor.notice = None;
+            editor.corner_error = Some(match why {
+                CornerRefusal::Parallel => CornerFailure::Parallel,
+                CornerRefusal::Held => CornerFailure::Held,
+                CornerRefusal::NotLines => CornerFailure::Invalid,
+            });
+            None
+        }
+    }
 }
 
 /// 選んだ角を先に集め、全部作れた時だけひとつの変更として返す。
@@ -349,6 +403,17 @@ pub(crate) fn apply_corners(
     editor: &mut Editor,
     sketch: &Sketch,
     sol: &Solution,
+    corners: &[(EntityId, Option<EntityId>)],
+) -> Option<Sketch> {
+    let mut s = sketch.clone();
+    s.adopt_solution(sol);
+    make_corners(editor, s, corners)
+}
+
+/// [`apply_corners`] の、解いた位置を写し終えたスケッチ `s` から始める物。
+fn make_corners(
+    editor: &mut Editor,
+    mut s: Sketch,
     corners: &[(EntityId, Option<EntityId>)],
 ) -> Option<Sketch> {
     let text = if editor.typed.trim().is_empty() {
@@ -363,8 +428,6 @@ pub(crate) fn apply_corners(
     };
     let radius = typed_length(&value).unwrap_or(2.0);
     let chamfer = chamfer_kind(&text);
-    let mut s = sketch.clone();
-    s.adopt_solution(sol);
     for &(corner, first) in corners {
         let limit = s.corner_limits(corner);
         let done = if editor.tool == Tool::Fillet {
@@ -766,37 +829,8 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
             }
         }
         Tool::Chamfer => {
-            // 角の点か、線分を 2 本(1 本目が距離 1 と角度を測る線分。網羅版 D4)
-            let w = click?;
-            let (corner, first) = match inp.sketch.nearest_point(inp.sol, w[0], w[1], inp.tol) {
-                Some(h) => (h.entity, None),
-                None => {
-                    let line = inp
-                        .sketch
-                        .hits(inp.sol, w[0], w[1], inp.tol)
-                        .into_iter()
-                        .map(|h| h.entity)
-                        .find(|id| matches!(inp.sketch.entity(*id), Some(Entity::Line { .. })))?;
-                    if !editor.picked.contains(&line) {
-                        editor.picked.push(line);
-                    }
-                    if editor.picked.len() < 2 {
-                        return None;
-                    }
-                    let pair = std::mem::take(&mut editor.picked);
-                    match crate::view::shared_end(inp.sketch, pair[0], pair[1]) {
-                        Some(c) => (c, Some(pair[0])),
-                        None => {
-                            editor.notice = Some(
-                                "角を落とせません: 端でつながった 2 本の線分を押してください"
-                                    .into(),
-                            );
-                            return None;
-                        }
-                    }
-                }
-            };
-            out = apply_corners(editor, inp.sketch, inp.sol, &[(corner, first)]);
+            // 1 本目に押した線分が、距離 1 と角度を測る線分になる
+            out = click_corner(editor, inp.sketch, inp.sol, click?, inp.tol);
         }
         Tool::LinearPattern => {
             let w = click?;

@@ -373,7 +373,7 @@ pub(super) fn act(
             base_sketch
                 .hits(base_sol, w[0], w[1], tol)
                 .into_iter()
-                .map(|h| base_sketch.chain_of(h.entity))
+                .map(|h| base_sketch.chain_of(base_sol, h.entity))
                 .find(|c| !c.is_empty())
         }
     {

@@ -33,6 +33,7 @@ mod freeform;
 mod geom;
 mod groups;
 mod import;
+mod joints;
 mod label;
 mod model;
 mod modify;
@@ -79,6 +80,7 @@ pub use import::{
     APPROX_TOL, Affine, Imported, Place, Shape, WELD_TOL, approximate, approximate_tol,
     ellipse_from_conjugate, shapes_bounds, transform_shape,
 };
+pub use joints::CornerRefusal;
 pub use kmb_sketch_solver::curve::ARC_TOLERANCE;
 pub use label::line_crossing;
 pub use model::{

@@ -16,34 +16,8 @@ pub(super) fn act(ui: &mut egui::Ui, editor: &mut Editor, input: Input<'_>, out:
     } = input;
     match editor.tool {
         Tool::Fillet => {
-            // 角の点を押すか、線分を 2 本押す
-            let corner = cursor.filter(|_| response.clicked()).and_then(|w| {
-                if let Some(h) = sketch.nearest_point(sol, w[0], w[1], tol) {
-                    return Some(h.entity);
-                }
-                let line = sketch
-                    .hits(sol, w[0], w[1], tol)
-                    .into_iter()
-                    .map(|h| h.entity)
-                    .find(|id| matches!(sketch.entity(*id), Some(Entity::Line { .. })))?;
-                if !editor.picked.contains(&line) {
-                    editor.picked.push(line);
-                }
-                if editor.picked.len() < 2 {
-                    return None;
-                }
-                let pair = std::mem::take(&mut editor.picked);
-                let shared = shared_end(sketch, pair[0], pair[1]);
-                if shared.is_none() {
-                    editor.notice = Some(
-                        "角を丸められません: 端でつながった 2 本の線分を押してください".into(),
-                    );
-                }
-                shared
-            });
-            if let Some(corner) = corner {
-                out.result =
-                    crate::more_tools::apply_corners(editor, sketch, sol, &[(corner, None)]);
+            if let Some(w) = cursor.filter(|_| response.clicked()) {
+                out.result = crate::more_tools::click_corner(editor, sketch, sol, w, tol);
             }
         }
         Tool::Trim => {

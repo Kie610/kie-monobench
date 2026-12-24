@@ -1,16 +1,16 @@
 //! つながった曲線を拾う([`Sketch::chain_of`])と、トリムで消える区間の予告([`Sketch::trim_preview`])。
 
 use crate::geom::{Curve, angle_of, dot, intersect, sub};
-use crate::model::{ConstraintKind as K, Entity, EntityId, Sketch};
+use crate::model::{Entity, EntityId, Sketch};
 use crate::solver::Solution;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 impl Sketch {
     /// 曲線 `id` と、端でつながった線分・円弧の全部(ダブルクリックで選ぶ連なり)。端の点を
-    /// 共有するか、一致の拘束で結ばれていればつながっているとみなす。円はそれだけ。
-    /// 曲線でなければ空を返す。
-    pub fn chain_of(&self, id: EntityId) -> Vec<EntityId> {
+    /// 共有するか、一致の拘束で結ばれているか、解けた位置 `sol` で重なっていればつながっているとみなす
+    /// (オフセット・角の丸めと同じ決め方)。円はそれだけ。曲線でなければ空を返す。
+    pub fn chain_of(&self, sol: &Solution, id: EntityId) -> Vec<EntityId> {
         // 閉じた曲線(円・楕円・閉じたスプライン)は端がないので、それだけ
         let ends = |e: &Entity| {
             e.is_curve()
@@ -19,34 +19,11 @@ impl Sketch {
         if self.entity(id).and_then(ends).is_none() {
             return vec![];
         }
-        // 一致の拘束で結ばれた点を、同じ点とみなす(代表の点へ寄せる)
-        let mut same: BTreeMap<EntityId, EntityId> = BTreeMap::new();
-        fn root(m: &BTreeMap<EntityId, EntityId>, mut p: EntityId) -> EntityId {
-            while let Some(q) = m.get(&p) {
-                if *q == p {
-                    break;
-                }
-                p = *q;
-            }
-            p
-        }
-        for c in &self.constraints {
-            if let K::Coincident { a, b } = c.kind {
-                let (ra, rb) = (root(&same, a), root(&same, b));
-                if ra != rb {
-                    same.insert(ra.max(rb), ra.min(rb));
-                }
-            }
-        }
+        let joints = self.joints(|p| sol.points.get(&p).copied());
         let curves: Vec<(EntityId, Vec<EntityId>)> = self
             .entities
             .iter()
-            .filter_map(|e| {
-                Some((
-                    e.id(),
-                    ends(e)?.into_iter().map(|p| root(&same, p)).collect(),
-                ))
-            })
+            .filter_map(|e| Some((e.id(), ends(e)?.into_iter().map(|p| joints.of(p)).collect())))
             .collect();
         let mut out: BTreeSet<EntityId> = BTreeSet::from([id]);
         let mut todo = vec![id];
@@ -170,6 +147,7 @@ impl Sketch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ConstraintKind as K;
     use std::collections::HashMap;
 
     fn solved(s: &Sketch) -> Solution {
@@ -189,13 +167,17 @@ mod tests {
         let (r, t) = (s.add_point(30.0, 0.0), s.add_point(30.0, 10.0));
         let joined = s.add_line(r, t);
         s.add_constraint(K::Coincident { a: q, b: r });
-        let mut chain = s.chain_of(l[2]);
+        // 位置が重なるだけの端もつながっている
+        let (u, v) = (s.add_point(30.0, 10.0), s.add_point(20.0, 10.0));
+        let touching = s.add_line(u, v);
+        let sol = solved(&s);
+        let mut chain = s.chain_of(&sol, l[2]);
         chain.sort();
         let mut want = l.to_vec();
         want.sort();
         assert_eq!(chain, want);
-        assert_eq!(s.chain_of(lone), vec![lone, joined]);
-        assert!(s.chain_of(p).is_empty(), "点は曲線でない");
+        assert_eq!(s.chain_of(&sol, lone), vec![lone, joined, touching]);
+        assert!(s.chain_of(&sol, p).is_empty(), "点は曲線でない");
     }
 
     #[test]

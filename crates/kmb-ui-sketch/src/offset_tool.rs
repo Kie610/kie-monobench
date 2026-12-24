@@ -75,7 +75,12 @@ enum Seg {
 }
 
 /// 選んだ線から、ずらす連なり(端でつながった線分・円弧の全体と、円)。`single` なら選んだ線だけ。
-pub(crate) fn chain_of(sketch: &Sketch, ids: &[EntityId], single: bool) -> Vec<EntityId> {
+pub(crate) fn chain_of(
+    sketch: &Sketch,
+    sol: &Solution,
+    ids: &[EntityId],
+    single: bool,
+) -> Vec<EntityId> {
     let mut whole: Vec<EntityId> = Vec::new();
     for id in ids {
         if matches!(sketch.entity(*id), Some(Entity::Point { .. }) | None) {
@@ -84,7 +89,7 @@ pub(crate) fn chain_of(sketch: &Sketch, ids: &[EntityId], single: bool) -> Vec<E
         let mut c = if single {
             Vec::new()
         } else {
-            sketch.chain_of(*id)
+            sketch.chain_of(sol, *id)
         };
         if c.is_empty() {
             c.push(*id);
@@ -302,7 +307,7 @@ pub(crate) fn interact(
     // 「チェーン選択」を切り替えたら、押した線から選び直す
     if std::mem::take(&mut editor.offset.rechain) && !editor.offset.picked.is_empty() {
         let picked = editor.offset.picked.clone();
-        editor.offset.chain = chain_of(sketch, &picked, editor.offset.single);
+        editor.offset.chain = chain_of(sketch, sol, &picked, editor.offset.single);
         editor.offset.cache = None;
         editor.selection = editor.offset.chain.iter().copied().collect();
     }
@@ -310,7 +315,7 @@ pub(crate) fn interact(
     if editor.offset.chain.is_empty() && !editor.selection.is_empty() {
         let sel: Vec<EntityId> = editor.selection.iter().copied().collect();
         editor.offset.picked = sel.clone();
-        editor.offset.chain = chain_of(sketch, &sel, editor.offset.single);
+        editor.offset.chain = chain_of(sketch, sol, &sel, editor.offset.single);
         if let (false, Some(w)) = (editor.offset.chain.is_empty(), cursor) {
             editor.pending = Some(Pick {
                 point: None,
@@ -325,7 +330,7 @@ pub(crate) fn interact(
             .into_iter()
             .find(|h| !matches!(sketch.entity(h.entity), Some(Entity::Point { .. }) | None))?;
         editor.offset.picked = vec![h.entity];
-        editor.offset.chain = chain_of(sketch, &[h.entity], editor.offset.single);
+        editor.offset.chain = chain_of(sketch, sol, &[h.entity], editor.offset.single);
         editor.selection = editor.offset.chain.iter().copied().collect();
         editor.pending = Some(Pick {
             point: None,
