@@ -407,6 +407,9 @@ pub(crate) fn sketch_view(
             crate::more_tools::CornerFailure::Invalid => {
                 kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-invalid", &[])
             }
+            crate::more_tools::CornerFailure::NotJoined => {
+                kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-not-joined", &[])
+            }
             crate::more_tools::CornerFailure::Parallel => {
                 kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-parallel", &[])
             }
@@ -419,7 +422,10 @@ pub(crate) fn sketch_view(
     // 描く道具は形を作った後も続ける(Kie 2026-10-15)。選んだ要素を並べる・動かす
     // 道具だけは 1 回で終えて選ぶ道具へ戻る
     if result.is_some() && finishes_on_make(used) && editor.tool == used {
+        // 外した拘束などの知らせは、道具を終えても残す
+        let notice = editor.notice.take();
         editor.finish(used);
+        editor.notice = notice;
     }
     if ok && editor.tool == used && used != Tool::Select {
         editor.finish(used);

@@ -119,6 +119,7 @@ view-keycast-mouse3d-button = 3D マウス ボタン { $number }
 
 view-sketch-corner-cannot-fit = 選んだ角を処理できません。使える最大の長さは { $maximum } です(変更はしていません)
 view-sketch-corner-invalid = 選んだ角を処理できません。端でつながった2本の線分の角を選んでください(変更はしていません)
+view-sketch-corner-not-joined = 角を丸められません。端がつながって折れ曲がった2本の線(線分・円弧・スプライン・楕円弧・円錐曲線)の角を選んでください(変更はしていません)
 view-sketch-corner-edge-limits = 選んだ角を処理できません。両側の辺で使える最大の長さは { $first } と { $second } です(変更はしていません)
 view-sketch-corner-held = 角を作れません。長さや両端の位置が決まっている線分は、交わる所まで延ばすことも切ることもできません(変更はしていません)
 view-sketch-corner-parallel = 角を作れません。2本の線分が平行で交わりません(変更はしていません)

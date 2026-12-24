@@ -346,14 +346,16 @@ pub(crate) enum CornerFailure {
         lengths: [f64; 2],
     },
     Invalid,
+    /// 丸める 2 本の線の端がつながっていないか、滑らかにつながっていて角でない
+    NotJoined,
     /// 2 本の線分が平行で交わらない
     Parallel,
     /// 長さや両端の位置が決まっていて、延ばすことも切ることもできない
     Held,
 }
 
-/// 角の丸め・面取りの道具で `w` を押した。角の点ならその角を、線分なら 2 本目を押した時にその 2 本の
-/// 角を処理する。端がつながっていない 2 本は、交わる所まで延ばすか、押した側を残して切る。
+/// 角の丸め・面取りの道具で `w` を押した。角の点ならその角を、線分(丸めは円弧やスプラインも)なら
+/// 2 本目を押した時にその 2 本の角を処理する。端がつながっていない 2 本の線分は、交わる所まで延ばすか、押した側を残して切る。
 pub(crate) fn click_corner(
     editor: &mut Editor,
     sketch: &Sketch,
@@ -362,6 +364,11 @@ pub(crate) fn click_corner(
     tol: f64,
 ) -> Option<Sketch> {
     let point = sketch.nearest_point(sol, w[0], w[1], tol).map(|h| h.entity);
+    let fillet = editor.tool == Tool::Fillet;
+    if let Some(p) = point.filter(|p| fillet && sketch.is_curve_corner(sol, *p)) {
+        editor.picked.clear();
+        return apply_corners(editor, sketch, sol, &[(p, None)]);
+    }
     let meeting = point.map_or(vec![], |p| sketch.lines_meeting_at(sol, p));
     // 線分が 1 本だけ来ている端は、角ではなくその線分を押したとみなす
     let line = match meeting[..] {
@@ -370,7 +377,12 @@ pub(crate) fn click_corner(
             .hits(sol, w[0], w[1], tol)
             .into_iter()
             .map(|h| h.entity)
-            .find(|id| matches!(sketch.entity(*id), Some(Entity::Line { .. }))),
+            .find(|id| match sketch.entity(*id) {
+                Some(Entity::Line { .. }) => true,
+                // 丸めは、端のある曲線ならどれでも受ける
+                Some(e) => fillet && !e.is_construction() && e.ends().is_some(),
+                None => false,
+            }),
         _ => None,
     };
     let Some(line) = line else {
@@ -384,6 +396,16 @@ pub(crate) fn click_corner(
     let first = std::mem::take(&mut editor.picked)[0];
     let mut s = sketch.clone();
     s.adopt_solution(sol);
+    let straight = |id| matches!(sketch.entity(id), Some(Entity::Line { .. }));
+    if !(straight(first) && straight(line)) {
+        // 線分でない曲線は延ばさず、端がつながった角だけを丸める
+        let Some(corner) = s.joint_of(first, line, w) else {
+            editor.notice = None;
+            editor.corner_error = Some(CornerFailure::NotJoined);
+            return None;
+        };
+        return make_corners(editor, s, &[(corner, None)]);
+    }
     match s.corner_of_lines([(first, editor.corner_at), (line, w)]) {
         Ok(corner) => make_corners(editor, s, &[(corner, Some(first))]),
         Err(why) => {
@@ -429,20 +451,24 @@ fn make_corners(
     let radius = typed_length(&value).unwrap_or(2.0);
     let chamfer = chamfer_kind(&text);
     for &(corner, first) in corners {
-        let limit = s.corner_limits(corner);
-        let done = if editor.tool == Tool::Fillet {
+        let fillet = editor.tool == Tool::Fillet;
+        let done = if fillet {
             s.fillet_corner(corner, radius, &value).is_some()
         } else {
             s.chamfer_corner_with(corner, first, &chamfer).is_some()
         };
         if !done {
             editor.notice = None;
-            editor.corner_error = Some(match limit {
-                Some((radius, _)) if editor.tool == Tool::Fillet => {
-                    CornerFailure::TooLong { maximum: radius }
+            editor.corner_error = Some(if fillet {
+                match s.fillet_limit(corner) {
+                    Some(maximum) => CornerFailure::TooLong { maximum },
+                    None => CornerFailure::NotJoined,
                 }
-                Some((_, lengths)) => CornerFailure::Edges { lengths },
-                None => CornerFailure::Invalid,
+            } else {
+                match s.corner_limits(corner) {
+                    Some((_, lengths)) => CornerFailure::Edges { lengths },
+                    None => CornerFailure::Invalid,
+                }
             });
             return None;
         }
@@ -903,6 +929,7 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                     _ => return None,
                 };
                 let mut s = inp.start();
+                editor.cancel();
                 transform(
                     editor,
                     inp.sketch,
@@ -910,7 +937,6 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                     kmb_sketch::Transform::Translate(d),
                 );
                 out = Some(s);
-                editor.cancel();
             }
         },
         Tool::Rotate => match (editor.pending, editor.pending2) {
@@ -940,9 +966,9 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                     center: c.pos,
                     angle,
                 };
+                editor.cancel();
                 transform(editor, inp.sketch, &mut s, xf);
                 out = Some(s);
-                editor.cancel();
             }
         },
         Tool::Scale => match (editor.pending, editor.pending2) {
@@ -965,9 +991,9 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                 };
                 let mut s = inp.start();
                 let xf = kmb_sketch::Transform::Scale { center: c.pos, k };
+                editor.cancel();
                 transform(editor, inp.sketch, &mut s, xf);
                 out = Some(s);
-                editor.cancel();
             }
         },
         _ => {}
@@ -975,8 +1001,8 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
     out
 }
 
-/// 選んだ要素を動かす・写す(網羅版 D6)。写す時は写しを選び直す。動かした後も、選んでいない
-/// 要素への拘束で引き戻されるかもしれなければ知らせる。
+/// 選んだ要素を動かす・写す。写す時は写しを選び直す。原点などから離した所と外した拘束、動かした後も
+/// 引き戻すかもしれない選んでいない要素への拘束を知らせる。
 fn transform(editor: &mut Editor, sketch: &Sketch, s: &mut Sketch, xf: kmb_sketch::Transform) {
     let ids = selected(editor, sketch);
     if editor.copy_mode {
@@ -991,13 +1017,34 @@ fn transform(editor: &mut Editor, sketch: &Sketch, s: &mut Sketch, xf: kmb_sketc
     } else {
         kmb_sketch::Links::Follow
     };
+    let before = s.clone();
     let moved = s.move_with(&ids, xf, links);
+    let mut notes = vec![];
+    if !moved.released.is_empty() {
+        notes.push("原点や写した形は動かないので、つながっていた所を離しました".to_string());
+    }
+    // 自分で切るのを選んだ時は、切った拘束を挙げない
+    if !moved.dropped.is_empty() && links == kmb_sketch::Links::Follow {
+        let names: Vec<String> = before
+            .constraints
+            .iter()
+            .filter(|c| moved.dropped.contains(&c.id))
+            .map(kmb_sketch::describe)
+            .collect();
+        notes.push(format!(
+            "動かすと合わなくなる拘束を外しました: {}",
+            names.join("、")
+        ));
+    }
     if !moved.holding.is_empty() {
         let names: Vec<String> = moved.holding.iter().map(|c| c.to_string()).collect();
-        editor.notice = Some(format!(
+        notes.push(format!(
             "{} の拘束で元へ戻ることがあります(「つながりを切って動かす」で外せます)",
             names.join("、")
         ));
+    }
+    if !notes.is_empty() {
+        editor.notice = Some(notes.join("。"));
     }
 }
 

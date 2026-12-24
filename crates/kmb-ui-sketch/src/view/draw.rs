@@ -813,26 +813,19 @@ pub(crate) fn corner_preview(
         return vec![];
     }
     let last = sketch.last_ids().0;
-    let pos = |id: &EntityId| match s.entity(*id) {
-        Some(Entity::Point { x, y, .. }) => Some([*x, *y]),
+    // 作った形はまだ解いていないので、保存されている位置で描く
+    let mut at = sol.clone();
+    at.points.extend(s.entities.iter().filter_map(|e| match e {
+        Entity::Point { id, x, y } => Some((*id, [*x, *y])),
         _ => None,
-    };
+    }));
     let new = |id: &EntityId| id.0 > last;
     s.entities
         .iter()
-        .filter_map(|e| match e {
-            Entity::Line { id, a, b, .. } if new(id) || new(a) || new(b) => {
-                Some(vec![pos(a)?, pos(b)?])
-            }
-            Entity::Arc {
-                id,
-                center,
-                start,
-                end,
-                ..
-            } if new(id) => Some(arc_points(pos(center)?, pos(start)?, pos(end)?)),
-            _ => None,
+        .filter(|e| {
+            e.is_curve() && !e.is_construction() && (new(&e.id()) || e.points().iter().any(new))
         })
+        .filter_map(|e| s.curve_polyline(&at, e.id(), 1e-3))
         .collect()
 }
 

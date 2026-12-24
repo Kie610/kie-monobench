@@ -60,9 +60,9 @@ impl Transform {
 /// 動かす時の、選んでいない要素とのつながりの扱い。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Links {
-    /// つながりを残す。端を共有する図形は伸び縮みし、一致の拘束で
-    /// つながる選んでいない点も一緒に動かす(解き直しで引き戻されない)。それ以外の
-    /// 選んでいない要素への拘束(寸法など)は残すので、解き直すとそれに引かれることがある
+    /// つながりを残す。端を共有する図形は伸び縮みし、一致の拘束でつながる点や丸めの中心など、
+    /// 選んだ形と一緒に決まる選んでいない物も動かす(解き直しで引き戻されない。
+    /// [`Sketch::carried`])。それ以外の選んでいない要素への拘束(寸法など)は残すので、解き直すとそれに引かれることがある
     /// ([`Moved::holding`])
     #[default]
     Follow,
@@ -76,10 +76,12 @@ pub enum Links {
 pub struct Moved {
     /// 動かした要素(選んだ要素と、その点)
     pub entities: Vec<EntityId>,
-    /// 一致の拘束でつながっていて一緒に動かした、選んでいない点([`Links::Follow`])
+    /// 選んだ形と一緒に決まるので動かした、選んでいない物([`Links::Follow`])
     pub followers: Vec<EntityId>,
-    /// 消した拘束([`Links::Detach`])
+    /// 消した拘束([`Links::Detach`] のつながりと、写した点との一致、回して合わなくなった向き)
     pub dropped: Vec<ConstraintId>,
+    /// 選んだ形がつながっていて、動かないので離した、写した点(原点・ボディの角など)
+    pub released: Vec<EntityId>,
     /// 選んでいない要素や、伸び縮みした図形にかかっていて、解き直すと形を引き戻すかもしれない
     /// 拘束([`Links::Follow`]。画面で知らせる用)
     pub holding: Vec<ConstraintId>,
@@ -410,7 +412,7 @@ impl Sketch {
     }
 
     /// 曲線 `target` の `t0`〜`t1` を、端の点を `p`・`q` にした 1 本にする(破断の片)。
-    fn piece(
+    pub(crate) fn piece(
         &mut self,
         e: &Entity,
         shape: &Shape,
@@ -718,7 +720,8 @@ impl Sketch {
     }
 
     /// 選んだ要素を `xf` で動かす。選んでいない要素とのつながりは `links`
-    /// で選ぶ([`Links`])。どちらでも、選んだ要素の中で閉じる拘束は残し、回す・拡大縮小する時の
+    /// で選ぶ([`Links`])。写した点(原点など)は動かないので、どちらでもそこから離す
+    /// ([`Moved::released`])。どちらでも、選んだ要素の中で閉じる拘束は残し、回す・拡大縮小する時の
     /// 直し方は [`Sketch::rotate_entities`]・[`Sketch::scale_entities`] と同じ。拡大縮小の `k` が
     /// 正でなければ何もしない。
     pub fn move_with(&mut self, ids: &[EntityId], xf: Transform, links: Links) -> Moved {
@@ -733,30 +736,12 @@ impl Sketch {
             .copied()
             .filter(|id| self.entity(*id).is_some())
             .collect();
+        let released = self.release_projected(&mut ids, &xf, links);
+        out.released = released.points;
+        out.dropped = released.dropped;
         match links {
             Links::Follow => {
-                // 一致の拘束でつながる選んでいない点を、つながりをたどって集める
-                let mut pts = self.points_of(&ids);
-                loop {
-                    let mut grew = false;
-                    for c in &self.constraints {
-                        if let K::Coincident { a, b } = c.kind {
-                            for (p, q) in [(a, b), (b, a)] {
-                                if pts.contains(&p)
-                                    && !pts.contains(&q)
-                                    && matches!(self.entity(q), Some(Entity::Point { .. }))
-                                {
-                                    pts.insert(q);
-                                    out.followers.push(q);
-                                    grew = true;
-                                }
-                            }
-                        }
-                    }
-                    if !grew {
-                        break;
-                    }
-                }
+                out.followers = self.carried(&ids);
                 ids.extend(out.followers.iter().copied());
                 let set = self.closure(&ids);
                 // 動いた点を使う、選んでいない図形(伸び縮みする)
@@ -825,7 +810,8 @@ impl Sketch {
         match xf {
             Transform::Translate(d) => self.move_entities(&ids, d),
             Transform::Rotate { center, angle } => {
-                self.rotate_entities(&ids, center, angle);
+                out.dropped
+                    .extend(self.rotate_entities(&ids, center, angle));
             }
             Transform::Scale { center, k } => self.scale_entities(&ids, center, k),
         }

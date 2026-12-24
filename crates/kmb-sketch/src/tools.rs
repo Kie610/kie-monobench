@@ -4,7 +4,7 @@
 use crate::edit::{refs, uses};
 use crate::geom::{Curve, EPS, add, angle_of, cross, dot, intersect, len, scale, sub};
 use crate::model::{ConstraintId, ConstraintKind as K, Entity, EntityId, OffsetPart, Sketch};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 /// 位置。既存の点に吸着していれば、その点を使う。
@@ -341,16 +341,18 @@ impl Sketch {
         Some(arc)
     }
 
-    /// 2 本の線分が点 `corner` で作る角を、半径 `r` の円弧で丸める(スケッチのフィレット)。
-    /// 線分の端を接点へ移し、円弧には両方の線分に接する拘束と、半径の寸法 `value` を付ける。
-    /// 角の点は、ほかに使われていなければ消す。丸められない(角に線分が 2 本でない、
-    /// まっすぐ、線分が半径に対して短い)なら `None`。
+    /// 2 本の曲線(線分・円弧・楕円弧・スプライン・円錐曲線)が点 `corner` で作る角を、半径 `r` の
+    /// 円弧で丸める(スケッチのフィレット)。曲線の端を接点へ移し、円弧には両方の曲線に接する拘束と、
+    /// 半径の寸法 `value` を付ける。角の点は、ほかに使われていなければ消す。丸められない(角に来る
+    /// 曲線が 2 本でない、まっすぐ・滑らかにつながる、曲線が半径に対して短い)なら `None`。
     pub fn fillet_corner(&mut self, corner: EntityId, r: f64, value: &str) -> Option<EntityId> {
         if r <= EPS {
             return None;
         }
         self.join_meeting_end(corner);
-        let [(l1, o1), (l2, o2)] = self.corner_arms(corner)?;
+        let Some([(l1, o1), (l2, o2)]) = self.corner_arms(corner) else {
+            return self.fillet_curves(corner, r, value);
+        };
         let c = self.pos(corner)?;
         let (d1, d2) = (sub(self.pos(o1)?, c), sub(self.pos(o2)?, c));
         let (n1, n2) = (len(d1), len(d2));
@@ -1122,6 +1124,16 @@ impl Sketch {
     /// 長さや中点のように、切って意味の変わる拘束は外す。パターンの写しなら、その写しを並びから
     /// 外す([`Sketch::patterns_detach`])。
     pub(crate) fn replace_curve(&mut self, old: EntityId, new: EntityId) {
+        self.replace_curve_keeping(old, new, &BTreeSet::new());
+    }
+
+    /// [`Sketch::replace_curve`] の、点 `keep_points` は使われなくなっても消さない物。
+    pub(crate) fn replace_curve_keeping(
+        &mut self,
+        old: EntityId,
+        new: EntityId,
+        keep_points: &BTreeSet<EntityId>,
+    ) {
         self.rehome_copy_dims(&[old].into());
         let offsets = self.offsets_prepare(&[old].into(), &|_, _| Some(new));
         let swap = |x: &mut EntityId| {
@@ -1211,7 +1223,7 @@ impl Sketch {
             self.entities.iter().flat_map(crate::edit::uses).collect();
         let orphan: Vec<EntityId> = had
             .into_iter()
-            .filter(|id| !used.contains(id) && !self.was_lone(*id))
+            .filter(|id| !used.contains(id) && !keep_points.contains(id) && !self.was_lone(*id))
             .collect();
         if !orphan.is_empty() {
             self.remove_entities(&orphan);

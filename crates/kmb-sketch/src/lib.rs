@@ -18,6 +18,7 @@ mod collapse;
 mod commands;
 mod corner;
 mod curve;
+mod curve_corner;
 #[cfg(test)]
 mod datum_projection_tests;
 mod dimension;
@@ -28,6 +29,7 @@ mod edit;
 mod ends;
 mod face_trace;
 mod find;
+mod follow;
 mod free_offset;
 mod freeform;
 mod geom;
@@ -705,7 +707,11 @@ mod io_tests;
 #[cfg(test)]
 mod keep_drawn_tests;
 #[cfg(test)]
+mod keep_shape_tests;
+#[cfg(test)]
 mod names_tests;
+#[cfg(test)]
+mod offset_corner_tests;
 #[cfg(test)]
 mod projected_outline_tests;
 #[cfg(test)]
