@@ -218,9 +218,14 @@ fn the_arc_length_survives_saving() {
     let text = serde_json::to_string(&s).unwrap();
     assert!(text.contains("arc_length"), "{text}");
     let back: Sketch = serde_json::from_str(&text).unwrap();
-    assert_eq!(back, s);
+    assert_eq!(back.constraints, s.constraints);
+    // JSON の数は読み直すと最後の桁が動くことがあるので、位置は許す差で比べる
     let again = solve(&back, &values_of(&back, 25.0)).unwrap();
-    assert_eq!(again.points, sol.points);
+    for (id, p) in &sol.points {
+        let q = again.points[id];
+        let gap = (p[0] - q[0]).hypot(p[1] - q[1]);
+        assert!(gap < 1e-9, "点 {id}: {p:?} と {q:?}");
+    }
 }
 
 /// 延ばした円弧は長さが変わるので、弧長の寸法を外す(半径の寸法は残す)。
