@@ -1189,13 +1189,14 @@ impl FeatureEditor for SketchEditor {
             }
             None => &[],
         };
-        // 写した辺(平面から遠い面の辺も)・交差・シルエットの元(元が見つからない投影の欄で使う)
+        // 写した辺(平面から遠い面の辺も)・交差・シルエット・垂直な面の跡の元(元が見つからない投影の欄で使う)
         if let Some(plane) = plane {
             let wanted = |src: &kmb_sketch::ProjectionSource| {
                 matches!(
                     src,
                     kmb_sketch::ProjectionSource::Section { .. }
                         | kmb_sketch::ProjectionSource::Silhouette { .. }
+                        | kmb_sketch::ProjectionSource::FaceTrace { .. }
                 )
             };
             let mut used: Vec<kmb_core::FeatureId> = sketch
@@ -1239,12 +1240,7 @@ impl FeatureEditor for SketchEditor {
             if self.linked.as_ref().is_none_or(|(k, _)| *k != key) {
                 let mut items = Vec::new();
                 for (f, h) in &key.0.1 {
-                    items.extend(kmb_sketch::body_edge_refs(
-                        host.kernel.as_ref(),
-                        *f,
-                        *h,
-                        &plane,
-                    ));
+                    let rims = kmb_sketch::body_edge_refs(host.kernel.as_ref(), *f, *h, &plane);
                     let meshed = sketch
                         .projections
                         .iter()
@@ -1253,7 +1249,9 @@ impl FeatureEditor for SketchEditor {
                         let edges = kmb_sketch::body_refs(host.kernel.as_ref(), *f, *h, &plane);
                         items.extend(kmb_sketch::section_refs(&mesh, &plane, *f));
                         items.extend(kmb_sketch::silhouette_refs(&mesh, &plane, *f, &edges));
+                        items.extend(kmb_sketch::face_trace_refs(&mesh, &plane, *f, &rims));
                     }
+                    items.extend(rims);
                 }
                 for (f, it) in &key.1 {
                     items.extend(kmb_sketch::sketch_refs(it, *f, &plane));
@@ -1305,16 +1303,15 @@ impl FeatureEditor for SketchEditor {
                         .1
                         .iter()
                         .filter_map(|(f, h)| {
+                            let mesh = host.kernel.mesh(*h, kmb_sketch::BODY_MESH_TOL).ok()?;
+                            let edges =
+                                kmb_sketch::body_edge_refs(host.kernel.as_ref(), *f, *h, &plane);
                             Some(view::BodyMesh {
                                 feature: *f,
-                                mesh: host.kernel.mesh(*h, kmb_sketch::BODY_MESH_TOL).ok()?,
+                                traces: kmb_sketch::face_traces(&mesh, &plane, *f, &edges),
+                                mesh,
                                 plane,
-                                edges: kmb_sketch::body_edge_refs(
-                                    host.kernel.as_ref(),
-                                    *f,
-                                    *h,
-                                    &plane,
-                                ),
+                                edges,
                                 silhouette: None,
                             })
                         })
@@ -2028,7 +2025,11 @@ mod draw_tests;
 #[cfg(test)]
 mod dxf_ui_tests;
 #[cfg(test)]
+mod face_trace_ui_tests;
+#[cfg(test)]
 mod finish_pending_tests;
+#[cfg(test)]
+mod free_offset_ui_tests;
 #[cfg(test)]
 mod group_ui_tests;
 #[cfg(test)]

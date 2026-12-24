@@ -229,7 +229,7 @@ const CURVE_FIT: f64 = 1e-7;
 
 /// 平面へ写した点 `pts` がどれも 1 本の直線から `tol` 以内に乗るなら、その両端(写した長さが 0 なら `None`)。
 /// 平面に垂直な面の上の曲線は、写すとこの線に重なる。
-fn flat_span(pts: &[P2], tol: f64) -> Option<(P2, P2)> {
+pub(crate) fn flat_span(pts: &[P2], tol: f64) -> Option<(P2, P2)> {
     let d2 = |p: P2, q: P2| (p[0] - q[0]).hypot(p[1] - q[1]);
     let far = |from: P2| {
         pts.iter()

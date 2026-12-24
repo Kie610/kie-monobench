@@ -95,6 +95,7 @@ pub(super) fn act(
         bodies,
         origins,
         response,
+        t,
         tol,
         cursor,
         shift,
@@ -298,14 +299,24 @@ pub(super) fn act(
                         .find(|p| p.entity == id)
                         .and_then(|p| p.source.feature())
                 });
-                let items = project_items(
+                let sight = t.space.zip(response.hover_pos()).map(|(s, p)| s.sight(p));
+                let picked = project_items(
                     editor.project_pick,
                     refs,
                     bodies,
                     part.is_some(),
                     feature,
-                    w,
+                    Aim { w, tol, sight },
                 );
+                let items = match picked {
+                    Ok(items) => items,
+                    Err(why) => {
+                        if response.clicked() {
+                            editor.notice = Some(why.into());
+                        }
+                        return out;
+                    }
+                };
                 if !response.clicked() {
                     out.to_project = items;
                 } else if !items.is_empty() {
@@ -314,6 +325,7 @@ pub(super) fn act(
                     let before = s.projections.len();
                     // 投影リンクを外して写す時は、同じ形の線が既にあれば写さない
                     let items = unlinked_fresh(!editor.project_link, base_sketch, base_sol, &items);
+                    let items = without_doubled_traces(base_sketch, base_sol, items);
                     let ids = add_items(&mut s, &items, editor.draw_construction);
                     // 面の縁は仮の要素(補助線)として先に図にあることがあり、写すとそれを残す
                     set_kept_linetype(&mut s, aug, &ids, editor.draw_construction);

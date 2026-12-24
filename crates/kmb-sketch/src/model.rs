@@ -695,6 +695,12 @@ pub enum ProjectionSource {
         feature: kmb_core::FeatureId,
         index: u32,
     },
+    /// スケッチの平面に垂直な面(写すと潰れて線になる面)の跡。平らな面は端から端の 1 本の線分、
+    /// 垂直な円筒の面は円か円弧([`crate::face_traces`])
+    FaceTrace {
+        feature: kmb_core::FeatureId,
+        face: String,
+    },
     /// 作業軸の宣言された出力。軸の位置と向きが変わると投影も取り直す。
     DatumAxis { feature: kmb_core::FeatureId },
     /// 前のスケッチ `feature` の要素 `item`(線分・円・円弧・単独の点。寸法や拘束の道具で
@@ -717,7 +723,8 @@ impl ProjectionSource {
             | ProjectionSource::Edge { feature, .. }
             | ProjectionSource::Center { feature, .. }
             | ProjectionSource::Section { feature, .. }
-            | ProjectionSource::Silhouette { feature, .. } => Some(*feature),
+            | ProjectionSource::Silhouette { feature, .. }
+            | ProjectionSource::FaceTrace { feature, .. } => Some(*feature),
         }
     }
 

@@ -103,6 +103,14 @@ pub(crate) fn bounds(
     (min, max)
 }
 
+/// 画面の位置を通る視線([`Space::sight`])。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sight {
+    pub(crate) origin: [f64; 3],
+    pub(crate) dir: [f64; 3],
+    pub(crate) from: f64,
+}
+
 /// 3D の視点で見ている時の、視点・ビューの範囲・スケッチの平面(N1b)。
 #[derive(Clone, Copy)]
 pub(crate) struct Space {
@@ -115,6 +123,27 @@ impl Space {
     /// スケッチの平面の点(mm)の、空間の位置。
     pub(crate) fn world(&self, p: [f64; 2]) -> [f32; 3] {
         self.plane.to_world(p).map(|v| v as f32)
+    }
+
+    /// 画面の位置を通る視線(始点、向き、見える所の始まり。始点から向きの何倍か)。
+    pub(crate) fn sight(&self, p: Pos2) -> Sight {
+        let (o, d) = self.cam.ray(p, self.rect);
+        let from = self
+            .cam
+            .eye_position(self.rect)
+            .map_or(f64::NEG_INFINITY, |eye| {
+                // 向きの長さは 1 なので、視点は始点からこれだけ手前にある
+                -[0, 1, 2]
+                    .map(|i| f64::from(o[i] - eye[i]).powi(2))
+                    .iter()
+                    .sum::<f64>()
+                    .sqrt()
+            });
+        Sight {
+            origin: o.map(f64::from),
+            dir: d.map(f64::from),
+            from,
+        }
     }
 
     /// 画面の位置を通る視線とスケッチの平面の交わる所(平面の座標)。視線が平面とほぼ平行なら、

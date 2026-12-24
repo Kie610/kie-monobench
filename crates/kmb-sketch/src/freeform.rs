@@ -3,6 +3,7 @@
 //! [`Sketch::adopt_solution`] で解いた位置を写しておく)を元に要素と拘束を足す。
 
 use crate::curve::{BSpline, Shape, conic_part, ellipse_minor_point};
+use crate::free_offset::{self, Span, shifted};
 use crate::geom::{add, cross, dot, len, scale, sub};
 use crate::model::{Entity, EntityId, Sketch};
 use crate::tools::Spot;
@@ -379,7 +380,8 @@ impl Sketch {
     }
 
     /// 楕円・スプライン・円錐曲線 `id` を距離 `distance` だけずらした、フィット点のスプライン
-    /// (ずらした点を通る)を足す。閉じた曲線は閉じたスプラインにし、`outward` なら外へ、
+    /// (ずらした点を通る)を足す。折り返す・自分自身と交差する・滑らかな曲線で表せない時は、何も
+    /// 足さずに理由を返す([`free_offset`])。閉じた曲線は閉じたスプラインにし、`outward` なら外へ、
     /// 開いた曲線はたどる向きの左へずらす。作った線を返す(形にならなければ空)。
     ///
     /// 始まりと終わりが同じ所にある開いた曲線(継ぎ目で角になる閉じた輪郭)は、閉じた曲線と
@@ -417,18 +419,15 @@ impl Sketch {
         let made = if seam {
             self.offset_seam(id, &shape, side * distance, count, round)?
         } else {
-            let n = if closed { count } else { count + 1 };
-            let pts: Vec<Spot> = (0..n)
-                .map(|i| {
-                    (
-                        None,
-                        shifted(
-                            &shape,
-                            side * distance,
-                            lo + (hi - lo) * i as f64 / count as f64,
-                        ),
-                    )
-                })
+            let span = Span {
+                lo,
+                hi,
+                closed,
+                ring: false,
+            };
+            let pts: Vec<Spot> = free_offset::points(&shape, side * distance, &span, count)?
+                .into_iter()
+                .map(|p| (None, p))
                 .collect();
             self.add_spline(&pts, false, closed).into_iter().collect()
         };
@@ -453,15 +452,25 @@ impl Sketch {
     ) -> Result<Vec<EntityId>, &'static str> {
         let (lo, hi) = shape.domain();
         let size = shape.size().max(1.0);
-        let fit = |s: &mut Sketch, a: f64, b: f64, first: EntityId, last: EntityId| {
-            let pts: Vec<Spot> = (0..=count)
-                .map(|i| {
-                    let p = shifted(shape, shift, a + (b - a) * i as f64 / count as f64);
-                    match i {
-                        0 => (Some(first), p),
-                        i if i == count => (Some(last), p),
-                        _ => (None, p),
-                    }
+        // 作れるかを点を足す前に確かめる(断った時にスケッチを変えない)
+        let through = |lo: f64, hi: f64, ring: bool| {
+            let span = Span {
+                lo,
+                hi,
+                closed: false,
+                ring,
+            };
+            free_offset::points(shape, shift, &span, count)
+        };
+        let fit = |s: &mut Sketch, pts: Vec<P2>, first: EntityId, last: EntityId| {
+            let end = pts.len() - 1;
+            let pts: Vec<Spot> = pts
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| match i {
+                    0 => (Some(first), p),
+                    i if i == end => (Some(last), p),
+                    _ => (None, p),
                 })
                 .collect();
             s.add_spline(&pts, false, false)
@@ -471,17 +480,19 @@ impl Sketch {
         let (start, end) = (shifted(shape, shift, lo), shifted(shape, shift, hi));
         // なめらかな継ぎ目: 両側の端は同じ所に来る
         if turn.abs() < 1e-9 && dot(t_in, t_out) > 0.0 {
+            let pts = through(lo, hi, true)?;
             let m = scale(add(start, end), 0.5);
             let x = self.add_point(m[0], m[1]);
-            return Ok(fit(self, lo, hi, x, x).into_iter().collect());
+            return Ok(fit(self, pts, x, x).into_iter().collect());
         }
         // ずらす向きと曲がる向きが逆なら、ずらすと開く角
         if turn * shift < 0.0 {
+            let pts = through(lo, hi, false)?;
             let (b, a) = (
                 self.add_point(start[0], start[1]),
                 self.add_point(end[0], end[1]),
             );
-            let Some(spline) = fit(self, lo, hi, b, a) else {
+            let Some(spline) = fit(self, pts, b, a) else {
                 return Ok(vec![]);
             };
             let mut made = vec![spline];
@@ -511,21 +522,15 @@ impl Sketch {
         let Some((ta, tb)) = seam_crossing(shape, shift, size) else {
             return Err(SEAM_GONE);
         };
+        let pts = through(ta, tb, true)?;
         let p = shifted(shape, shift, ta);
         let x = self.add_point(p[0], p[1]);
-        Ok(fit(self, ta, tb, x, x).into_iter().collect())
+        Ok(fit(self, pts, x, x).into_iter().collect())
     }
 }
 
 /// 継ぎ目で角になる曲線を内へずらすと、継ぎ目の両側が交わらない(内に輪郭が残らない)。
 pub(crate) const SEAM_GONE: &str = "内へずらしすぎて、継ぎ目の角の内側に輪郭が残りません";
-
-/// 曲線 `shape` の `t` の点を、たどる向きの左へ `shift`(負なら右へ)ずらした点。
-fn shifted(shape: &Shape, shift: f64, t: f64) -> P2 {
-    let p = shape.at(t);
-    let d = shape.tangent(t);
-    [p[0] - d[1] * shift, p[1] + d[0] * shift]
-}
 
 /// 継ぎ目で角になる曲線をずらした線の、始まりの側と終わりの側が交わる所のパラメータ
 /// (始まりの側 `ta` < 終わりの側 `tb`)。細かく取った折れ線で継ぎ目にいちばん近い交わりを

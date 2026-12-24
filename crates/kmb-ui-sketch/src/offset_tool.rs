@@ -137,15 +137,66 @@ fn half(value: &str) -> String {
     }
 }
 
-/// 作った線を返し、作らなかった理由を `why` に残す([`Sketch::offset_corners_why`])。
-pub(crate) fn keep(
-    (made, reason): (Vec<EntityId>, Option<&'static str>),
-    why: &mut Option<&'static str>,
-) -> Vec<EntityId> {
-    if reason.is_some() {
-        *why = reason;
+/// 線 `ids` を、`sides`(外へずらすか)の側ごとに距離だけずらした写しを足す。足した線と、画面に出す
+/// 知らせ(作れなかった理由・一部だけ作れたこと・元に付いて来ない線ができたこと)を返す。
+pub(crate) fn offset_sides(
+    s: &mut Sketch,
+    ids: &[EntityId],
+    d: f64,
+    value: &str,
+    sides: &[bool],
+    round: bool,
+) -> (Vec<EntityId>, Option<String>) {
+    let mut new = Vec::new();
+    let mut reason = None;
+    let mut branched = false;
+    // 何も作れなかった側
+    let mut missing = Vec::new();
+    for &outward in sides {
+        let (made, why) = s.offset_corners_why(ids, d, value, outward, round);
+        if why == Some(kmb_sketch::OFFSET_BRANCHES) {
+            branched = true;
+        } else {
+            reason = reason.or(why);
+        }
+        if made.is_empty() {
+            missing.push(outward);
+        }
+        new.extend(made);
     }
-    made
+    let because = reason.unwrap_or("作れる形になりません");
+    if new.is_empty() {
+        let notice = format!("オフセットできませんでした({because})");
+        return (new, Some(notice));
+    }
+    let mut notices = Vec::new();
+    match missing[..] {
+        [outward] => {
+            let (gone, left) = if outward {
+                ("外側", "内側")
+            } else {
+                ("内側", "外側")
+            };
+            notices.push(format!(
+                "{gone}は作れませんでした({because})。{left}だけ作りました"
+            ));
+        }
+        _ if reason.is_some() => notices.push(format!("一部を作れませんでした({because})")),
+        _ => {}
+    }
+    // 分かれ目があって全部を 1 つの連なりにできなかったことも、黙らずに知らせる
+    if branched {
+        notices.push(kmb_sketch::OFFSET_BRANCHES.into());
+    }
+    // 楕円・スプライン・円錐曲線の写しには、元と結ぶ拘束が付かない
+    if new
+        .iter()
+        .any(|id| matches!(s.entity(*id), Some(Entity::Spline { .. })))
+    {
+        notices.push("曲線のオフセットは、元の曲線や距離を変えても付いて来ません".into());
+    }
+    let notice = (!notices.is_empty()).then(|| notices.join("。"));
+    (new, notice)
 }
 
 /// ずらした写しを足したスケッチと、足した線(作れなければ空)。
@@ -311,47 +362,23 @@ pub(crate) fn interact(
     let (mode, round) = (editor.offset.mode, editor.offset.round);
     let mut s = sketch.clone();
     s.adopt_solution(sol);
-    let mut why = None;
-    let new = match mode {
+    let (new, notice) = match mode {
         Mode::One => {
             let mut st = editor.offset.clone();
             let out = outward_near(&mut st, sketch, sol, d, live, w).is_none_or(|(o, _)| o);
-            keep(
-                s.offset_corners_why(&chain, d, &value, out, round),
-                &mut why,
-            )
+            offset_sides(&mut s, &chain, d, &value, &[out], round)
         }
-        Mode::Both | Mode::Symmetric => {
-            let (dd, vv) = if mode == Mode::Both {
-                (d, value.clone())
-            } else {
-                (d / 2.0, half(&value))
-            };
-            let mut both = s.offset_corners(&chain, dd, &vv, true, round);
-            let inner = keep(
-                s.offset_corners_why(&chain, dd, &vv, false, round),
-                &mut why,
-            );
-            if inner.is_empty() && !both.is_empty() {
-                editor.notice = Some(format!(
-                    "内側は作れませんでした({})。外側だけ作りました",
-                    why.unwrap_or("作れる形になりません")
-                ));
-            }
-            both.extend(inner);
-            both
+        Mode::Both => offset_sides(&mut s, &chain, d, &value, &[true, false], round),
+        Mode::Symmetric => {
+            let sides = &[true, false];
+            offset_sides(&mut s, &chain, d / 2.0, &half(&value), sides, round)
         }
     };
-    if new.is_empty() {
-        editor.notice = Some(format!(
-            "オフセットできませんでした({})",
-            why.unwrap_or("作れる形になりません")
-        ));
-        return None;
+    if notice.is_some() {
+        editor.notice = notice;
     }
-    // 分かれ目があって全部を 1 つの連なりにできなかったことも、黙らずに知らせる
-    if why == Some(kmb_sketch::OFFSET_BRANCHES) {
-        editor.notice = Some(kmb_sketch::OFFSET_BRANCHES.into());
+    if new.is_empty() {
+        return None;
     }
     editor.selection = new.into_iter().collect();
     editor.offset = State {
