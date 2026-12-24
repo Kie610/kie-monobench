@@ -179,6 +179,11 @@ fn frame(g: &Geom, kind: &K) -> Option<Frame> {
             let o = g.anchor(*other)?;
             line(mid(c, o), unit(c, o))
         }
+        K::CurveDistance { curve, other, .. } => {
+            let (p, q) = g.sketch.copy_distance_points(g.sol, *curve, *other)?;
+            let [x, y] = unit(p, q);
+            line(mid(p, q), [-y, x])
+        }
         K::Radius { circle, .. }
         | K::Diameter { circle, .. }
         | K::ArcLength { arc: circle, .. } => {

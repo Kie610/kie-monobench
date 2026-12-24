@@ -121,11 +121,14 @@ fn is_circle(sketch: &Sketch, id: EntityId) -> bool {
 }
 
 /// 固定の拘束を付ける先: 円は円そのもの(中心は別に固定する)、ほかは点(線の端など)。
+/// 元の曲線に付いて来るオフセットの写しの点は除く(写しは元が決める)。
 fn fix_targets(sketch: &Sketch, sel: &[EntityId]) -> Vec<EntityId> {
     let (circles, others): (Vec<EntityId>, Vec<EntityId>) =
         sel.iter().partition(|id| is_circle(sketch, **id));
     let mut out = points_of(sketch, &others);
     out.extend(circles);
+    let copied = sketch.copy_points();
+    out.retain(|id| !copied.contains(id));
     out
 }
 
@@ -647,6 +650,13 @@ pub(crate) fn apply(
         }
         Ask::Centerline => {
             crate::constraints_ui::selection_action(editor, sketch, sol, "centerline")
+        }
+        Ask::Fix(true) if !sel.is_empty() && fix_targets(sketch, &sel).is_empty() => {
+            editor.notice = Some(
+                "オフセットの写しは元の曲線に付いて来るので固定できません。元の曲線を固定してください"
+                    .into(),
+            );
+            None
         }
         Ask::Fix(on) => {
             let mut s = set_fixed(sketch, &sel, on);

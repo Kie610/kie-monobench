@@ -327,7 +327,9 @@ pub(super) fn draw(
             _ => None,
         })
         .collect();
-    for (id, p) in &sol.points {
+    // オフセットの写しの途中の点は、元が変わると作り直すので選べない。描かない
+    let inner = sketch.copy_inner_points();
+    for (id, p) in sol.points.iter().filter(|(id, _)| !inner.contains(id)) {
         // 隠した点は、選択中・カーソルの下・自由度の一覧で強調中なら描く
         if editor.display.hides(sketch, *id)
             && !editor.selection.contains(id)

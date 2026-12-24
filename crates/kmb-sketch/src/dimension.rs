@@ -182,6 +182,10 @@ pub fn measure(sketch: &Sketch, sol: &Solution, kind: &K) -> Option<f64> {
         K::CircleDistance {
             circle, other, far, ..
         } => circle_gap(sketch, sol, *circle, *other, *far)?,
+        K::CurveDistance { curve, other, .. } => match sol.copies.get(other) {
+            Some(fit) => fit.gap,
+            None => sketch.stored_gap(*curve, *other)?,
+        },
         _ => return None,
     })
 }
@@ -375,6 +379,7 @@ fn first_ref(kind: &K) -> EntityId {
         | K::Diameter { circle, .. }
         | K::CircleDistance { circle, .. } => *circle,
         K::LinearDiameter { point, .. } => *point,
+        K::CurveDistance { other, .. } => *other,
         _ => EntityId(0),
     }
 }
@@ -420,6 +425,7 @@ pub(crate) fn kind_word(kind: &crate::ConstraintKind) -> &'static str {
         K::CircleDistance { far: false, .. } => "円周からの最短距離",
         K::CircleDistance { far: true, .. } => "円周からの最長距離",
         K::LinearDiameter { .. } => "中心線からの直径",
+        K::CurveDistance { .. } => "オフセットの距離",
         K::Offset { .. } => "オフセット",
         K::Polygon { .. } => "ポリゴン",
         K::Pattern { .. } => "パターン",

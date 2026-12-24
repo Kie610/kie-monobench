@@ -164,6 +164,7 @@ impl Sketch {
                 n.at = c.at.map(|p| [p[0] + d[0], p[1] + d[1]]);
             }
         }
+        self.drop_loose_copy_dims();
         for id in &clip.centerlines {
             if let Some(new) = m.get(id)
                 && !self.is_centerline(*new)

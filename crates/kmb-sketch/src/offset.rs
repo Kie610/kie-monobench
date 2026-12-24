@@ -130,7 +130,7 @@ impl Sketch {
             }
             // 楕円・スプライン・円錐曲線は、ずらした点を通るフィット点のスプラインにする
             if self.entity(*id).is_some_and(crate::curve::is_free) {
-                match self.offset_free(*id, distance, outward, round) {
+                match self.offset_free(*id, distance, outward, round, &mut parts) {
                     Ok(made) => out.extend(made),
                     Err(e) => *why = Some(e),
                 }
@@ -174,6 +174,16 @@ impl Sketch {
                     }),
                     _ => None,
                 })
+            })
+            .or_else(|| {
+                parts.iter().find_map(|p| match p {
+                    OffsetPart::Free { from, to, .. } => Some(K::CurveDistance {
+                        curve: *from,
+                        other: *to,
+                        value: value.to_string(),
+                    }),
+                    _ => None,
+                })
             });
         // 関係の並び: 円弧の半径と接する所を先に、線分の平行と距離を後に(長穴の線のように、接する
         // 円弧で決まる所は後から足した方を外す)
@@ -182,6 +192,7 @@ impl Sketch {
             OffsetPart::Tangent { .. } => 1,
             OffsetPart::Parallel { .. } => 2,
             OffsetPart::Distance { .. } => 3,
+            OffsetPart::Free { .. } => 4,
         };
         parts.sort_by_key(rank);
         let id = self.add_constraint(K::Offset { parts });
@@ -224,6 +235,8 @@ impl Sketch {
             iterations: 0,
             max_residual: 0.0,
             measured: Default::default(),
+            copies: Default::default(),
+            offset_fault: None,
         };
         self.constraints
             .iter()

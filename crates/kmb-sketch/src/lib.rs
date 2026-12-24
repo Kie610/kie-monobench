@@ -38,6 +38,7 @@ mod model;
 mod modify;
 mod names;
 mod offset;
+mod offset_copy;
 mod offset_follow;
 mod origin;
 mod pattern;
@@ -86,6 +87,7 @@ pub use model::{
 };
 pub use modify::{Chamfer, Continuity, Links, Moved, Transform};
 pub use offset::OFFSET_BRANCHES;
+pub use offset_copy::CopyFit;
 pub use origin::{
     Corner, FaceSpot, corner_spot, default_origin, face_plane, face_spots, gear_origin,
 };

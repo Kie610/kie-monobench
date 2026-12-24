@@ -399,6 +399,13 @@ pub enum ConstraintKind {
         far: bool,
         value: String,
     },
+    /// 楕円・スプライン・円錐曲線 `curve` から、それをずらした写し `other` までの距離(オフセットの
+    /// 距離の寸法。写しが元に付いて来る [`OffsetPart::Free`] の組にだけ付く)
+    CurveDistance {
+        curve: EntityId,
+        other: EntityId,
+        value: String,
+    },
     /// 中心線 `line` から点(または線分の端)`point` までの距離の 2 倍(回転体の直径の寸法)
     LinearDiameter {
         point: EntityId,
@@ -426,7 +433,7 @@ pub enum ConstraintKind {
 
 /// オフセットの拘束の関係の 1 つ(どれも式 1 つ)。距離はどの関係も同じ値を使う。
 /// 作る時に、ほかの関係で既に決まる関係は入れない(長穴の線は、接する円弧で決まるなど)。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "rel", rename_all = "snake_case")]
 pub enum OffsetPart {
     /// 写しの線分 `to` が元の線分 `from` と平行
@@ -440,6 +447,16 @@ pub enum OffsetPart {
     Corner { arc: EntityId },
     /// 写しの曲線 `a` と `b` が、共有する端で接する
     Tangent { a: EntityId, b: EntityId },
+    /// 写しのスプライン `to` が、楕円・スプライン・円錐曲線 `from` からオフセットの距離だけ離れた
+    /// 所を通る。写しの点は解く変数にせず、元を解いた後に作り直す。`outward` が真なら、閉じた
+    /// 曲線の外へ、開いた曲線(継ぎ目で角になる輪郭も)はたどる向きの左へずらす。`gap` は今の
+    /// 距離(mm)で、寸法を消した後もこの距離を保つ
+    Free {
+        from: EntityId,
+        to: EntityId,
+        outward: bool,
+        gap: f64,
+    },
 }
 
 impl OffsetPart {
@@ -448,7 +465,8 @@ impl OffsetPart {
         match self {
             OffsetPart::Parallel { from, to }
             | OffsetPart::Distance { from, to }
-            | OffsetPart::Radius { from, to } => vec![*from, *to],
+            | OffsetPart::Radius { from, to }
+            | OffsetPart::Free { from, to, .. } => vec![*from, *to],
             OffsetPart::Corner { arc } => vec![*arc],
             OffsetPart::Tangent { a, b } => vec![*a, *b],
         }
@@ -459,7 +477,8 @@ impl OffsetPart {
         match self {
             OffsetPart::Parallel { to, .. }
             | OffsetPart::Distance { to, .. }
-            | OffsetPart::Radius { to, .. } => vec![*to],
+            | OffsetPart::Radius { to, .. }
+            | OffsetPart::Free { to, .. } => vec![*to],
             OffsetPart::Corner { arc } => vec![*arc],
             OffsetPart::Tangent { a, b } => vec![*a, *b],
         }
@@ -484,6 +503,17 @@ impl OffsetPart {
             OffsetPart::Tangent { a, b } => OffsetPart::Tangent {
                 a: g(*a)?,
                 b: g(*b)?,
+            },
+            OffsetPart::Free {
+                from,
+                to,
+                outward,
+                gap,
+            } => OffsetPart::Free {
+                from: g(*from)?,
+                to: g(*to)?,
+                outward: *outward,
+                gap: *gap,
             },
         })
     }
@@ -512,6 +542,7 @@ impl ConstraintKind {
             | ConstraintKind::Radius { value, .. }
             | ConstraintKind::Diameter { value, .. }
             | ConstraintKind::CircleDistance { value, .. }
+            | ConstraintKind::CurveDistance { value, .. }
             | ConstraintKind::LinearDiameter { value, .. }
             | ConstraintKind::Angle { value, .. } => Some(value),
             _ => None,
@@ -529,6 +560,7 @@ impl ConstraintKind {
             | ConstraintKind::Radius { value, .. }
             | ConstraintKind::Diameter { value, .. }
             | ConstraintKind::CircleDistance { value, .. }
+            | ConstraintKind::CurveDistance { value, .. }
             | ConstraintKind::LinearDiameter { value, .. }
             | ConstraintKind::Angle { value, .. } => Some(value),
             _ => None,
