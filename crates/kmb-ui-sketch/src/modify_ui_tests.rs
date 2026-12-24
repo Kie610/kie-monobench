@@ -692,3 +692,119 @@ fn a_corner_of_parallel_lines_is_refused_with_the_reason() {
         assert!(notice.contains("平行"), "{tool:?}: {notice}");
     }
 }
+
+/// 線分と 3 点の円弧が (14, 8) の角で交わり、円弧の反対の端に離れた線分のある図。
+fn line_and_arc() -> Harness<'static, Workspace> {
+    let mut h = sketch_with_rectangle();
+    for (tool, points) in [
+        (Tool::Line, vec![[24.0, 8.0], [14.0, 8.0]]),
+        (
+            Tool::ThreePointArc,
+            vec![[14.0, 8.0], [14.0, 18.0], [16.0, 13.0]],
+        ),
+        (Tool::Line, vec![[18.0, 20.0], [24.0, 20.0]]),
+    ] {
+        editor(h.state_mut()).set_tool(tool);
+        h.run();
+        for p in points {
+            click_at(&mut h, p);
+        }
+        press_key(&mut h, egui::Key::Escape);
+        press_key(&mut h, egui::Key::Escape);
+    }
+    h
+}
+
+fn radius_two(h: &Harness<'static, Workspace>) -> usize {
+    current_sketch(h.state())
+        .constraints
+        .iter()
+        .filter(|c| matches!(&c.kind, ConstraintKind::Radius { value, .. } if value == "2 mm"))
+        .count()
+}
+
+/// 確かめること: 線分と円弧の角は、角の点でも 2 本の線でも丸められ、押す前に形が見える。
+/// 端がつながっていない線分と円弧は、理由を出して何も変えない。
+#[test]
+fn a_corner_of_a_line_and_an_arc_is_filleted_by_its_point_or_its_two_curves() {
+    for clicks in [
+        vec![[14.0, 8.0]],
+        vec![[20.0, 8.0], [16.0, 13.0]],
+        vec![[16.0, 13.0], [20.0, 8.0]],
+    ] {
+        let mut h = line_and_arc();
+        editor(h.state_mut()).set_tool(Tool::Fillet);
+        h.run();
+        let before = current_sketch(h.state());
+        let sol = solution(&h);
+        let corner = before.nearest_point(&sol, 14.0, 8.0, 0.5).unwrap().entity;
+        let ed = &mut editor(h.state_mut()).editor;
+        ed.typed = "2".into();
+        let shown = crate::view::corner_preview(ed, &before, &sol, corner);
+        assert_eq!(shown.len(), 3, "作り直す線分と円弧、丸めの円弧を見せる");
+        for p in &clicks {
+            click_at(&mut h, *p);
+        }
+        let notice = editor(h.state_mut()).editor.notice.clone();
+        assert_eq!(radius_two(&h), 1, "{clicks:?}: {notice:?}");
+        assert_eq!(h.state().report().error_count(), 0);
+        h.get_by_label("元に戻す").click();
+        h.run();
+        assert_eq!(current_sketch(h.state()), before);
+    }
+    let mut h = line_and_arc();
+    let before = current_sketch(h.state());
+    editor(h.state_mut()).set_tool(Tool::Fillet);
+    h.run();
+    click_at(&mut h, [16.0, 13.0]);
+    click_at(&mut h, [21.0, 20.0]);
+    assert_eq!(current_sketch(h.state()), before);
+    let notice = editor(h.state_mut()).editor.notice.clone();
+    assert!(
+        notice
+            .as_deref()
+            .is_some_and(|n| n.contains("端がつながって")),
+        "{notice:?}"
+    );
+}
+
+/// 確かめること: 原点から描いた長方形を動かすと、形を保ったまま原点から離れ、離したことを知らせる。
+#[test]
+fn moving_a_rectangle_off_the_origin_keeps_it_and_says_so() {
+    let mut h = crate::tests::empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::Rectangle);
+    h.run();
+    click_at(&mut h, [0.0, 0.0]);
+    click_at(&mut h, [12.0, 8.0]);
+    press_key(&mut h, egui::Key::Escape);
+    let size = |h: &Harness<'static, Workspace>| {
+        let ends = line_ends(h);
+        let of = |k: usize| {
+            let v: Vec<f64> = ends.iter().flat_map(|(_, a, b)| [a[k], b[k]]).collect();
+            let lo = v.iter().copied().fold(f64::MAX, f64::min);
+            (lo, v.iter().copied().fold(f64::MIN, f64::max) - lo)
+        };
+        [of(0), of(1)]
+    };
+    let before = size(&h);
+    assert_eq!(current_sketch(h.state()).projections.len(), 1, "原点に付く");
+    let all: Vec<EntityId> = line_ends(&h).iter().map(|l| l.0).collect();
+    editor(h.state_mut()).editor.selection = all.into_iter().collect();
+    editor(h.state_mut()).set_tool(Tool::Move);
+    h.run();
+    click_at(&mut h, [12.0, 8.0]);
+    click_at(&mut h, [17.0, 11.0]);
+    let after = size(&h);
+    for (b, a) in before.iter().zip(after) {
+        assert!(
+            (a.1 - b.1).abs() < 1e-6,
+            "大きさが変わった: {before:?} {after:?}"
+        );
+        assert!(a.0 - b.0 > 2.0, "動いた: {before:?} {after:?}");
+    }
+    let notice = editor(h.state_mut()).editor.notice.clone();
+    assert!(
+        notice.as_deref().is_some_and(|n| n.contains("離しました")),
+        "{notice:?}"
+    );
+}

@@ -400,7 +400,7 @@ fn move_rotate_and_scale_the_selection() {
 
     let mut r = s.clone();
     assert_eq!(
-        r.rotate_entities(&l, [0.0, 0.0], FRAC_PI_2),
+        r.rotate_entities(&l, [0.0, 0.0], FRAC_PI_2).len(),
         0,
         "90° は入れ替え"
     );
@@ -409,9 +409,9 @@ fn move_rotate_and_scale_the_selection() {
     assert!(sol.points.values().any(|p| near(*p, [-2.0, 4.0])));
     let mut r = s.clone();
     assert_eq!(
-        r.rotate_entities(&l, [0.0, 0.0], 0.3),
-        4,
-        "水平・垂直を外す"
+        r.rotate_entities(&l, [0.0, 0.0], 0.3).len(),
+        1,
+        "1 本目の水平を外し、ほかは平行・直交に替える"
     );
     let sol = solve_plain(&r);
     assert!(sol.max_residual < 1e-7);

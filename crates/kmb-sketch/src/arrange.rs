@@ -3,7 +3,9 @@
 
 use crate::edit::{refs, uses};
 use crate::geom::{EPS, add, scale, sub};
-use crate::model::{Constraint, ConstraintKind as K, Entity, EntityId, OffsetPart, Sketch};
+use crate::model::{
+    Constraint, ConstraintId, ConstraintKind as K, Entity, EntityId, OffsetPart, Sketch,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -407,8 +409,15 @@ impl Sketch {
 
     /// 選んだ要素を、点 `center` のまわりに `angle`(rad、反時計回り)だけ回す。
     /// 選んだ線に付いた水平・垂直と、選んだ点どうしの水平・垂直の距離は、90° の倍数なら
-    /// 入れ替え、それ以外の角度なら外す(付けたままだと解き直しで元に戻るため)。外した数を返す。
-    pub fn rotate_entities(&mut self, ids: &[EntityId], center: [f64; 2], angle: f64) -> usize {
+    /// 入れ替える。それ以外の角度なら、付けたままだと解き直しで元に戻るので、線の水平・垂直は
+    /// 1 本目を外して、ほかをその線との平行・直交に替え(長方形の角が直角のまま残る)、点どうしの物は
+    /// 外す。外した拘束を返す。
+    pub fn rotate_entities(
+        &mut self,
+        ids: &[EntityId],
+        center: [f64; 2],
+        angle: f64,
+    ) -> Vec<ConstraintId> {
         let pts = self.points_of(ids);
         self.map_points(&pts, &rotate_about(center, angle));
         let set = self.closure(ids);
@@ -416,8 +425,10 @@ impl Sketch {
         let quarter = multiple_of(angle, FRAC_PI_2);
         let swap = quarter.is_some_and(|k| k.rem_euclid(2) == 1);
         let keep = multiple_of(angle, PI).is_some();
-        let before = self.constraints.len();
-        let mut kept = Vec::with_capacity(before);
+        let mut dropped = vec![];
+        // 向きの基準にする線と、それが水平だったか
+        let mut base: Option<(EntityId, bool)> = None;
+        let mut kept = Vec::with_capacity(self.constraints.len());
         for mut c in std::mem::take(&mut self.constraints) {
             let directional = matches!(
                 c.kind,
@@ -430,6 +441,25 @@ impl Sketch {
             );
             if directional && inside(&c.kind) && !keep {
                 if !swap {
+                    let (line, level) = match c.kind {
+                        K::Horizontal { line } => (line, true),
+                        K::Vertical { line } => (line, false),
+                        _ => {
+                            dropped.push(c.id);
+                            continue;
+                        }
+                    };
+                    let Some((a, base_level)) = base else {
+                        base = Some((line, level));
+                        dropped.push(c.id);
+                        continue;
+                    };
+                    c.kind = if level == base_level {
+                        K::Parallel { a, b: line }
+                    } else {
+                        K::Perpendicular { a, b: line }
+                    };
+                    kept.push(c);
                     continue;
                 }
                 c.kind = match c.kind {
@@ -445,7 +475,7 @@ impl Sketch {
             kept.push(c);
         }
         self.constraints = kept;
-        before - self.constraints.len()
+        dropped
     }
 
     /// 選んだ要素を、点 `center` を中心に `k` 倍にする。円の半径と、選んだ要素の中だけを測る
