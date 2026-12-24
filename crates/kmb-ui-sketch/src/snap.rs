@@ -86,7 +86,8 @@ fn kind_of(source: &ProjectionSource) -> Kind {
         ProjectionSource::Center { .. } => Kind::Center,
         ProjectionSource::Edge { .. }
         | ProjectionSource::Section { .. }
-        | ProjectionSource::Silhouette { .. } => Kind::Edge,
+        | ProjectionSource::Silhouette { .. }
+        | ProjectionSource::FaceTrace { .. } => Kind::Edge,
         ProjectionSource::Sketch { .. } => Kind::SketchPoint,
         ProjectionSource::DatumAxis { .. } => Kind::Edge,
     }

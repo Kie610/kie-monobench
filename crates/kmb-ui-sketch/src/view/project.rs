@@ -21,25 +21,88 @@ pub(crate) struct BodyMesh {
     pub plane: kmb_core::Plane,
     /// 平面へ写した辺と円の中心(同じ位置に写る物もまとめない。面の縁を写す)
     pub edges: Vec<kmb_sketch::RefItem>,
+    /// 平面に垂直な面の跡
+    pub traces: Vec<kmb_sketch::FaceTrace>,
     /// ボディを平面へ写した外形(シルエットを写す時だけ求める)
     pub silhouette: Option<Vec<kmb_sketch::RefItem>>,
 }
 
-/// 投影の道具で `w` を押すと写す物(面の縁・シルエット・ボディの辺と角)と、そのボディ。
+/// 投影の道具で押した(指した)所。
+#[derive(Clone, Copy)]
+pub(crate) struct Aim {
+    /// スケッチの平面の座標
+    pub w: [f64; 2],
+    /// 押した所と見なす距離(mm)
+    pub tol: f64,
+    /// 3D の視点での視線(平らな図では無い)
+    pub sight: Option<Sight>,
+}
+
+/// 投影の道具で `aim` を押すと写す物(面の縁・シルエット・ボディの辺と角)と、そのボディ。
 /// `part` は押した所に写せる物(ボディの角や辺、別のスケッチの線、原点など)があるか、`feature` は
 /// 押した所にある写した物のボディ。面・辺・点を写す時に写せる物の上を押したなら、それ自体を写すので
 /// 空を返す(別のスケッチの線はボディを持たないが、下の面の縁に取り替えない)。
+///
+/// 平面に垂直な面は、3D の視点では見えているので、視線が最初に当たるならその跡を写す。ほかに
+/// 写す物が無ければ、押した所の近くに跡のある面を写す。跡にできない面なら理由を返す。
 pub(crate) fn project_items(
     pick: ProjectPick,
     refs: &[kmb_sketch::RefItem],
     bodies: &[BodyMesh],
     part: bool,
     feature: Option<kmb_core::FeatureId>,
+    aim: Aim,
+) -> Result<Vec<kmb_sketch::RefItem>, &'static str> {
+    if pick == ProjectPick::Parts {
+        if part {
+            return Ok(Vec::new());
+        }
+        if let Some(trace) = aim.sight.and_then(|s| seen_trace(bodies, s)) {
+            return trace.item.clone().map(|it| vec![it]);
+        }
+    }
+    let items = shape_items(pick, refs, bodies, feature, aim.w);
+    if pick == ProjectPick::Parts && items.is_empty() {
+        return Ok(near_trace(bodies, aim.w, aim.tol)
+            .into_iter()
+            .cloned()
+            .collect());
+    }
+    Ok(items)
+}
+
+/// 視線が最初に当たる面が、平面に垂直な面ならその跡。
+fn seen_trace(bodies: &[BodyMesh], s: Sight) -> Option<&kmb_sketch::FaceTrace> {
+    let (body, face, _) = bodies
+        .iter()
+        .filter_map(|b| {
+            let (face, at) = kmb_sketch::face_along(&b.mesh, s.origin, s.dir, s.from)?;
+            Some((b, face, at))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))?;
+    body.traces.iter().find(|t| t.face == face)
+}
+
+/// `w` から `tol` 以内で、いちばん近い面の跡。
+fn near_trace(bodies: &[BodyMesh], w: [f64; 2], tol: f64) -> Option<&kmb_sketch::RefItem> {
+    bodies
+        .iter()
+        .flat_map(|b| &b.traces)
+        .filter_map(|t| t.item.as_ref().ok())
+        .map(|it| (it.shape.distance(w), it))
+        .filter(|(d, _)| *d <= tol)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, it)| it)
+}
+
+/// 押した所の真上に見える面の縁、または押したボディの外形・辺と角([`project_items`])。
+fn shape_items(
+    pick: ProjectPick,
+    refs: &[kmb_sketch::RefItem],
+    bodies: &[BodyMesh],
+    feature: Option<kmb_core::FeatureId>,
     w: [f64; 2],
 ) -> Vec<kmb_sketch::RefItem> {
-    if pick == ProjectPick::Parts && part {
-        return Vec::new();
-    }
     // カーソルの真上に見える面(手前の面)
     let face = bodies
         .iter()
@@ -172,8 +235,36 @@ pub(crate) fn unlinked_fresh(
         .collect()
 }
 
+/// 写す物のうち、面の跡とその縁の辺で同じ線を 2 本重ねない物(面の跡が既に写してある所の縁の辺と、
+/// 縁の辺が既に写してある所の面の跡を除く)。
+pub(crate) fn without_doubled_traces(
+    sketch: &Sketch,
+    sol: &Solution,
+    items: Vec<kmb_sketch::RefItem>,
+) -> Vec<kmb_sketch::RefItem> {
+    let trace = |s: &kmb_sketch::ProjectionSource| {
+        matches!(s, kmb_sketch::ProjectionSource::FaceTrace { .. })
+    };
+    items
+        .into_iter()
+        .filter(|it| {
+            !sketch.projections.iter().any(|p| {
+                (trace(&p.source) || trace(&it.source))
+                    && sketch
+                        .entity(p.entity)
+                        .is_some_and(|e| drawn_as(sol, e, &it.shape))
+            })
+        })
+        .collect()
+}
+
 /// 同じ形の点・線・円・円弧がスケッチにもうあるか。
 pub(crate) fn drawn_already(sketch: &Sketch, sol: &Solution, shape: &kmb_sketch::RefShape) -> bool {
+    sketch.entities.iter().any(|e| drawn_as(sol, e, shape))
+}
+
+/// 要素 `e` が参照の形と同じ所にある同じ形か。
+fn drawn_as(sol: &Solution, e: &Entity, shape: &kmb_sketch::RefShape) -> bool {
     use kmb_sketch::{Entity as E, RefShape as R};
     const EPS: f64 = 1e-6;
     let same = |id: &EntityId, q: [f64; 2]| {
@@ -181,7 +272,7 @@ pub(crate) fn drawn_already(sketch: &Sketch, sol: &Solution, shape: &kmb_sketch:
             .get(id)
             .is_some_and(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < EPS)
     };
-    sketch.entities.iter().any(|e| match (shape, e) {
+    match (shape, e) {
         (R::Point(q), E::Point { id, .. }) => same(id, *q),
         (R::Line(p, q), E::Line { a, b, .. }) => {
             (same(a, *p) && same(b, *q)) || (same(a, *q) && same(b, *p))
@@ -213,7 +304,7 @@ pub(crate) fn drawn_already(sketch: &Sketch, sol: &Solution, shape: &kmb_sketch:
             },
         ) => same(c, *center) && same(start, *p) && same(end, *q),
         _ => false,
-    })
+    }
 }
 
 /// 参照の形を描く。

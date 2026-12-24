@@ -41,6 +41,11 @@ pub(crate) const RADIUS_GONE: &str = "内へずらすと円・円弧の半径が
 pub(crate) const LINE_FLIPS: &str = "内へずらしすぎて線分が裏返ります(始まりと終わりが入れ替わる)";
 pub(crate) const ARC_FLIPS: &str =
     "内へずらしすぎて円弧が裏返ります(両端が入れ替わり、遠回りの円弧になる)";
+pub(crate) const FREE_FOLDS: &str =
+    "内へずらしすぎて曲線が折り返します(曲がりのきつい所の半径より小さい距離にしてください)";
+pub(crate) const FREE_CROSSES: &str = "ずらした曲線が自分自身と交差します(距離を小さくするか、曲線を交差の手前で分けてからずらしてください)";
+pub(crate) const FREE_ROUGH: &str =
+    "ずらした曲線を滑らかな曲線で表せません(距離を小さくしてください)";
 /// 作った時の知らせ: 3 本以上の線が 1 点で会うので、全部を 1 つの連なりにはできない。
 pub const OFFSET_BRANCHES: &str = "3 本以上の線が 1 点で会うため、外周(閉じていなければ真っすぐ続く線)を 1 つにつなぎ、残りの線は別にずらしました";
 
@@ -132,8 +137,8 @@ impl Sketch {
             }
         }
         let (chains, branched) = chains(self, ids);
-        if branched {
-            // 作れた時の知らせ。作らなかった理由があれば、そちらで上書きする
+        if branched && why.is_none() {
+            // 作れた時の知らせ。作らなかった理由があれば、そちらを優先する
             *why = Some(OFFSET_BRANCHES);
         }
         for chain in chains {

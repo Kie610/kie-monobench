@@ -26,7 +26,9 @@ mod draw;
 mod draw_core;
 mod edit;
 mod ends;
+mod face_trace;
 mod find;
+mod free_offset;
 mod freeform;
 mod geom;
 mod groups;
@@ -71,6 +73,7 @@ pub use draw::{circle_tangent_to_lines, circumcenter};
 pub use draw_core::edge_polygon_preview;
 pub use edit::{Hit, refs};
 pub use ends::{LooseEnds, loose_ends, on_curve, tie_ends};
+pub use face_trace::{FaceTrace, face_along, face_trace_refs, face_traces};
 pub use import::{
     APPROX_TOL, Affine, Imported, Place, Shape, WELD_TOL, approximate, approximate_tol,
     ellipse_from_conjugate, shapes_bounds, transform_shape,
@@ -415,7 +418,9 @@ impl Feature for Sketch {
                 if let Value::Shape(h) = ctx.output(f, "body")? {
                     let h = *h;
                     let edges = body_refs(ctx.kernel(), f, h, &plane);
-                    // 交差とシルエットは網から求め直す(画面と同じ細かさで、線の数え方をそろえる)
+                    // 面の縁を写した辺は、平面から遠い面の辺のこともある
+                    let rims = body_edge_refs(ctx.kernel(), f, h, &plane);
+                    // 交差とシルエットと垂直な面の跡は網から求め直す(画面と同じ細かさで、線の数え方をそろえる)
                     let uses = |pick: fn(&ProjectionSource) -> bool| {
                         sketch
                             .projections
@@ -424,7 +429,8 @@ impl Feature for Sketch {
                     };
                     let section = uses(|s| matches!(s, ProjectionSource::Section { .. }));
                     let outline = uses(|s| matches!(s, ProjectionSource::Silhouette { .. }));
-                    if (section || outline)
+                    let traces = uses(|s| matches!(s, ProjectionSource::FaceTrace { .. }));
+                    if (section || outline || traces)
                         && let Ok(mesh) = ctx.kernel().mesh(h, BODY_MESH_TOL)
                     {
                         if section {
@@ -433,10 +439,12 @@ impl Feature for Sketch {
                         if outline {
                             refs.extend(silhouette_refs(&mesh, &plane, f, &edges));
                         }
+                        if traces {
+                            refs.extend(face_trace_refs(&mesh, &plane, f, &rims));
+                        }
                     }
                     refs.extend(edges);
-                    // 面の縁を写した辺は、平面から遠い面の辺のこともある
-                    refs.extend(body_edge_refs(ctx.kernel(), f, h, &plane));
+                    refs.extend(rims);
                 }
             }
             let mut sketches: Vec<kmb_core::FeatureId> = sketch
@@ -488,8 +496,19 @@ impl Feature for Sketch {
                 (moved, "端でつながるほかの写した線と一緒に動きました"),
             ] {
                 if !ids.is_empty() {
+                    let faces = sketch
+                        .projections
+                        .iter()
+                        .filter(|p| ids.contains(&p.entity))
+                        .filter(|p| matches!(p.source, ProjectionSource::FaceTrace { .. }))
+                        .count();
+                    let what = match faces {
+                        0 => "辺や角",
+                        n if n == ids.len() => "面",
+                        _ => "辺・角・面",
+                    };
                     warnings.push(format!(
-                        "写した要素 {} の元の辺や角が見つかりません({place})",
+                        "写した要素 {} の元の{what}が見つかりません({place})",
                         names(&ids)
                     ));
                 }

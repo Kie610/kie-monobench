@@ -541,43 +541,18 @@ pub(crate) fn selection_action(
                 }
             }
             let round = editor.offset.round;
-            let mut why = None;
-            let new = match action {
-                "offset_out" => crate::offset_tool::keep(
-                    s.offset_corners_why(&whole, d, &value, true, round),
-                    &mut why,
-                ),
-                "offset_in" => crate::offset_tool::keep(
-                    s.offset_corners_why(&whole, d, &value, false, round),
-                    &mut why,
-                ),
-                _ => {
-                    let mut both = s.offset_corners(&whole, d, &value, true, round);
-                    let inner = crate::offset_tool::keep(
-                        s.offset_corners_why(&whole, d, &value, false, round),
-                        &mut why,
-                    );
-                    if inner.is_empty() && !both.is_empty() {
-                        // 外だけ作れた時も黙らない(内は半径が 0 以下になるなど)
-                        editor.notice = Some(format!(
-                            "内側は作れませんでした({})。外側だけ作りました",
-                            why.unwrap_or("作れる形になりません")
-                        ));
-                    }
-                    both.extend(inner);
-                    both
-                }
+            let sides: &[bool] = match action {
+                "offset_out" => &[true],
+                "offset_in" => &[false],
+                _ => &[true, false],
             };
-            if new.is_empty() {
-                editor.notice = Some(format!(
-                    "オフセットできませんでした({})",
-                    why.unwrap_or("作れる形になりません")
-                ));
-                return None;
+            let (new, notice) =
+                crate::offset_tool::offset_sides(&mut s, &whole, d, &value, sides, round);
+            if notice.is_some() {
+                editor.notice = notice;
             }
-            // 分かれ目があって全部を 1 つの連なりにできなかったことも、黙らずに知らせる
-            if why == Some(kmb_sketch::OFFSET_BRANCHES) {
-                editor.notice = Some(kmb_sketch::OFFSET_BRANCHES.into());
+            if new.is_empty() {
+                return None;
             }
             editor.selection = new.into_iter().collect();
             editor.dim_text.clear();
