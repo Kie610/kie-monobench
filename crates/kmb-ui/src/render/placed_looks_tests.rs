@@ -191,6 +191,7 @@ fn center_of(f: &kmb_render::decal::DecalFrame) -> [f32; 3] {
 }
 
 /// 置いた 1 か所の面に直に付けた外観と絵は、その場所だけに出る。元の部品の面の外観より先に効く。
+/// その場所を独立させても、3 つの板の絵は変わらない。
 #[test]
 fn a_face_look_and_a_decal_on_one_place_stay_there() {
     let mut p = Placed::new();
@@ -200,6 +201,13 @@ fn a_face_look_and_a_decal_on_one_place_stay_there() {
     p.paint_face(0, ":end", "赤");
     assert_eq!(p.colors(":end"), [red, blue, red]);
     p.decal(1, ":start");
+    let has = [0, 1, 2].map(|i| p.look(i, ":start").is_some_and(|l| l.decal.is_some()));
+    assert_eq!(has, [false, true, false]);
+    let data = p.ws.document().data();
+    let second = data.component_of(p.roots[1]).unwrap().id;
+    p.run("asm.occurrence_detach", json!({"part": second}));
+    let own = p.ws.document().data().feature(p.roots[1]).unwrap();
+    assert!(own.data["detached"].is_object(), "{:?}", p.ws.message());
     let has = [0, 1, 2].map(|i| p.look(i, ":start").is_some_and(|l| l.decal.is_some()));
     assert_eq!(has, [false, true, false]);
 }

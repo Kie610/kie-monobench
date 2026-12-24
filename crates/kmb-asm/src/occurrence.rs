@@ -486,19 +486,9 @@ fn keep_looks(cx: &Context<'_>, bodies: &[(FeatureId, Vec<String>)]) -> Result<V
 /// 自分のボディに付けたねじは、独立させた後もその機能が出すので入れない。
 fn spread_threads(cx: &Context<'_>, root: FeatureId, h: ShapeHandle) -> Vec<ThreadMark> {
     let root_of = |id| body_root(cx.data, cx.registry, id);
-    let made: Vec<(FeatureId, Option<ShapeHandle>, ThreadMarks)> = cx
-        .data
-        .features
-        .iter()
-        .filter_map(|f| {
-            let marks = ThreadMarks::from_value(cx.output(f.id, THREAD_MARKS_OUTPUT)?)?;
-            let body = match cx.output(f.id, "body") {
-                Some(Value::Shape(h)) => Some(*h),
-                _ => None,
-            };
-            Some((root_of(f.id), body, marks))
-        })
-        .filter(|m| m.0 != root)
+    let made: Vec<_> = kmb_cad_hole::made_marks(cx)
+        .into_iter()
+        .filter(|m| m.root != root)
         .collect();
     if made.is_empty() {
         return Vec::new();
@@ -510,15 +500,15 @@ fn spread_threads(cx: &Context<'_>, root: FeatureId, h: ShapeHandle) -> Vec<Thre
         .filter(|b| b.2 != root)
         .collect();
     shown.push((root, h, root));
-    let sources: Vec<MarkSource<'_>> = made.iter().map(|(r, h, m)| (*r, *h, m)).collect();
+    let sources: Vec<MarkSource<'_>> = made.iter().map(|m| (m.root, m.body, &m.marks)).collect();
     marks_by_body(cx.kernel.as_ref(), &shown, &sources)
         .remove(&root)
         .unwrap_or_default()
 }
 
 /// 独立した部品にする: 中の出現の機能(入れ子も)に、その時の形と、元の部品から受け継いでいた外観・
-/// 材料・デカール・ねじの見せ方の印を写して持たせる。機能の番号は変えないので、ジョイントや参照は
-/// そのまま。
+/// 材料・デカール・ねじの見せ方の印を写して持たせる。中のボディに付けたねじの陰影が元やほかの置き
+/// 場所から消えないよう、元に同じねじを足す。機能の番号は変えないので、ジョイントや参照はそのまま。
 pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
     let (id, _) = occurrence_part(cx)?;
     let mut edits = Vec::new();
@@ -553,6 +543,8 @@ pub fn detach(cx: &Context<'_>) -> Result<Outcome, Problem> {
     }
     edits.extend(keep_looks(cx, &bodies)?);
     edits.extend(kmb_scene::keep_placed_decals(cx, &bodies)?);
+    let leaving: Vec<FeatureId> = bodies.iter().map(|b| b.0).collect();
+    edits.extend(kmb_cad_hole::keep_threads_elsewhere(cx, &leaving)?);
     let name = cx.data.component(id).map_or("", |c| c.name.as_str());
     log::info!("部品「{name}」を独立させる(出現 {} 個)", bodies.len());
     Ok(Outcome::Change {

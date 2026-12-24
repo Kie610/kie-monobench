@@ -2344,6 +2344,7 @@ version = "0.3.1"
 dependencies = [
  "kmb-bundle",
  "kmb-cad",
+ "kmb-cad-hole",
  "kmb-contract",
  "kmb-core",
  "kmb-format",
