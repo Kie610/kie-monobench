@@ -5,7 +5,7 @@ use crate::Tool;
 use crate::project_tests::later_sketch;
 use crate::space_view_tests::right_drag;
 use crate::tests::*;
-use crate::view::{Aim, ProjectPick, project_items};
+use crate::view::{Aim, ProjectPick, project_items, without_doubled_traces};
 use kmb_sketch::{Entity, ProjectionSource, RefShape};
 
 #[test]
@@ -59,6 +59,24 @@ fn pressing_a_side_face_seen_in_the_3d_view_projects_its_trace_once() {
     let s = current_sketch(h.state());
     assert_eq!(traces(&s), [(face, true)], "{:?}", s.projections);
     assert_eq!(count_of(&s, is_line), 1, "面の縁の辺は写さない");
+    // 同じ線になる縁の辺を後から写しても、面の跡に重ねない(離れた辺は写す)
+    let sol = solved(h.state());
+    let line = s.entities.iter().find(|e| is_line(e)).unwrap();
+    let Entity::Line { a, b, .. } = line else {
+        unreachable!()
+    };
+    let (a, b) = (sol.points[a], sol.points[b]);
+    let edge = |up: f64| kmb_sketch::RefItem {
+        source: ProjectionSource::Edge {
+            feature: kmb_core::FeatureId(1),
+            faces: ["f1:a".into(), "f1:b".into()],
+        },
+        shape: RefShape::Line([b[0], b[1] + up], [a[0], a[1] + up]),
+    };
+    assert_eq!(
+        without_doubled_traces(&s, &sol, vec![edge(0.0), edge(1.0)]),
+        [edge(1.0)]
+    );
     // もう一度押しても重ねない
     click_px(&mut h, at);
     h.run();
