@@ -54,3 +54,7 @@
 "kmb-solid picking_flat_faces_on_different_planes_stops_with_the_reason" = "2026-10-26 Kie 回答 1(同じ平面に無い面も押し出す): picking_flat_faces_of_two_bodies_stops_but_different_planes_extrude へ名前を変えた"
 
 "kmb-solid gear_tests::helical_parts_keep_web_holes_and_boss_keyway_straight" = "2026-11-08 未公開rim-only契約の試験を、円板全体をねじる明示仕様に適応。helical_parts_reject_unequal_thickness_without_changing_input_dataとwhole_plate_helices_keep_twisted_holes_and_keyway_at_equal_thicknessへ置換し、異厚拒否・同厚の穴/キー溝/体積/位相を確かめる。旧原稿と証拠は保存"
+
+# 2026-12-24 自由曲線のオフセットが元に付いて来るようになり、「付いて来ません」の知らせを消したので、知らせを確かめていた 2 件を直して名前を変えた
+"kmb-ui-sketch a_refused_curve_changes_nothing_and_a_made_curve_says_it_will_not_follow" = "2026-12-24 a_refused_curve_changes_nothing_and_a_made_curve_follows_the_source へ名前を変えた(付いて来ることを確かめる)"
+"kmb-ui-sketch both_sides_report_the_side_that_was_not_made_and_the_loose_curve" = "2026-12-24 both_sides_report_the_side_that_was_not_made へ名前を変えた(付いて来ない知らせが無くなった)"
