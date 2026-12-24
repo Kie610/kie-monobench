@@ -607,6 +607,163 @@ fn an_independent_plate_keeps_the_thread_marks_it_showed() {
     assert_eq!(left, vec![placed[0]]);
 }
 
+/// 部品 `body` を独立させ、置いた全部の板のねじ山の陰影が、独立させる前と同じ穴に残ることを確かめる。
+/// 確かめた後は元に戻さない。
+fn detach_keeps_every_thread(t: &mut Bench, body: FeatureId) {
+    let before = thread_xs(t);
+    let own = t.doc.data().component_of(body).unwrap().id;
+    run(t, kmb_asm::DETACH_OCCURRENCE, json!({"part": own}), None);
+    assert!(
+        t.report
+            .features
+            .iter()
+            .all(|r| matches!(r.status, kmb_core::FeatureStatus::Ok { .. })),
+        "{:?}",
+        t.report.features
+    );
+    let after = thread_xs(t);
+    let same = before.len() == after.len()
+        && before.iter().all(|(b, xs)| {
+            let now = after.get(b).map(Vec::as_slice).unwrap_or_default();
+            now.len() == xs.len() && now.iter().zip(xs).all(|(a, x)| (a - x).abs() < 1e-6)
+        });
+    assert!(same, "{before:?} → {after:?}");
+}
+
+/// 2 つ目の板の穴の面に直に付けたねじは、2 つ目を独立させても、元と 3 つ目の板に残る。続けて 3 つ目を
+/// 独立させても残る。独立させた板のねじを消しても、元とほかの板の陰影は消えない。独立は 1 回の
+/// 取り消しで戻る。
+#[test]
+fn a_thread_put_on_the_independent_plate_stays_on_the_other_plates() {
+    let (mut t, hole, c) = holed_plate();
+    run(
+        &mut t,
+        PLACE_OCCURRENCE,
+        json!({"part": c, "count": 2}),
+        None,
+    );
+    let placed = placed_bodies(&t, c);
+    let face = hole_wall(&t, placed[0], hole);
+    let thread = insert(
+        &mut t,
+        kmb_cad_hole::THREAD,
+        "ねじ",
+        json!({"target": placed[0].0, "face": face, "size": "M4", "length": "5 mm"}),
+    );
+    assert_eq!(thread_xs(&t).len(), 3);
+    let count = t.doc.data().features.len();
+    detach_keeps_every_thread(&mut t, placed[0]);
+    assert!(t.doc.undo());
+    t.recompute();
+    assert_eq!(t.doc.data().features.len(), count);
+    assert_eq!(thread_xs(&t).len(), 3);
+    detach_keeps_every_thread(&mut t, placed[0]);
+    // 元に残したねじは、呼びも長さも付けた物と同じ
+    let kept = t.doc.data().features.last().unwrap();
+    assert_eq!(kept.type_id, kmb_cad_hole::THREAD);
+    assert_eq!(kept.data["size"], json!("M4"));
+    assert_eq!(kept.data["length"], json!("5 mm"));
+    detach_keeps_every_thread(&mut t, placed[1]);
+    t.doc
+        .apply(Transaction::new(
+            "ねじを消す",
+            vec![Op::RemoveFeature { id: thread }],
+        ))
+        .unwrap();
+    t.recompute();
+    let left: Vec<FeatureId> = thread_xs(&t).into_keys().collect();
+    let root = body_root(t.doc.data(), &t.reg, hole);
+    assert_eq!(left, vec![root, placed[1]]);
+}
+
+/// 2 つ目の板のねじを隣の穴へ並べて写した時も、2 つ目を独立させた後に、どの板にもねじが 2 つずつ残る。
+#[test]
+fn a_patterned_thread_on_the_independent_plate_stays_on_the_other_plates() {
+    let (mut t, hole, c) = holed_plate();
+    run(
+        &mut t,
+        PLACE_OCCURRENCE,
+        json!({"part": c, "count": 2}),
+        None,
+    );
+    let placed = placed_bodies(&t, c);
+    let face = hole_wall(&t, placed[0], hole);
+    let thread = insert(
+        &mut t,
+        kmb_cad_hole::THREAD,
+        "ねじ",
+        json!({"target": placed[0].0, "face": face, "size": "M4"}),
+    );
+    // もう 1 つの穴のある側へ 14 mm
+    let first = thread_xs(&t)[&placed[0]][0];
+    let toward = if first < 55.0 { 1.0 } else { -1.0 };
+    insert(
+        &mut t,
+        kmb_cad_pattern::LINEAR_PATTERN,
+        "ねじを並べる",
+        json!({"feature": [thread.0], "direction": [toward, 0.0, 0.0], "count": "2", "spacing": "14 mm"}),
+    );
+    let marks = thread_xs(&t);
+    assert!(
+        marks.len() == 3 && marks.values().all(|xs| xs.len() == 2),
+        "{marks:?}"
+    );
+    detach_keeps_every_thread(&mut t, placed[0]);
+}
+
+/// 元の板をほかのボディに結合した後でも、2 つ目を独立させると、残る 3 つ目の板のねじは消えない。
+/// 結合したボディには、独立させる前と同じくねじを付けない。
+#[test]
+fn a_thread_stays_on_the_last_placed_plate_when_the_first_was_joined_away() {
+    let (mut t, hole, c) = holed_plate();
+    run(
+        &mut t,
+        PLACE_OCCURRENCE,
+        json!({"part": c, "count": 2}),
+        None,
+    );
+    let placed = placed_bodies(&t, c);
+    let face = hole_wall(&t, placed[0], hole);
+    insert(
+        &mut t,
+        kmb_cad_hole::THREAD,
+        "ねじ",
+        json!({"target": placed[0].0, "face": face, "size": "M4"}),
+    );
+    let mut rect = kmb_samples::sample::SketchBuilder::new(SketchPlane::Xy);
+    let o = rect.fixed_point(-10.0, 0.0);
+    rect.rectangle(o, "12 mm", "20 mm", [-10.0, 0.0, 2.0, 20.0]);
+    let rect = rect.build();
+    // 元の板の左の縁に重ねた台へ、元の板を足す
+    let sketch = insert(
+        &mut t,
+        kmb_sketch::SKETCH,
+        "台のスケッチ",
+        serde_json::to_value(rect).unwrap(),
+    );
+    let base = insert(
+        &mut t,
+        EXTRUDE,
+        "台",
+        json!({"profile": sketch.0, "distance": "8 mm"}),
+    );
+    insert(
+        &mut t,
+        BOOLEAN,
+        "台に足す",
+        serde_json::to_value(BooleanFeature {
+            target: base,
+            tool: vec![hole],
+            operation: Operation::Join,
+            keep_tools: false,
+        })
+        .unwrap(),
+    );
+    let shown: Vec<FeatureId> = thread_xs(&t).into_keys().collect();
+    assert_eq!(shown, placed, "結合した元には出ていない");
+    detach_keeps_every_thread(&mut t, placed[0]);
+}
+
 /// 元の板の上の面を赤に、ボディをアルミにすると、置いた 2 つの板も 3MF に赤い面で書き、質量も
 /// アルミで数える(出現は元の部品の材料と色に従う)。
 #[test]

@@ -1,8 +1,10 @@
 //! スケッチの点にあける穴(`solid.hole@1`)。種類(単純・ザグリ・皿)、止まり穴の先端の角度、
 //! ネジ(通し穴・ねじ穴。径を表から決め、ねじ穴は山の形も作れる)を持つ。
 mod illustration;
+mod keep;
 mod shape;
 pub mod thread;
+pub use keep::{keep_threads_elsewhere, made_marks};
 pub use shape::{Fit, HoleKind, Piece, Section, THREADS, Tap, ThreadSize, Tip, pieces, thread};
 pub use thread::{THREAD, THREAD_ON_FACE, Thread, ThreadCommands};
 
