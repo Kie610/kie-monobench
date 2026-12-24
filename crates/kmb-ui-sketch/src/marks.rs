@@ -101,7 +101,8 @@ fn hosts(sketch: &Sketch, k: &K) -> Vec<EntityId> {
             .find_map(|p| match p {
                 OffsetPart::Parallel { to, .. }
                 | OffsetPart::Distance { to, .. }
-                | OffsetPart::Radius { to, .. } => Some(*to),
+                | OffsetPart::Radius { to, .. }
+                | OffsetPart::Free { to, .. } => Some(*to),
                 _ => None,
             })
             .or_else(|| parts.first().and_then(|p| p.made().first().copied()))

@@ -82,6 +82,7 @@ impl Sketch {
 
     /// 解いた位置を、保存する座標(次に解く時の初期値)へ写す。
     /// 編集の前に呼ぶと、描かれている形が編集で跳ねない。
+    /// 点の数が変わったオフセットの写しは、保存する点も同じ数に直す。
     pub fn adopt_solution(&mut self, sol: &Solution) {
         // 古い絶対座標の札は、今の(書き換える前の)位置について相対の座標へ移す
         self.anchor_labels();
@@ -101,6 +102,7 @@ impl Sketch {
                 _ => {}
             }
         }
+        self.adopt_copies(&sol.copies);
     }
 
     pub fn add_point(&mut self, x: f64, y: f64) -> EntityId {
@@ -160,6 +162,7 @@ impl Sketch {
             self.remove_pattern(pattern, true);
         }
         self.constraints.retain(|c| c.id != id);
+        self.drop_loose_copy_dims();
     }
 
     pub fn set_point(&mut self, point: EntityId, x: f64, y: f64) {
@@ -208,6 +211,7 @@ impl Sketch {
             .filter(|p| !remaining.contains(p))
             .collect();
         gone.extend(freed);
+        self.rehome_copy_dims(&gone);
         let offsets = self.offsets_prepare(&gone, &|s, old| s.sibling_piece(old, &gone));
         self.patterns_forget(&gone);
         self.entities.retain(|e| !gone.contains(&e.id()));
@@ -289,9 +293,12 @@ impl Sketch {
 
     /// 基準点から `tol` 以内の点(近い順)。
     fn point_hits(&self, sol: &Solution, x: f64, y: f64, tol: f64) -> Vec<Hit> {
+        // オフセットの写しの途中の点は、元が変わると作り直すので選ばせない
+        let inner = self.copy_inner_points();
         let mut points: Vec<Hit> = sol
             .points
             .iter()
+            .filter(|(id, _)| !inner.contains(id))
             .map(|(id, p)| Hit {
                 entity: *id,
                 distance: (p[0] - x).hypot(p[1] - y),
@@ -441,6 +448,7 @@ pub fn refs(kind: &ConstraintKind) -> Vec<EntityId> {
         K::ArcLength { arc, .. } => vec![*arc],
         K::Radius { circle, .. } | K::Diameter { circle, .. } => vec![*circle],
         K::CircleDistance { circle, other, .. } => vec![*circle, *other],
+        K::CurveDistance { curve, other, .. } => vec![*curve, *other],
         K::LinearDiameter { point, line, .. } => vec![*point, *line],
         K::Offset { parts } => {
             let mut v: Vec<EntityId> = parts.iter().flat_map(|p| p.refs()).collect();

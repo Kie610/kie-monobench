@@ -50,10 +50,8 @@ fn offset(h: &mut Harness<'static, Workspace>, line: bool, d: &str, button: &str
         .unwrap_or_default()
 }
 
-const LOOSE: &str = "曲線のオフセットは、元の曲線や距離を変えても付いて来ません";
-
 #[test]
-fn a_refused_curve_changes_nothing_and_a_made_curve_says_it_will_not_follow() {
+fn a_refused_curve_changes_nothing_and_a_made_curve_follows_the_source() {
     let mut h = ellipse_and_line();
     let before = current_sketch(h.state());
     let undo = h.state().document().undo_labels().len();
@@ -65,8 +63,37 @@ fn a_refused_curve_changes_nothing_and_a_made_curve_says_it_will_not_follow() {
     assert_eq!(current_sketch(h.state()), before);
     assert_eq!(h.state().document().undo_labels().len(), undo);
     let notice = offset(&mut h, false, "3 mm", "外へオフセット");
-    assert_eq!(notice, LOOSE);
+    assert_eq!(notice, "", "作れた時は知らせない");
     assert_eq!(counts(&h).1, 1);
+    // 長軸の端を動かすと、写しも楕円から 3 mm のまま付いて来る
+    let mut s = current_sketch(h.state());
+    let (major, copy) = s.entities.iter().fold((None, None), |(m, c), e| match e {
+        Entity::Ellipse { major, .. } => (Some(*major), c),
+        Entity::Spline { id, .. } => (m, Some(*id)),
+        _ => (m, c),
+    });
+    let (major, copy) = (major.unwrap(), copy.unwrap());
+    let Some(Entity::Point { x, y, .. }) = s.entity(major).cloned() else {
+        panic!("長軸の端は点");
+    };
+    s.set_point(major, x + 5.0, y);
+    let dims = s
+        .constraints
+        .iter()
+        .filter(|c| c.kind.value().is_some())
+        .map(|c| (c.id, 3.0))
+        .collect();
+    let sol = kmb_sketch::solve(&s, &dims).unwrap();
+    let ellipse = s
+        .entities
+        .iter()
+        .find(|e| matches!(e, Entity::Ellipse { .. }))
+        .unwrap()
+        .id();
+    for p in s.curve_polyline(&sol, copy, 0.1).unwrap() {
+        let gap = s.curve_closest(&sol, ellipse, p).unwrap().2;
+        assert!((gap - 3.0).abs() < 2e-3, "{gap}");
+    }
 }
 
 #[test]
@@ -82,14 +109,14 @@ fn a_curve_refused_next_to_a_line_is_reported_as_a_part_that_was_not_made() {
 }
 
 #[test]
-fn both_sides_report_the_side_that_was_not_made_and_the_loose_curve() {
+fn both_sides_report_the_side_that_was_not_made() {
     let mut h = ellipse_and_line();
     let notice = offset(&mut h, false, "3 mm", "両側へオフセット");
     assert!(
         notice.starts_with("内側は作れませんでした(内へずらしすぎて曲線が折り返します"),
         "{notice}"
     );
-    assert!(notice.ends_with(LOOSE), "{notice}");
+    assert!(notice.ends_with("外側だけ作りました"), "{notice}");
     assert_eq!(counts(&h).1, 1);
 }
 
@@ -122,4 +149,26 @@ fn the_reason_of_the_outer_side_is_reported_too() {
         "{notice}"
     );
     assert!(notice.contains("内側だけ作りました"), "{notice}");
+}
+
+/// オフセットした線を破断で切り、取り消し 1 回で切る前に戻る。
+#[test]
+fn breaking_a_copied_line_is_undone_in_one_step() {
+    let mut h = later_sketch(|s: &mut Sketch, _| {
+        let (a, b) = (s.add_point(-110.0, 30.0), s.add_point(-70.0, 30.0));
+        let line = s.add_line(a, b);
+        assert_eq!(s.offset(&[line], 5.0, "5 mm", true).len(), 1);
+        let (p, q) = (s.add_point(-90.0, 32.0), s.add_point(-90.0, 40.0));
+        s.add_line(p, q);
+    });
+    let before = current_sketch(h.state());
+    let (lines, _) = counts(&h);
+    editor(h.state_mut()).set_tool(Tool::Break);
+    h.run();
+    click_at(&mut h, [-100.0, 35.0]);
+    assert_eq!(counts(&h).0, lines + 1, "写しが 2 本に分かれる");
+    assert_eq!(h.state().report().error_count(), 0);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(current_sketch(h.state()), before);
 }

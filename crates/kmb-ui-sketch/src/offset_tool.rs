@@ -188,13 +188,6 @@ pub(crate) fn offset_sides(
     if branched {
         notices.push(kmb_sketch::OFFSET_BRANCHES.into());
     }
-    // 楕円・スプライン・円錐曲線の写しには、元と結ぶ拘束が付かない
-    if new
-        .iter()
-        .any(|id| matches!(s.entity(*id), Some(Entity::Spline { .. })))
-    {
-        notices.push("曲線のオフセットは、元の曲線や距離を変えても付いて来ません".into());
-    }
     let notice = (!notices.is_empty()).then(|| notices.join("。"));
     (new, notice)
 }

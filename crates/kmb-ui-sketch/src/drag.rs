@@ -392,8 +392,9 @@ pub(crate) fn window_pick(
             pts.iter().all(|p| win.inside(*p))
         }
     };
+    let inner = sketch.copy_inner_points();
     let mut out = BTreeSet::new();
-    for e in &sketch.entities {
+    for e in sketch.entities.iter().filter(|e| !inner.contains(&e.id())) {
         let hit = match e {
             Entity::Point { id, .. } => pos(id).is_some_and(|p| win.inside(p)),
             Entity::Line { a, b, .. } => match (pos(a), pos(b)) {

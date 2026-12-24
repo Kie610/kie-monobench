@@ -1059,6 +1059,7 @@ pub(crate) fn constraint_name(k: &K) -> &'static str {
         K::CircleDistance { far: false, .. } => "円周からの最短距離",
         K::CircleDistance { far: true, .. } => "円周からの最長距離",
         K::LinearDiameter { .. } => "中心線からの直径",
+        K::CurveDistance { .. } => "オフセットの距離",
         K::Concentric { .. } => "同心円",
         K::Collinear { .. } => "同一直線上",
         K::Midpoint { .. } => "中点",

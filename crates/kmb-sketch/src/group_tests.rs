@@ -31,6 +31,8 @@ fn solve_with(s: &Sketch, set: &[(ConstraintId, f64)]) -> Solution {
         iterations: 0,
         max_residual: 0.0,
         measured: Default::default(),
+        copies: Default::default(),
+        offset_fault: None,
     };
     for c in s.constraints.iter().filter(|c| c.kind.value().is_some()) {
         values.insert(c.id, measure(s, &pos, &c.kind).expect("測れる"));

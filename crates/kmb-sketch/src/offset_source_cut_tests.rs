@@ -32,6 +32,8 @@ fn settle(s: &mut Sketch, set: &[(ConstraintId, f64)]) -> SolveStatus {
         iterations: 0,
         max_residual: 0.0,
         measured: Default::default(),
+        copies: Default::default(),
+        offset_fault: None,
     };
     let mut values: HashMap<ConstraintId, f64> = s
         .constraints
@@ -118,6 +120,13 @@ fn rectangle(out: bool, round: bool) -> (Sketch, [EntityId; 4], Vec<EntityId>) {
         .unwrap();
     let new = s.offset_corners(&l, 2.0, "2 mm", out, round);
     (s, l, new)
+}
+
+impl Sketch {
+    /// 線分なら両端の位置。
+    fn segment_like(&self, id: EntityId) -> Option<[[f64; 2]; 2]> {
+        matches!(self.entity(id), Some(Entity::Line { .. })).then(|| ends(self, id))
+    }
 }
 
 /// 線分の両端の点。
@@ -355,3 +364,6 @@ fn trimming_an_ellipse_leaves_its_offset_in_place() {
         assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 1e-6);
     }
 }
+
+#[path = "offset_copy_break_tests.rs"]
+mod copy_break;

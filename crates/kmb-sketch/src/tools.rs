@@ -1100,6 +1100,27 @@ impl Sketch {
                             }
                         })
                 }
+                // オフセットの写しが隣の写しと接する関係も、つなぎ目を残した片へ付け替える
+                // (つなぎ目を切り落とした関係は [`Sketch::replace_curve`] が外す)
+                K::Offset { parts } => {
+                    let mut parts = parts.clone();
+                    for p in &mut parts {
+                        let OffsetPart::Tangent { a, b } = p else {
+                            continue;
+                        };
+                        let (side, other) = if *a == old {
+                            (a, *b)
+                        } else if *b == old {
+                            (b, *a)
+                        } else {
+                            continue;
+                        };
+                        if let Some(q) = pieces.iter().find(|q| shares_end(self, **q, other)) {
+                            *side = *q;
+                        }
+                    }
+                    Some(K::Offset { parts })
+                }
                 _ => continue,
             };
             match kind {
@@ -1119,6 +1140,7 @@ impl Sketch {
     /// 長さや中点のように、切って意味の変わる拘束は外す。パターンの写しなら、その写しを並びから
     /// 外す([`Sketch::patterns_detach`])。
     pub(crate) fn replace_curve(&mut self, old: EntityId, new: EntityId) {
+        self.rehome_copy_dims(&[old].into());
         let offsets = self.offsets_prepare(&[old].into(), &|_, _| Some(new));
         let swap = |x: &mut EntityId| {
             if *x == old {
@@ -1171,9 +1193,12 @@ impl Sketch {
                     // オフセットのまとまりは 1 つの拘束なので、外すと同じまとまりの他の線の関係まで
                     // 黙って消える。平行・距離・半径・角の円弧は切った片でも成り立つので付け替え、
                     // 共有する端で接する関係だけ(片が端を持たないことがある)を外す
-                    parts.retain(
-                        |p| !matches!(p, OffsetPart::Tangent { a, b } if *a == old || *b == old),
-                    );
+                    // 自由曲線の写しは元の全体から作り直すので、元か写しを切ったらその関係も外し、
+                    // 写しを今の所に残す
+                    parts.retain(|p| {
+                        !matches!(p, OffsetPart::Tangent { .. } | OffsetPart::Free { .. })
+                            || !p.refs().contains(&old)
+                    });
                     for p in parts.iter_mut() {
                         match p {
                             OffsetPart::Parallel { from, to }
@@ -1183,7 +1208,7 @@ impl Sketch {
                                 swap(to);
                             }
                             OffsetPart::Corner { arc } => swap(arc),
-                            OffsetPart::Tangent { .. } => {}
+                            OffsetPart::Tangent { .. } | OffsetPart::Free { .. } => {}
                         }
                     }
                     !parts.is_empty()

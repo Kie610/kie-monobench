@@ -819,6 +819,7 @@ impl Sketch {
                     }
                 }
                 self.constraints = kept;
+                self.drop_loose_copy_dims();
             }
         }
         match xf {

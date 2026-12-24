@@ -206,10 +206,11 @@ fn candidates(s: &Sketch, sol: &Solution, o: &AutoOptions) -> Vec<(AutoGroup, K)
     let sin_tol = o.angle.sin();
     let mut out: Vec<(AutoGroup, K)> = Vec::new();
 
+    let inner = s.copy_inner_points();
     let points: Vec<EntityId> = s
         .entities
         .iter()
-        .filter(|e| matches!(e, Entity::Point { .. }))
+        .filter(|e| matches!(e, Entity::Point { .. }) && !inner.contains(&e.id()))
         .map(|e| e.id())
         .collect();
     let centers: BTreeSet<EntityId> = s

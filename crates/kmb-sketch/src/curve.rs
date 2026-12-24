@@ -105,6 +105,11 @@ impl Sketch {
     /// 解いた位置での形。
     pub(crate) fn solved_shape(&self, sol: &Solution, id: EntityId) -> Option<Shape> {
         let e = self.entity(id)?;
+        if let (Some(fit), Entity::Spline { closed, .. }) = (sol.copies.get(&id), e)
+            && !fit.points.is_empty()
+        {
+            return Shape::spline(&fit.points, false, *closed, 3, None);
+        }
         entity_shape(e, &|p| sol.points.get(&p).copied(), &|c| {
             sol.radii.get(&c).copied()
         })

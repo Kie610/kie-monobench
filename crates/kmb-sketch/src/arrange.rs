@@ -3,7 +3,7 @@
 
 use crate::edit::{refs, uses};
 use crate::geom::{EPS, add, scale, sub};
-use crate::model::{Constraint, ConstraintKind as K, Entity, EntityId, Sketch};
+use crate::model::{Constraint, ConstraintKind as K, Entity, EntityId, OffsetPart, Sketch};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -138,6 +138,15 @@ pub(crate) fn remap(kind: &K, m: &BTreeMap<EntityId, EntityId>) -> Option<K> {
             circle: g(circle)?,
             other: g(other)?,
             far: *far,
+            value: value.clone(),
+        },
+        K::CurveDistance {
+            curve,
+            other,
+            value,
+        } => K::CurveDistance {
+            curve: g(curve)?,
+            other: g(other)?,
             value: value.clone(),
         },
         K::LinearDiameter { point, line, value } => K::LinearDiameter {
@@ -330,6 +339,7 @@ impl Sketch {
             };
             self.add_constraint(kind);
         }
+        self.drop_loose_copy_dims();
         out
     }
 
@@ -458,6 +468,13 @@ impl Sketch {
         for c in &mut self.constraints {
             if c.kind.is_angle() || !refs(&c.kind).iter().all(|r| set.contains(r)) {
                 continue;
+            }
+            if let K::Offset { parts } = &mut c.kind {
+                for p in parts {
+                    if let OffsetPart::Free { gap, .. } = p {
+                        *gap *= k;
+                    }
+                }
             }
             if let Some(v) = c.kind.value_mut()
                 && let Some(x) = plain_mm(v)

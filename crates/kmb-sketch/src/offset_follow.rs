@@ -1,4 +1,4 @@
-//! オフセットの元の線を切る・消す時に、写しとのつながりを保つ。
+//! オフセットの元の線か写しの線を切る・消す時に、残る写しと元のつながりを保つ。
 //!
 //! オフセットの拘束は、ほかの関係で決まる関係を持たない([`OffsetPart`])。丸めた角の円弧の中心が
 //! 元の角の点にある間や、元の線と円弧が接している間は、線分の平行と距離はそこから決まるので
@@ -29,8 +29,8 @@ pub(crate) struct Touched {
 }
 
 impl Sketch {
-    /// 曲線 `cut` を切る・消す直前に、それを元とするオフセットの関係を整える。`next` は、切った線の
-    /// 代わりに元になる線(無ければ `None`)。
+    /// 曲線 `cut` を切る・消す直前に、それを元か写しとするオフセットの関係を整える。`next` は、切った
+    /// 線の代わりになる線(無ければ `None`)。
     /// 返した物は、曲線を消した後に [`Sketch::offsets_settle`] へ渡す。
     pub(crate) fn offsets_prepare(
         &mut self,
@@ -49,7 +49,10 @@ impl Sketch {
         for (id, mut parts) in groups {
             let pairs = self.offset_pairs(&parts);
             let corners = self.cut_corners(&parts, cut);
-            if corners.is_empty() && !pairs.iter().any(|(from, _)| cut.contains(from)) {
+            // 写しを切る時も、接する円弧だけで決まっていた線は、切るとその決まり方を失う
+            let touched =
+                |(from, to): &(EntityId, EntityId)| cut.contains(from) || cut.contains(to);
+            if corners.is_empty() && !pairs.iter().any(touched) {
                 continue;
             }
             let moved = |from: EntityId| -> Option<EntityId> {
@@ -82,7 +85,8 @@ impl Sketch {
                     *from = n;
                 }
             }
-            let dims = self.moved_dims(&pairs, cut, &moved);
+            let mut dims = self.moved_dims(&pairs, cut, &moved);
+            dims.extend(self.moved_circle_dims(&pairs, cut, next));
             for c in &mut self.constraints {
                 if c.id == id {
                     c.kind = K::Offset {
@@ -233,7 +237,7 @@ impl Sketch {
     }
 
     /// オフセットの今の距離。どの関係も同じ距離なので、測れる物 1 つから読む。
-    fn offset_gap(&self, parts: &[OffsetPart]) -> Option<f64> {
+    pub(crate) fn offset_gap(&self, parts: &[OffsetPart]) -> Option<f64> {
         parts.iter().find_map(|p| match p {
             OffsetPart::Distance { from, to } => {
                 let ((a, b), (p, _)) = (self.segment(*from)?, self.segment(*to)?);
@@ -328,6 +332,36 @@ impl Sketch {
             }
         }
         out
+    }
+
+    /// 写しの円・円弧を切る時の、元との間の距離の寸法の、新しい付け先(切った後の片)。
+    fn moved_circle_dims(
+        &self,
+        pairs: &[(EntityId, EntityId)],
+        cut: &BTreeSet<EntityId>,
+        next: &dyn Fn(&Sketch, EntityId) -> Option<EntityId>,
+    ) -> Vec<(ConstraintId, K, bool)> {
+        self.constraints
+            .iter()
+            .filter(|c| !c.reference)
+            .filter_map(|c| {
+                let mut kind = c.kind.clone();
+                let K::CircleDistance { circle, other, .. } = &mut kind else {
+                    return None;
+                };
+                let of = |from: EntityId, to: EntityId| {
+                    cut.contains(&to) && !cut.contains(&from) && pairs.contains(&(from, to))
+                };
+                if of(*circle, *other) {
+                    *other = next(self, *other)?;
+                } else if of(*other, *circle) {
+                    *circle = next(self, *circle)?;
+                } else {
+                    return None;
+                }
+                Some((c.id, kind, true))
+            })
+            .collect()
     }
 
     /// 元も写しも残る組の間の距離の寸法(線分の組を先に選ぶ)。

@@ -8,6 +8,7 @@ use crate::curve::Shape;
 use crate::model::{
     Constraint, ConstraintId, ConstraintKind, Entity, EntityId, OffsetPart, Sketch,
 };
+use crate::offset_copy::{CopyFit, solve_copies};
 use crate::pattern::{PatternAxis, PatternCenter, Placement};
 use crate::zero_length::{NO_DIRECTION_MM, ZeroSpan, side_or_kept, span, tangent_side};
 use kmb_sketch_solver::sparse::Factor;
@@ -27,6 +28,11 @@ pub enum SketchError {
         expected: &'static str,
     },
     MissingValue(ConstraintId),
+    /// 元に付いて来るオフセットの写しの、作り直す点に拘束を付けた
+    CopyPoint {
+        owner: ConstraintId,
+        target: EntityId,
+    },
 }
 
 impl fmt::Display for SketchError {
@@ -41,6 +47,10 @@ impl fmt::Display for SketchError {
                 write!(f, "{owner} の参照先 {target} が{expected}ではありません")
             }
             SketchError::MissingValue(c) => write!(f, "{c} の寸法の値がありません"),
+            SketchError::CopyPoint { owner, target } => write!(
+                f,
+                "{owner} を、オフセットの写しの途中の点 {target} には付けられません(元の曲線が変わると作り直す点です)。写しの端の点か、写しの曲線を選んでください"
+            ),
         }
     }
 }
@@ -80,6 +90,12 @@ pub struct Solution {
     /// 参照寸法を解いた形で測った値(長さは mm、角度は rad)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub measured: BTreeMap<ConstraintId, f64>,
+    /// 元の曲線に付いて来るオフセットの写し(写しのスプラインの番号ごと)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub copies: BTreeMap<EntityId, CopyFit>,
+    /// 写しを作り直せなかった理由(状態は、そのオフセットを満たせない [`SolveStatus::Inconsistent`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_fault: Option<String>,
 }
 
 /// 全体と、自由な要素ごとの自由度。要素が同じ動きを分け合うので、各要素の数は加算できない。
@@ -171,6 +187,9 @@ pub fn inconsistency_reason(sketch: &Sketch, sol: &Solution) -> Option<String> {
             .join("、");
         format!("満たせない拘束 {}件: {kinds}", conflicting.len())
     };
+    if let Some(why) = &sol.offset_fault {
+        text.push_str(&format!("。{why}"));
+    }
     let drawn = sketch.drawn_points();
     for c in &sketch.constraints {
         if conflicting.contains(&c.id)
@@ -462,6 +481,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         radii: HashMap::new(),
         shared: HashMap::new(),
     };
+    let copy_points = sketch.copy_points();
     let mut equations = Vec::new();
     let mut traits = Vec::new();
     let mut guards: Vec<Guard> = b.points.values().map(|&p| Guard::Within(p)).collect();
@@ -500,7 +520,11 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 );
                 b.radii.insert(*id, Radius::Arc(c, s));
                 entity_vars.insert(*id, vec![c.0, c.0 + 1, s.0, s.0 + 1, t.0, t.0 + 1]);
-                equations.push((None, Residual::ArcEnd(c, s, t)));
+                // 写しの継ぎ目を丸めた円弧は、中心(元の継ぎ目)から同じ距離の 2 点を結んで作り直す。
+                // 式にすると、据えた両端が元の継ぎ目を引き止めてしまう
+                if !(copy_points.contains(start) && copy_points.contains(end)) {
+                    equations.push((None, Residual::ArcEnd(c, s, t)));
+                }
                 traits.push(Trait::Sweep(c, s, t));
                 guards.push(Guard::Span(c, s));
             }
@@ -569,6 +593,14 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
     for id in projected_circles {
         if let Some(&i) = circles.get(&id) {
             equations.push((None, Residual::Value(i, x0[i])));
+        }
+    }
+
+    // 元に付いて来る写しは、今の位置に据える(作り直しは [`solve_copies`])
+    for id in &copy_points {
+        if let Some(p) = b.points.get(id) {
+            equations.push((None, Residual::Value(p.0, x0[p.0])));
+            equations.push((None, Residual::Value(p.0 + 1, x0[p.0 + 1])));
         }
     }
 
@@ -957,6 +989,14 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                             d0.get_or_insert(gap.abs());
                             rows.push((i, Residual::RadiusGap(r2, Some(r1), sign_of(gap), d)));
                         }
+                        OffsetPart::Corner { arc }
+                            if sketch
+                                .entity(*arc)
+                                .and_then(Entity::ends)
+                                .is_some_and(|(s, _)| copy_points.contains(&s)) => {}
+                        OffsetPart::Free { gap, .. } => {
+                            d0.get_or_insert(gap.abs());
+                        }
                         OffsetPart::Corner { arc } => {
                             let (_, r) = b.round(o, *arc)?;
                             d0.get_or_insert(r.get(&x0));
@@ -966,6 +1006,19 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                             let Some(at) = b.shared_end(*a, *e2) else {
                                 continue;
                             };
+                            if [a, e2]
+                                .iter()
+                                .any(|e| matches!(b.kinds.get(e), Some((Kind::Spline, _))))
+                            {
+                                let Some((_, at_a, at_b)) = b.joint(*a, *e2) else {
+                                    continue;
+                                };
+                                let (da, db) = (b.curve(o, *a)?, b.curve(o, *e2)?);
+                                let (da, db) = (b.share(*a, da), b.share(*e2, db));
+                                rows.push((i, Residual::Turn(da.clone(), at_a, db.clone(), at_b)));
+                                traits.push(Trait::TangentDot(da, at_a, db, at_b));
+                                continue;
+                            }
                             match (b.line(o, *a), b.line(o, *e2)) {
                                 (Ok((p, q)), Err(_)) | (Err(_), Ok((p, q))) => {
                                     let other = if b.line(o, *a).is_ok() { *e2 } else { *a };
@@ -988,6 +1041,21 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 for (i, r) in rows {
                     part_rows.push((equations.len(), c.id, i));
                     equations.push((tag, r));
+                }
+                // 写しの距離の寸法は、まとまりの距離の変数を決める
+                for id in sketch.copy_dims(parts) {
+                    let v = values.get(&id).ok_or(SketchError::MissingValue(id))?;
+                    equations.push((Some(id), Residual::Value(d, *v)));
+                }
+            }
+            // 式はまとまり(オフセット)の側で足す。写しの組でなければ付けられない
+            K::CurveDistance { curve, other, .. } => {
+                if sketch.stored_gap(*curve, *other).is_none() {
+                    return Err(SketchError::BadReference {
+                        owner: owner.clone(),
+                        target: *other,
+                        expected: "元の曲線に付いて来るオフセットの写し",
+                    });
                 }
             }
             K::Polygon { circle, sides } => {
@@ -1409,7 +1477,21 @@ fn closest_pair(a: Option<Shape>, b: Option<Shape>) -> (f64, f64) {
 ///
 /// 保存されている位置で長さ 0 に潰れている線を開く時は、潰れる前の向きから解く
 /// ([`crate::zero_length`])。向きが分からなければ、どちらかへ決め打ちせずに矛盾とする。
+///
+/// 楕円・スプライン・円錐曲線のオフセットの写しは、元を解いた後に作り直す([`crate::offset_copy`])。
 pub fn solve(
+    sketch: &Sketch,
+    values: &HashMap<ConstraintId, f64>,
+) -> Result<Solution, SketchError> {
+    if sketch.free_copies().is_empty() {
+        return solve_held(sketch, values);
+    }
+    let held = |s: &Sketch| solve_held(s, values);
+    solve_copies(sketch, values, &|base, _| held(base), &held)
+}
+
+/// 元に付いて来る写しを、保存されている位置に据えて解く。
+fn solve_held(
     sketch: &Sketch,
     values: &HashMap<ConstraintId, f64>,
 ) -> Result<Solution, SketchError> {
@@ -1504,6 +1586,13 @@ pub(crate) fn follow_projection_targets(
     if !changed {
         return Ok(());
     }
+    if !before.free_copies().is_empty() {
+        // 写しは元に付いて来るので、写しと、写しにつながる物を除いて運ぶ(次に解く時に作り直す)
+        let mut moved = after.without_copies().0;
+        follow_projection_targets(&before.without_copies().0, &mut moved, values, torn)?;
+        after.take_stored(&moved);
+        return Ok(());
+    }
     let mut sys = build(before, values).map_err(|e| e.to_string())?;
     let mut targets = BTreeMap::new();
     for &id in &projected {
@@ -1587,6 +1676,28 @@ pub(crate) fn follow_projection_targets(
 /// 引いても、もう片方の中心は動かない)。どの範囲でも付いて来られなければ、全部を動かせる
 /// ものとして解く(拘束で動けない向きには、引いた要素も戻る)。
 pub fn solve_dragging(
+    start: &Sketch,
+    to: &Sketch,
+    values: &HashMap<ConstraintId, f64>,
+    held: &BTreeSet<EntityId>,
+    last: Option<&Solution>,
+) -> Result<Solution, SketchError> {
+    if start.free_copies().is_empty() {
+        return drag_held(start, to, values, held, last);
+    }
+    let first = |base: &Sketch, attached: bool| {
+        let moved = drag_held(base, &to.without_copies().0, values, held, last)?;
+        if attached && start.copies_stay(&moved, values) {
+            // 引いた物が写しの元を動かさないので、写しを据えたまま、つながる線も一緒に引く
+            return drag_held(start, to, values, held, last);
+        }
+        Ok(moved)
+    };
+    solve_copies(start, values, &first, &|s| solve_held(s, values))
+}
+
+/// 元に付いて来る写しを、保存されている位置に据えてドラッグの途中を解く。
+fn drag_held(
     start: &Sketch,
     to: &Sketch,
     values: &HashMap<ConstraintId, f64>,
@@ -1914,6 +2025,8 @@ fn finish(sketch: &Sketch, sys: &System, x: Vec<f64>, iterations: usize) -> Solu
         iterations,
         max_residual,
         measured: BTreeMap::new(),
+        copies: BTreeMap::new(),
+        offset_fault: None,
     };
     sol.measured = sketch
         .constraints

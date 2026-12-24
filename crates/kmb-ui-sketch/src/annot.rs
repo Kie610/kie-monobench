@@ -551,6 +551,15 @@ pub(crate) fn dimension(
             let at = pen.along(p, q);
             pen.label_turned(at, text, readable(q - p));
         }
+        // 曲線とそれをずらした写しの間。寸法線は、写しの真ん中から元のいちばん近い所まで引く
+        // (その場でだけ距離になるので、線は動かさず、字だけを寸法線に沿って置く)
+        K::CurveDistance { curve, other, .. } => {
+            let (a, b) = sketch.copy_distance_points(Some(sol), *curve, *other)?;
+            let (p, q) = (s(a), s(b));
+            pen.dim_line(p, q);
+            let at = pen.along(p, q);
+            pen.label_turned(at, text, readable(q - p));
+        }
         // 半径・直径。値は円の外へ引出し線と肩で出す。置く位置があれば字をそこへ
         // 出し、円の中へ置けば引出し線なしで書く(札を円から離す距離もマウスで変えられる。K9)
         K::Radius { circle, .. } | K::Diameter { circle, .. } => {
