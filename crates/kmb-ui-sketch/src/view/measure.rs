@@ -104,6 +104,7 @@ pub(crate) fn measure_name(k: &ConstraintKind) -> &'static str {
         ConstraintKind::HorizontalDistance { .. } => "横の距離",
         ConstraintKind::VerticalDistance { .. } => "縦の距離",
         ConstraintKind::Angle { .. } => "角度",
+        ConstraintKind::ArcLength { .. } => "弧長",
         ConstraintKind::Radius { .. } => "半径",
         ConstraintKind::Diameter { .. } | ConstraintKind::LinearDiameter { .. } => "直径",
         ConstraintKind::CircleDistance { .. } => "円周からの距離",

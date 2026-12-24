@@ -64,7 +64,7 @@ pub use curve::{
     conic_preview, ellipse_minor_point, ellipse_preview, spline_preview, spline_preview_degree,
 };
 pub use dimension::{
-    DimensionPreview, describe, dimension_for, measure, preview_dimension, radius,
+    DimensionPreview, describe, dimension_for, measure, own_end, preview_dimension, radius,
 };
 pub use display::{DISPLAY_SETTINGS, DimFormat, MAX_DIGITS, SketchSettings, dim_format};
 pub use draw::{circle_tangent_to_lines, circumcenter};
@@ -662,6 +662,8 @@ pub fn module() -> kmb_core::Module {
 }
 
 #[cfg(test)]
+mod arc_length_tests;
+#[cfg(test)]
 mod auto_constrain_tests;
 #[cfg(test)]
 mod broken_spline_tests;
@@ -711,5 +713,7 @@ mod removal_connection_tests;
 mod semicircle_radius_tests;
 #[cfg(test)]
 mod small_drift_tests;
+#[cfg(test)]
+mod zero_dimension_tests;
 #[cfg(test)]
 mod zero_length_tests;

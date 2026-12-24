@@ -11,6 +11,7 @@
 use crate::geom::sub;
 use crate::model::{Constraint, ConstraintId, ConstraintKind as K, Entity, EntityId, Sketch};
 use crate::solver::{SketchError, Solution, determined_by, solve};
+use kmb_sketch_solver::system::full_turn;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
@@ -64,6 +65,21 @@ pub fn radius(sketch: &Sketch, sol: &Solution, id: EntityId) -> Option<f64> {
         }
         _ => None,
     }
+}
+
+/// 円弧の解いた長さ(半径 × 始点から終点までの反時計回りの開き角)。円弧でなければ `None`。
+fn arc_length(sketch: &Sketch, sol: &Solution, id: EntityId) -> Option<f64> {
+    let Entity::Arc {
+        center, start, end, ..
+    } = sketch.entity(id)?
+    else {
+        return None;
+    };
+    let p = |id: &EntityId| sol.points.get(id).copied();
+    let (c, s, e) = (p(center)?, p(start)?, p(end)?);
+    let (u, w) = (sub(s, c), sub(e, c));
+    let sweep = full_turn(w[1].atan2(w[0]) - u[1].atan2(u[0]));
+    Some(u[0].hypot(u[1]) * sweep)
 }
 
 /// 円・円弧の中心。
@@ -147,6 +163,7 @@ pub fn measure(sketch: &Sketch, sol: &Solution, kind: &K) -> Option<f64> {
             let d = sub(b, a);
             d[0].hypot(d[1])
         }
+        K::ArcLength { arc, .. } => arc_length(sketch, sol, *arc)?,
         K::Radius { circle, .. } => radius(sketch, sol, *circle)?,
         K::Diameter { circle, .. } => 2.0 * radius(sketch, sol, *circle)?,
         K::Angle { a, b, .. } => {
@@ -196,7 +213,7 @@ fn with_value(kind: &K, value: String) -> K {
 }
 
 /// 寸法の道具で要素をクリックした時に置く寸法の種類(値はまだ空)。選び方に合う寸法が
-/// なければ `None`。線分 1 本は長さ、円は直径、円弧は半径、楕円は長半径(中心と長軸の端の
+/// なければ `None`。線分 1 本は長さ、円は直径、円弧は半径、円弧とその端の点は弧長、楕円は長半径(中心と長軸の端の
 /// 距離)、点 2 つは距離、点と線分は
 /// 点と直線の距離、平行な線分 2 本はその間の距離、平行でない線分 2 本は角度。
 pub fn dimension_for(sketch: &Sketch, sol: &Solution, selection: &[EntityId]) -> Option<K> {
@@ -233,6 +250,8 @@ pub fn dimension_for(sketch: &Sketch, sol: &Solution, selection: &[EntityId]) ->
                 value,
             }
         }
+        [a, b] if own_end(sketch, *a, *b) => K::ArcLength { arc: *a, value },
+        [a, b] if own_end(sketch, *b, *a) => K::ArcLength { arc: *b, value },
         // 円・円弧と点・線分・円: 中心から測る(円周から測るのは右クリックで選ぶ)
         [a, b] if is_round(ent(*a)?) || is_round(ent(*b)?) => {
             let (c, other) = if is_round(ent(*a)?) {
@@ -300,6 +319,14 @@ pub fn dimension_for(sketch: &Sketch, sol: &Solution, selection: &[EntityId]) ->
     })
 }
 
+/// `point` が円弧 `arc` の始点か終点か。
+pub fn own_end(sketch: &Sketch, arc: EntityId, point: EntityId) -> bool {
+    matches!(
+        sketch.entity(arc),
+        Some(Entity::Arc { start, end, .. }) if *start == point || *end == point
+    )
+}
+
 fn is_round(e: &Entity) -> bool {
     matches!(e, Entity::Circle { .. } | Entity::Arc { .. })
 }
@@ -343,6 +370,7 @@ fn first_ref(kind: &K) -> EntityId {
         | K::Angle { a, .. } => *a,
         K::PointLineDistance { point, .. } => *point,
         K::Length { line, .. } => *line,
+        K::ArcLength { arc, .. } => *arc,
         K::Radius { circle, .. }
         | K::Diameter { circle, .. }
         | K::CircleDistance { circle, .. } => *circle,
@@ -382,6 +410,7 @@ pub(crate) fn kind_word(kind: &crate::ConstraintKind) -> &'static str {
         K::HorizontalDistance { .. } => "水平の距離",
         K::VerticalDistance { .. } => "垂直の距離",
         K::Length { .. } => "長さ",
+        K::ArcLength { .. } => "弧長",
         K::Radius { .. } => "半径",
         K::Diameter { .. } => "直径",
         K::Angle { .. } => "角度",
@@ -460,6 +489,12 @@ impl Sketch {
         let mut lone = self.clone();
         lone.constraints.clear();
         let id = lone.add_constraint(kind.clone());
+        if kind.is_positive()
+            && let Ok(q) = crate::names::eval_dims(&lone.dim_exprs().ok()?, &|_| None)
+            && q.get(&id).is_some_and(|q| q.value <= 0.0)
+        {
+            return Some(crate::collapse::not_positive(kind));
+        }
         let value = crate::dimension_values(&lone, &|_| None)
             .ok()?
             .get(&id)

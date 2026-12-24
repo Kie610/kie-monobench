@@ -5,12 +5,12 @@ use crate::ConstraintKind as K;
 use crate::*;
 use std::collections::HashMap;
 
-fn values_of(s: &Sketch, w: f64) -> HashMap<ConstraintId, f64> {
+pub(crate) fn values_of(s: &Sketch, w: f64) -> HashMap<ConstraintId, f64> {
     dimension_values(s, &|n| (n == "w").then(|| kmb_core::Quantity::mm(w))).unwrap()
 }
 
 /// パラメータ `w` を順に変え、そのたびに編集と同じく解いた位置を保存する。
-fn through(s: &mut Sketch, widths: &[f64]) -> Solution {
+pub(crate) fn through(s: &mut Sketch, widths: &[f64]) -> Solution {
     let mut last = None;
     for w in widths {
         let sol = solve(s, &values_of(s, *w)).unwrap();
@@ -20,7 +20,7 @@ fn through(s: &mut Sketch, widths: &[f64]) -> Solution {
     last.unwrap()
 }
 
-fn assert_back(name: &str, s: &Sketch, first: &Solution, sol: &Solution) {
+pub(crate) fn assert_back(name: &str, s: &Sketch, first: &Solution, sol: &Solution) {
     assert!(
         !matches!(sol.status, SolveStatus::Inconsistent { .. }),
         "{name}: {:?} {:?}",

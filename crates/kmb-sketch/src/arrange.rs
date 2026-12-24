@@ -106,6 +106,10 @@ pub(crate) fn remap(kind: &K, m: &BTreeMap<EntityId, EntityId>) -> Option<K> {
             line: g(line)?,
             value: value.clone(),
         },
+        K::ArcLength { arc, value } => K::ArcLength {
+            arc: g(arc)?,
+            value: value.clone(),
+        },
         K::Radius { circle, value } => K::Radius {
             circle: g(circle)?,
             value: value.clone(),

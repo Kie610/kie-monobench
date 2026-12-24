@@ -115,6 +115,9 @@ impl At {
     }
 }
 
+/// 弧長の寸法で開ける円弧の、1 周までの残り(rad)。これより閉じると、1 周と長さ 0 を見分けられない
+const FULL_TURN_GAP: f64 = 1e-6;
+
 /// 形にならない(長さ 0 の軸など)時の残差。0 でない値にして、満たしたとみなさない
 pub const NO_SHAPE: f64 = 1.0;
 
@@ -189,6 +192,13 @@ pub enum Residual {
     Len(Pt, Pt, f64),
     /// k * r - v
     Rad(Radius, f64, f64),
+    /// 円弧(中心、始点、終点)の長さ - v。開き角は `turn` の前後半周の中で測る
+    /// ([`Residual::arc_length`] で作る)
+    ArcLength {
+        arc: (Pt, Pt, Pt),
+        length: f64,
+        turn: f64,
+    },
     /// 線分 a-b から c-d への向きつきの角度が v(-π〜π に折り返した差。v + π の解を持たない)
     Angle(Pt, Pt, Pt, Pt, f64),
     /// 円弧の終点が始点と同じ半径にある
@@ -335,6 +345,35 @@ impl At {
 }
 
 impl Residual {
+    /// 円弧(中心 `c`、始点 `s`、終点 `e`)の長さを `length` にする式。`x` は今の形。
+    ///
+    /// 開き角は 0 と 1 周が同じ向きで、そのまま測るとそこで値が跳ぶ。今の開き角と行き先の
+    /// 開き角のどちらかが境目に近ければ、測る範囲をその先まで少しずらし、式が途切れないようにする。
+    pub fn arc_length(c: Pt, s: Pt, e: Pt, length: f64, x: &[f64]) -> Residual {
+        use std::f64::consts::{PI, TAU};
+        const NEAR: f64 = 0.1;
+        let radius = safe(dist(c.get(x), s.get(x)));
+        let goal = (length / radius).clamp(0.0, TAU);
+        let mut now = sweep(c, s, e, x);
+        if now < 1e-6 && goal > PI {
+            // 両端の向きが重なる円弧は、短い円弧でなく 1 周
+            now = TAU;
+        }
+        let (low, high) = (now.min(goal), now.max(goal));
+        let shift = if high > TAU - NEAR {
+            (low / 2.0).min(2.0 * NEAR)
+        } else if low < NEAR {
+            -((TAU - high) / 2.0).min(2.0 * NEAR)
+        } else {
+            0.0
+        };
+        Residual::ArcLength {
+            arc: (c, s, e),
+            length,
+            turn: PI + shift,
+        }
+    }
+
     /// 式が使う変数(ヤコビ行列で、この変数を動かした時に計り直す式を選ぶのに使う)。
     pub fn vars(&self, out: &mut Vec<usize>) {
         let pts = |ps: &[Pt], out: &mut Vec<usize>| ps.iter().for_each(|p| pt_vars(*p, out));
@@ -390,6 +429,7 @@ impl Residual {
                 radius_vars(*r, out);
             }
             Residual::Rad(r, ..) => radius_vars(*r, out),
+            Residual::ArcLength { arc: (c, s, e), .. } => pts(&[*c, *s, *e], out),
             Residual::RoundTangent(c1, r1, c2, r2, ..) => {
                 pts(&[*c1, *c2], out);
                 radius_vars(*r1, out);
@@ -458,6 +498,25 @@ impl Residual {
             }
             Residual::Len(a, b, v) => dist(a.get(x), b.get(x)) - v,
             Residual::Rad(r, k, v) => k * r.get(x) - v,
+            Residual::ArcLength {
+                arc: (c, s, e),
+                length,
+                turn,
+            } => {
+                let (r, limit) = (
+                    dist(c.get(x), s.get(x)),
+                    std::f64::consts::TAU - FULL_TURN_GAP,
+                );
+                let angle = turn + wrap_pi(sweep(c, s, e, x) - turn);
+                // 1 周から先は短い円弧と同じ形なので、1 周に届く値の時は長さを 1 周の手前で折り返す
+                // (1 周以上の値は解なしになる。半径が決まっていなければ半径が大きくなる)
+                let over = if length >= limit * r {
+                    (angle - limit).max(0.0)
+                } else {
+                    0.0
+                };
+                r * (angle - 1.5 * over) - length
+            }
             Residual::Angle(a, b, c, d, v) => wrap_pi(turn(a, b, c, d, x) - v),
             Residual::ArcEnd(c, s, e) => dist(e.get(x), c.get(x)) - dist(s.get(x), c.get(x)),
             Residual::SideDistance(p, a, b, s, v) => s * signed_distance(p, a, b, x) - v,
@@ -617,6 +676,13 @@ pub enum Trait {
 pub fn sweep(c: Pt, s: Pt, e: Pt, x: &[f64]) -> f64 {
     let (u, w) = (dir(c, s, x), dir(c, e, x));
     (w.1.atan2(w.0) - u.1.atan2(u.0)).rem_euclid(std::f64::consts::TAU)
+}
+
+/// 角度の差 `a` を、円弧の開き(0 より大きく 1 周まで)に折り返す。向きの重なる両端は 1 周。
+pub fn full_turn(a: f64) -> f64 {
+    use std::f64::consts::TAU;
+    let v = a.rem_euclid(TAU);
+    if v < 1e-9 { TAU } else { v }
 }
 
 impl Trait {

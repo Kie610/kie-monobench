@@ -9,7 +9,7 @@ use crate::model::{
     Constraint, ConstraintId, ConstraintKind, Entity, EntityId, OffsetPart, Sketch,
 };
 use crate::pattern::{PatternAxis, PatternCenter, Placement};
-use crate::zero_length::{NO_DIRECTION_MM, ZeroSpan, span};
+use crate::zero_length::{NO_DIRECTION_MM, ZeroSpan, side_or_kept, span, tangent_side};
 use kmb_sketch_solver::sparse::Factor;
 use kmb_sketch_solver::system::*;
 use serde::{Deserialize, Serialize};
@@ -174,9 +174,12 @@ pub fn inconsistency_reason(sketch: &Sketch, sol: &Solution) -> Option<String> {
     let drawn = sketch.drawn_points();
     for c in &sketch.constraints {
         if conflicting.contains(&c.id)
-            && let Some((a, b)) = crate::zero_length::length_ends(sketch, c)
-            && span(&drawn, a, b).is_some_and(|d| d < NO_DIRECTION_MM)
-            && !sketch.zero_spans.iter().any(|z| z.joins(a, b))
+            && let Some((a, b, _)) = crate::zero_length::length_spans(sketch, c)
+                .into_iter()
+                .find(|(a, b, _)| {
+                    span(&drawn, *a, *b).is_some_and(|d| d < NO_DIRECTION_MM)
+                        && !sketch.zero_spans.iter().any(|z| z.joins(*a, *b))
+                })
         {
             text.push_str(&format!(
                 "。{} が測る点 {a} と {b} は同じ位置に重なっていて、離す向きが分かりません。\
@@ -405,6 +408,12 @@ impl Builder<'_> {
         })
     }
 
+    /// 円弧の形
+    fn arc(&self, owner: &str, id: EntityId) -> Result<CurveDef, SketchError> {
+        self.expect(owner, id, Kind::Arc)?;
+        self.curve(owner, id)
+    }
+
     /// 円または円弧の (中心, 半径)
     fn round(&self, owner: &str, id: EntityId) -> Result<(Pt, Radius), SketchError> {
         match self.kinds.get(&id).map(|k| k.1) {
@@ -601,6 +610,8 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 .copied()
                 .ok_or(SketchError::MissingValue(c.id))
         };
+        // 側は保存されている位置で選ぶ。0 の寸法で側が読めなければ、0 になる前の側
+        let kept = |now: f64| side_or_kept(now, c.side);
         let tag = Some(c.id);
         let mut push = |r: Residual| equations.push((tag, r));
         let mut keep = |t: Trait| traits.push(t);
@@ -688,7 +699,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                     push(Residual::Dot(c, at, p, q));
                 } else {
                     // 円が直線のどちら側にあるかは、保存されている位置で決める
-                    let s = sign_of(signed_distance(c, p, q, &x0));
+                    let s = sign_of(kept(signed_distance(c, p, q, &x0)));
                     push(Residual::Tangent(p, q, c, r, s));
                 }
             }
@@ -703,7 +714,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 // 外から接するか内から接するかは、保存されている位置で近い方に決める
                 let d = dist(c1.get(&x0), c2.get(&x0));
                 let (v1, v2) = (r1.get(&x0), r2.get(&x0));
-                let (k1, k2) = if (d - (v1 + v2)).abs() <= (d - (v1 - v2).abs()).abs() {
+                let (k1, k2) = if kept(tangent_side(d, v1, v2)) >= 0.0 {
                     (1.0, 1.0)
                 } else {
                     let s = sign_of(v1 - v2);
@@ -761,17 +772,17 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
             K::PointLineDistance { point, line, .. } => {
                 let (p, (l1, l2)) = (b.point(o, *point)?, b.line(o, *line)?);
                 // 点が直線のどちら側にあるかは、保存されている位置で決める
-                let s = sign_of(signed_distance(p, l1, l2, &x0));
+                let s = sign_of(kept(signed_distance(p, l1, l2, &x0)));
                 push(Residual::SideDistance(p, l1, l2, s, value()?));
             }
             K::HorizontalDistance { a, b: q, .. } => {
                 let (p, q) = (b.point(o, *a)?, b.point(o, *q)?);
-                let s = sign_of(x0[q.0] - x0[p.0]);
+                let s = sign_of(kept(x0[q.0] - x0[p.0]));
                 push(Residual::SignedDiff(q.0, p.0, s, value()?));
             }
             K::VerticalDistance { a, b: q, .. } => {
                 let (p, q) = (b.point(o, *a)?, b.point(o, *q)?);
-                let s = sign_of(x0[q.0 + 1] - x0[p.0 + 1]);
+                let s = sign_of(kept(x0[q.0 + 1] - x0[p.0 + 1]));
                 push(Residual::SignedDiff(q.0 + 1, p.0 + 1, s, value()?));
             }
             K::Length { line, .. } => {
@@ -780,7 +791,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
             }
             K::LinearDiameter { point, line, .. } => {
                 let (p, (l1, l2)) = (b.point(o, *point)?, b.line(o, *line)?);
-                let s = sign_of(signed_distance(p, l1, l2, &x0));
+                let s = sign_of(kept(signed_distance(p, l1, l2, &x0)));
                 push(Residual::SideDistance(p, l1, l2, s, value()? / 2.0));
             }
             K::CircleDistance {
@@ -821,6 +832,13 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                     }
                 };
                 push(r);
+            }
+            K::ArcLength { arc, .. } => {
+                let CurveDef::Arc(c, s, e) = b.arc(o, *arc)? else {
+                    unreachable!("種類は確かめた")
+                };
+                let v = value()?;
+                push(Residual::arc_length(c, s, e, v, &x0));
             }
             K::Radius { circle, .. } => {
                 let (_, r) = b.round(o, *circle)?;
@@ -1112,7 +1130,7 @@ fn nested_circles(sketch: &Sketch, b: &Builder, x0: &[f64], traits: &mut Vec<Tra
 
 /// 寸法の値を変えた時に据える変数の重み。保存された位置で残差が 0 でない寸法(値が変わった
 /// 寸法)ごとに、測る要素のうち先に作った方(番号の小さい方)の点(線分は始点、円・円弧・楕円は
-/// 中心)の変数を動きにくくする。値の変わった寸法が無ければ `None`(今までどおりに解く)。
+/// 中心。弧長の寸法は中心と始点で、終点が円周に沿って動く)の変数を動きにくくする。値の変わった寸法が無ければ `None`(今までどおりに解く)。
 fn changed_dimension_weights(sketch: &Sketch, sys: &System) -> Option<Vec<f64>> {
     let kinds: HashMap<ConstraintId, &ConstraintKind> = sketch
         .constraints
@@ -1151,13 +1169,43 @@ fn changed_dimension_weights(sketch: &Sketch, sys: &System) -> Option<Vec<f64>> 
             .into_iter()
             .filter(|e| sketch.entity(*e).is_some())
             .min();
-        if let Some(p) = first.and_then(anchor).and_then(|p| sys.points.get(&p)) {
+        let start = match kinds[&id] {
+            ConstraintKind::ArcLength { arc, .. } => sketch.entity(*arc).and_then(Entity::ends),
+            _ => None,
+        };
+        let held_points = first.and_then(anchor).into_iter().chain(start.map(|e| e.0));
+        for p in held_points.filter_map(|p| sys.points.get(&p)) {
             weight[p.0] = HELD_WEIGHT;
             weight[p.0 + 1] = HELD_WEIGHT;
             held = true;
         }
     }
     held.then_some(weight)
+}
+
+/// 今の円の 1 周に収まらない弧長の寸法は、開き角を保って半径を広げた所から解き始める
+/// (そのまま解くと開き角が 1 周まで開いてしまい、そこから半径だけを広げる向きが見つからない)。
+fn widen_long_arcs(sys: &mut System) {
+    for (_, r) in &sys.equations {
+        if let Residual::ArcLength {
+            arc: (c, s, e),
+            length,
+            ..
+        } = *r
+        {
+            let x = &mut sys.x0;
+            let radius = dist(c.get(x), s.get(x));
+            if radius < NO_DIRECTION_MM || length < std::f64::consts::TAU * radius {
+                continue;
+            }
+            let k = length / (radius * full_turn(sweep(c, s, e, x)));
+            for p in [s, e] {
+                for i in 0..2 {
+                    x[p.0 + i] = x[c.0 + i] + k * (x[p.0 + i] - x[c.0 + i]);
+                }
+            }
+        }
+    }
 }
 
 /// まとまりの拘束 `id`(オフセット)の関係のうち、ほかの式で既に決まる(余分な)関係の番号。
@@ -1388,9 +1436,10 @@ pub fn solve(
         .iter()
         .filter(|c| unknown.contains(&c.id))
         .filter(|c| {
-            crate::zero_length::length_ends(sketch, c)
-                .and_then(|(a, b)| span(&rest.points, a, b))
-                .is_some_and(|d| d < NO_DIRECTION_MM)
+            crate::zero_length::length_spans(sketch, c)
+                .into_iter()
+                .filter_map(|(a, b, _)| span(&rest.points, a, b))
+                .any(|d| d < NO_DIRECTION_MM)
         })
         .map(|c| c.id)
         .collect();
@@ -1410,7 +1459,8 @@ fn solve_as_drawn(
     sketch: &Sketch,
     values: &HashMap<ConstraintId, f64>,
 ) -> Result<Solution, SketchError> {
-    let sys = build(sketch, values)?;
+    let mut sys = build(sketch, values)?;
+    widen_long_arcs(&mut sys);
     let (x, iterations) = match changed_dimension_weights(sketch, &sys) {
         Some(weight) => {
             let (mut x, iterations) = solve_values_weighted(&sys, &weight);

@@ -205,6 +205,21 @@ fn sketch_refusal_reasons_are_in_japanese_and_english() {
         same(Lang::En),
         "Not added: the same circle E2 is selected twice"
     );
+    let short = |lang| {
+        c.text_with(
+            lang,
+            "feature-sketch-refuse-arc-length",
+            &[("value", "0 mm".into())],
+        )
+    };
+    assert_eq!(
+        short(Lang::Ja),
+        "弧長 0 mm は 0 より大きい値ではないので付けません"
+    );
+    assert_eq!(
+        short(Lang::En),
+        "Not added: arc length 0 mm is not greater than 0"
+    );
     let own = |lang| {
         c.text_with(
             lang,

@@ -590,3 +590,80 @@ fn one_click_on_a_label_in_the_dimension_tool_edits_it_without_leaving() {
     assert_eq!(dims, 1);
     assert_eq!(editor(h.state_mut()).editor.tool, Tool::Dimension);
 }
+
+/// 円弧を押すと半径の寸法が付いて来る。右クリックで弧長に選び直して置くと、札に弧の記号が付き、
+/// 打った長さに円弧が延びる。半径へも戻せる。円弧とその端の点を選べば、初めから弧長になる。
+#[test]
+fn an_arc_can_be_dimensioned_by_its_length() {
+    use kmb_sketch::Entity;
+    let mut h = sketch_with_rectangle();
+    editor(h.state_mut()).set_tool(Tool::Arc);
+    h.run();
+    // 中心、始点、終点
+    for p in [[11.08, 17.72], [12.82, 17.72], [11.08, 19.45]] {
+        click_at(&mut h, p);
+    }
+    press_key(&mut h, egui::Key::Escape);
+    let (arc, end) = current_sketch(h.state())
+        .entities
+        .iter()
+        .find_map(|e| match e {
+            Entity::Arc { id, end, .. } => Some((*id, *end)),
+            _ => None,
+        })
+        .expect("円弧");
+    let ghost = |h: &mut Harness<'static, Workspace>, at: [f64; 2]| {
+        move_to(h, at);
+        h.run();
+        editor(h.state_mut()).editor.ghost.clone().map(|g| g.0)
+    };
+    press_key(&mut h, egui::Key::D);
+    click_at(&mut h, [12.29, 18.93]);
+    let kind = ghost(&mut h, [14.0, 19.5]);
+    assert!(
+        matches!(kind, Some(ConstraintKind::Radius { .. })),
+        "{kind:?}"
+    );
+    for (label, length) in [
+        ("弧長にする", true),
+        ("半径にする", false),
+        ("弧長にする", true),
+    ] {
+        right_click_at(&mut h, [14.0, 19.5]);
+        h.get_by_label(label).click();
+        h.run();
+        ghost(&mut h, [14.1, 19.4]);
+        let kind = ghost(&mut h, [14.0, 19.5]);
+        assert_eq!(
+            matches!(kind, Some(ConstraintKind::ArcLength { .. })),
+            length,
+            "{label}: {kind:?}"
+        );
+    }
+    quick_click(&mut h, [14.0, 19.5]);
+    type_text(&mut h, "4");
+    press_enter(&mut h);
+    let s = current_sketch(h.state());
+    let c = s
+        .constraints
+        .iter()
+        .find(|c| matches!(c.kind, ConstraintKind::ArcLength { .. }))
+        .expect("弧長の寸法");
+    assert_eq!(c.kind.value(), Some("4 mm"));
+    let v = kmb_sketch::dimension_values(&s, &|_| None).unwrap();
+    let sol = kmb_sketch::solve(&s, &v).unwrap();
+    assert!((kmb_sketch::measure(&s, &sol, &c.kind).unwrap() - 4.0).abs() < 1e-6);
+    label_of(&mut h, c.id);
+    assert_eq!(h.state().report().error_count(), 0);
+
+    {
+        let e = &mut editor(h.state_mut()).editor;
+        e.clear_selection();
+        e.selection.extend([arc, end]);
+    }
+    let kind = ghost(&mut h, [13.9, 19.6]);
+    assert!(
+        matches!(kind, Some(ConstraintKind::ArcLength { .. })),
+        "{kind:?}"
+    );
+}

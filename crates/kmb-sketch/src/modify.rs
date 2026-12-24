@@ -366,6 +366,7 @@ impl Sketch {
             .collect();
         self.constraints.retain(|c| match c.kind {
             K::Length { line, .. } => !(is_line && line == target),
+            K::ArcLength { arc, .. } => arc != target,
             K::Equal { a, b } => !(is_line && (a == target || b == target)),
             K::Midpoint { line, .. } => !(is_line && line == target),
             K::TangentCurve { a, b } | K::Curvature { a, b } => {

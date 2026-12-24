@@ -83,6 +83,17 @@ pub fn collapse_reason(sketch: &Sketch, id: EntityId) -> WarningMessage {
     )
 }
 
+/// 0 以下の値では形にならない寸法を付けない、という理由。
+pub(crate) fn not_positive(kind: &K) -> WarningMessage {
+    let value = kind.value().unwrap_or_default().trim().to_string();
+    let fallback = format!("弧長 {value} は 0 より大きい値ではないので付けません");
+    message(
+        "feature-sketch-refuse-arc-length",
+        &[("value", value)],
+        fallback,
+    )
+}
+
 impl Sketch {
     /// 拘束 `kind` を付けると、値によらず必ず潰れる・意味の無い選び方なら、その理由。
     /// 同じ線・円を 2 つ選ぶ平行・直角・等しい・同一直線上・角度・同心・接する円、

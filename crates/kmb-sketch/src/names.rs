@@ -21,6 +21,8 @@ pub struct DimExpr<'a> {
     pub count_max: Option<usize>,
     /// パターンの距離は負で向きを反転できる。
     pub signed: bool,
+    /// 0 では形にならない寸法([`crate::ConstraintKind::is_positive`])。
+    pub positive: bool,
 }
 
 impl DimExpr<'_> {
@@ -30,7 +32,15 @@ impl DimExpr<'_> {
     }
 
     pub(crate) fn checked(&self, q: Quantity) -> Result<f64, String> {
-        checked_value(&self.description(), self.expr, q, self.angle, self.signed)
+        let v = checked_value(&self.description(), self.expr, q, self.angle, self.signed)?;
+        if self.positive && v <= 0.0 {
+            return Err(format!(
+                "{} `{}` は 0 より大きい値にしてください",
+                self.description(),
+                self.expr
+            ));
+        }
+        Ok(v)
     }
 }
 
@@ -214,6 +224,10 @@ pub trait DimConstraint {
     fn value(&self) -> Option<&str>;
     fn value_mut(&mut self) -> Option<&mut String>;
     fn is_angle(&self) -> bool;
+    /// 0 より大きい値だけを受けるか
+    fn is_positive(&self) -> bool {
+        false
+    }
 }
 
 impl DimConstraint for Constraint {
@@ -231,6 +245,9 @@ impl DimConstraint for Constraint {
     }
     fn is_angle(&self) -> bool {
         self.kind.is_angle()
+    }
+    fn is_positive(&self) -> bool {
+        self.kind.is_positive()
     }
 }
 
@@ -310,6 +327,7 @@ pub fn dim_exprs<'a, C: DimConstraint>(
                 angle: c.is_angle(),
                 count_max: None,
                 signed: false,
+                positive: c.is_positive(),
             })
         })
         .collect()
