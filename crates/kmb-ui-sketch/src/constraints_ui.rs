@@ -543,7 +543,7 @@ pub(crate) fn selection_action(
                 let chain = if editor.offset.single {
                     vec![*id]
                 } else {
-                    sketch.chain_of(*id)
+                    sketch.chain_of(sol, *id)
                 };
                 for c in chain {
                     if !whole.contains(&c) {

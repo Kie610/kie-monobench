@@ -233,29 +233,6 @@ pub(crate) fn polygon_sides(editor: &Editor) -> usize {
         .unwrap_or(editor.polygon_n.clamp(3, 64))
 }
 
-/// 2 本の線分が共有する端の点。
-pub(crate) fn shared_end(sketch: &Sketch, a: EntityId, b: EntityId) -> Option<EntityId> {
-    let ends = |id| match sketch.entity(id) {
-        Some(Entity::Line { a, b, .. }) => Some([*a, *b]),
-        _ => None,
-    };
-    let (p, q) = (ends(a)?, ends(b)?);
-    // 別々に描いて端を合わせた 2 本も、同じ位置の端を角とみなす(丸めがつなぎ替える)
-    let at = |id| match sketch.entity(id) {
-        Some(Entity::Point { x, y, .. }) => Some([*x, *y]),
-        _ => None,
-    };
-    p.into_iter().find(|x| q.contains(x)).or_else(|| {
-        p.into_iter().find(|x| {
-            q.iter().any(|y| {
-                at(*x)
-                    .zip(at(*y))
-                    .is_some_and(|(u, v)| (u[0] - v[0]).hypot(u[1] - v[1]) < 1e-6)
-            })
-        })
-    })
-}
-
 /// なぞった道 `path` が通る区間を、順にトリムする(網羅版 D1)。1 つも消せなければ `None`。
 /// 消すたびに解き直して、次の点の下の区間を探す。
 pub(crate) fn trim_along(

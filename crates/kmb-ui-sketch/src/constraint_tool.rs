@@ -221,7 +221,7 @@ pub(crate) fn apply_multi(
             let Some(first) = sel.first() else {
                 return false;
             };
-            let loop_ids = s.chain_of(*first);
+            let loop_ids = s.chain_of(sol, *first);
             // 線分だけで閉じた輪(点がどれもちょうど 2 本に使われる)
             let mut uses: std::collections::BTreeMap<EntityId, usize> = Default::default();
             for id in &loop_ids {

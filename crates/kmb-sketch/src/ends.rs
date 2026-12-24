@@ -10,7 +10,7 @@ use crate::solver::Solution;
 use std::collections::BTreeMap;
 
 /// 位置が同じとみなす距離(mm)。
-const SAME: f64 = 1e-6;
+pub(crate) const SAME: f64 = 1e-6;
 
 /// 端の手当ての数え。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -51,6 +51,13 @@ pub(crate) fn tied_groups(sketch: &Sketch) -> BTreeMap<EntityId, EntityId> {
     }
     let ids: Vec<EntityId> = root.keys().copied().collect();
     ids.into_iter().map(|p| (p, find(&root, p))).collect()
+}
+
+/// 2 つの点が一致の拘束で(間の点を通してでも)つながっているか。
+pub(crate) fn tied(sketch: &Sketch, p: EntityId, q: EntityId) -> bool {
+    let groups = tied_groups(sketch);
+    let of = |p: EntityId| groups.get(&p).copied().unwrap_or(p);
+    of(p) == of(q)
 }
 
 /// 点 `p` から曲線 `curve` の途中(端は除く)までの距離。線分・円・円弧だけ。

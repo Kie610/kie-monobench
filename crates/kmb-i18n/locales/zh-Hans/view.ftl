@@ -10,6 +10,8 @@
 # view-sketch-corner-cannot-fit = The selected corners cannot be processed. The maximum available length is { $maximum }. Nothing was changed.
 # view-sketch-corner-invalid = The selected corners cannot be processed. Select corners where two line segments meet at their endpoints. Nothing was changed.
 # view-sketch-corner-edge-limits = The selected corners cannot be processed. The available lengths along the two adjoining edges are { $first } and { $second }. Nothing was changed.
+# view-sketch-corner-held = The corner cannot be made. A line segment whose length or end positions are fixed cannot be extended or trimmed to the intersection. Nothing was changed.
+# view-sketch-corner-parallel = The corner cannot be made. The two line segments are parallel and do not meet. Nothing was changed.
 # view-sketch-spline-needs-two-points = The spline was not created: place at least two points before finishing the sketch.
 # view-measure-job-running = Calculating body properties…
 # view-measure-job-shortest = Refining the shortest distance on the exact shape…

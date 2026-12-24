@@ -407,6 +407,12 @@ pub(crate) fn sketch_view(
             crate::more_tools::CornerFailure::Invalid => {
                 kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-invalid", &[])
             }
+            crate::more_tools::CornerFailure::Parallel => {
+                kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-parallel", &[])
+            }
+            crate::more_tools::CornerFailure::Held => {
+                kmb_ui::translated_text(ui.ctx(), "view-sketch-corner-held", &[])
+            }
         });
     }
 

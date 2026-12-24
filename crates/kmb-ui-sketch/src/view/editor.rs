@@ -80,6 +80,8 @@ pub(crate) struct Editor {
     pub(crate) notice: Option<String>,
     /// 角の処理を断った、このコマの理由。描く前に現在の言語の知らせにする。
     pub(crate) corner_error: Option<crate::more_tools::CornerFailure>,
+    /// 角の丸め・面取りで 1 本目の線分を押した所(交差した線分の、残す側を決める)
+    pub(crate) corner_at: [f64; 2],
     /// 計算側の型付きの文言を訳す口(描くたびに今の表示の言語へ写す。無ければ日本語)
     pub(crate) texts: Option<kmb_ui::Texts>,
     /// パレットの「正面から見る」を押した(ビューが 3D の視点を正面へ回す。N1c)
@@ -249,6 +251,7 @@ impl Default for Editor {
             placing: None,
             notice: None,
             corner_error: None,
+            corner_at: [0.0; 2],
             texts: None,
             look_front: false,
             in_space: false,

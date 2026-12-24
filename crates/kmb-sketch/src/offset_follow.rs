@@ -110,8 +110,11 @@ impl Sketch {
     pub(crate) fn offsets_settle(&mut self, touched: Vec<Touched>) {
         for t in touched {
             for (arc, center, support) in t.corners {
+                let ends = self.stored_joints();
                 let ends_here = |e: &&Entity| {
-                    e.id() != arc && e.ends().is_some_and(|(a, b)| a == center || b == center)
+                    e.id() != arc
+                        && e.ends()
+                            .is_some_and(|(a, b)| ends.same(a, center) || ends.same(b, center))
                 };
                 let shared = self.entities.iter().any(|e| ends_here(&e));
                 let kept = self
@@ -196,6 +199,7 @@ impl Sketch {
         let Some(distance) = self.offset_gap(parts) else {
             return pairs;
         };
+        let ends = self.stored_joints();
         for p in parts {
             let OffsetPart::Tangent { a, b } = p else {
                 continue;
@@ -223,7 +227,9 @@ impl Sketch {
                         return false;
                     };
                     !made.contains(id)
-                        && (joints.contains(a) || joints.contains(b))
+                        && joints
+                            .iter()
+                            .any(|p| ends.same(*p, *a) || ends.same(*p, *b))
                         && self
                             .segment(*id)
                             .is_some_and(|s| beside(shape, s, distance))
@@ -258,6 +264,7 @@ impl Sketch {
         cut: &BTreeSet<EntityId>,
     ) -> Vec<(EntityId, EntityId, Support)> {
         let mut out = vec![];
+        let ends = self.stored_joints();
         for p in parts {
             let OffsetPart::Corner { arc } = p else {
                 continue;
@@ -268,7 +275,7 @@ impl Sketch {
             let old = cut.iter().find(|id| {
                 self.entity(**id)
                     .and_then(Entity::ends)
-                    .is_some_and(|(a, b)| a == center || b == center)
+                    .is_some_and(|(a, b)| ends.same(a, center) || ends.same(b, center))
             });
             if let Some(support) = old.and_then(|id| self.support(*id)) {
                 out.push((*arc, center, support));
