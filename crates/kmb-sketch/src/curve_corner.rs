@@ -85,13 +85,11 @@ fn place(arms: &[Arm; 2], r: f64) -> Option<Round> {
             .collect()
     };
     let (p, q) = (line(0), line(1));
-    // ずらした折れ線どうしの交わりのうち、角にいちばん近い物
-    let mut best: Option<(usize, [f64; 2])> = None;
+    // ずらした折れ線どうしの交わりを、角に近い順に試す。曲線の曲がりが半径よりきつい所では、
+    // ずらした線が折り返して、置けない所でも交わる
+    let mut met: Vec<(usize, [f64; 2])> = vec![];
     for i in 0..STEPS {
         for j in 0..STEPS {
-            if best.is_some_and(|b| i + j >= b.0) {
-                break;
-            }
             let (d, e) = (sub(p[i + 1], p[i]), sub(q[j + 1], q[j]));
             let den = cross(d, e);
             if den.abs() < 1e-300 {
@@ -102,11 +100,22 @@ fn place(arms: &[Arm; 2], r: f64) -> Option<Round> {
             let on = -1e-9..=1.0 + 1e-9;
             if on.contains(&a) && on.contains(&b) {
                 let at = |i: usize, a: f64| step(i) + (step(i + 1) - step(i)) * a;
-                best = Some((i + j, [at(i, a), at(j, b)]));
+                met.push((i + j, [at(i, a), at(j, b)]));
             }
         }
     }
-    let (_, mut u) = best?;
+    met.sort_by_key(|m| m.0);
+    met.into_iter()
+        .find_map(|(_, u)| settle(arms, r, shift, u))
+        .map(|(center, touch)| Round {
+            center,
+            touch,
+            left,
+        })
+}
+
+/// ずらした曲線の交わりの見当 `u` を詰めて、中心と接点を返す。丸めを置けない交わりなら `None`。
+fn settle(arms: &[Arm; 2], r: f64, shift: [f64; 2], mut u: [f64; 2]) -> Option<(P2, [f64; 2])> {
     // ずらした曲線の上で、2 つの点が重なるように詰める(ニュートン法)
     let gap = |u: [f64; 2]| {
         sub(
@@ -152,11 +161,7 @@ fn place(arms: &[Arm; 2], r: f64) -> Option<Round> {
             len(sub(arms[k].at(v), center)) > r - 1e-7 * size
         })
     });
-    clear.then_some(Round {
-        center,
-        touch: u,
-        left,
-    })
+    clear.then_some((center, u))
 }
 
 impl Sketch {

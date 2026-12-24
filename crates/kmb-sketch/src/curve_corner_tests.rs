@@ -77,6 +77,19 @@ fn cases() -> Vec<Case> {
             s.add_spline(&spots, false, false).unwrap()
         }),
         case(
+            "角の近くで大きく曲がるスプライン",
+            [0.0, 11.4],
+            |s, a, b| {
+                let spots = [
+                    (Some(a), [0.0, 0.0]),
+                    (None, [-2.1, 3.4]),
+                    (None, [2.1, 7.2]),
+                    (Some(b), [0.0, 11.4]),
+                ];
+                s.add_spline(&spots, false, false).unwrap()
+            },
+        ),
+        case(
             "逆にたどる制御点のスプライン",
             [2.0, 20.0],
             |s, a, b| {
@@ -210,6 +223,21 @@ fn a_radius_that_does_not_fit_is_refused_and_the_limit_fits() {
             "{}: 上限 {max} までは作れる",
             c.name
         );
+    }
+}
+
+#[test]
+fn every_radius_up_to_the_limit_fits() {
+    for c in cases() {
+        let max = c.s.fillet_limit(c.corner).unwrap();
+        for k in 1..40 {
+            let r = max * k as f64 / 40.0;
+            assert!(
+                c.s.clone().fillet_corner(c.corner, r, "9 mm").is_some(),
+                "{}: 上限 {max} より小さい {r} も作れる",
+                c.name
+            );
+        }
     }
 }
 
