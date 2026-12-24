@@ -984,7 +984,7 @@ fn dimension_tool(
     let Some(kind) = kind else {
         editor.dim_kind = None;
         if !sel.is_empty() {
-            ui.weak("この選び方に付ける寸法はありません(線分、円、点 2 つ、点と線分、線分 2 本)");
+            ui.weak("この選び方に付ける寸法はありません(線分、円、円弧とその端の点、点 2 つ、点と線分、線分 2 本)");
         }
         return None;
     };
