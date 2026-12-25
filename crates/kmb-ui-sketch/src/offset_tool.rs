@@ -67,12 +67,23 @@ impl State {
 }
 
 /// 見本に描く形。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Seg {
     Line([f64; 2], [f64; 2]),
     Arc([f64; 2], [f64; 2], [f64; 2]),
     Circle([f64; 2], f64),
+    /// 楕円・スプライン・円錐曲線の写し(折れ線)
+    Poly(Vec<[f64; 2]>),
 }
+
+/// 側を決めるために作ってみる写しの、いちばん小さい距離(mm)。
+const MIN_PROBE: f64 = 1e-3;
+
+/// 曲線の見本の折れ線と曲線の隔たり(mm)。画面に描く曲線と同じ細かさ。
+const CURVE_TOL: f64 = kmb_sketch::ARC_TOLERANCE * 10.0;
+
+/// 理由の決まっていない、作れない時の文。
+const NO_SHAPE: &str = "作れる形になりません";
 
 /// 選んだ線から、ずらす連なり(端でつながった線分・円弧の全体と、円)。`single` なら選んだ線だけ。
 pub(crate) fn chain_of(
@@ -112,10 +123,15 @@ pub(crate) fn nearest(
 ) -> Option<(f64, [f64; 2])> {
     chain
         .iter()
-        .filter_map(|id| shape(sketch, sol, *id))
-        .map(|s| {
-            let p = s.nearest(w);
-            ((p[0] - w[0]).hypot(p[1] - w[1]), p)
+        .filter_map(|id| match shape(sketch, sol, *id) {
+            Some(s) => {
+                let p = s.nearest(w);
+                Some(((p[0] - w[0]).hypot(p[1] - w[1]), p))
+            }
+            None => {
+                let (p, _, d) = sketch.curve_closest(sol, *id, w)?;
+                Some((d, p))
+            }
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
@@ -140,6 +156,11 @@ fn half(value: &str) -> String {
         Some(v) => format!("{} mm", v / 2.0),
         None => format!("({value}) / 2"),
     }
+}
+
+/// 何も作れなかった時の知らせ。
+fn refused(because: &str) -> String {
+    format!("オフセットできませんでした({because})")
 }
 
 /// 線 `ids` を、`sides`(外へずらすか)の側ごとに距離だけずらした写しを足す。足した線と、画面に出す
@@ -169,10 +190,9 @@ pub(crate) fn offset_sides(
         }
         new.extend(made);
     }
-    let because = reason.unwrap_or("作れる形になりません");
+    let because = reason.unwrap_or(NO_SHAPE);
     if new.is_empty() {
-        let notice = format!("オフセットできませんでした({because})");
-        return (new, Some(notice));
+        return (new, Some(refused(because)));
     }
     let mut notices = Vec::new();
     match missing[..] {
@@ -197,7 +217,7 @@ pub(crate) fn offset_sides(
     (new, notice)
 }
 
-/// ずらした写しを足したスケッチと、足した線(作れなければ空)。
+/// ずらした写しを足したスケッチと、足した線(作れなければ空)と、作れなかった理由。
 fn made(
     sketch: &Sketch,
     sol: &Solution,
@@ -206,15 +226,15 @@ fn made(
     value: &str,
     outward: bool,
     round: bool,
-) -> (Sketch, Vec<EntityId>) {
+) -> (Sketch, Vec<EntityId>, Option<&'static str>) {
     let mut s = sketch.clone();
     s.adopt_solution(sol);
-    let new = s.offset_corners(chain, d, value, outward, round);
-    (s, new)
+    let (new, why) = s.offset_corners_why(chain, d, value, outward, round);
+    (s, new, why)
 }
 
-/// 足した線の形(保存されている位置。見本に描く)。
-fn segs(s: &Sketch, new: &[EntityId]) -> Vec<Seg> {
+/// 足した線の形(保存されている位置。見本に描く)。曲線は隔たり `tol` 以下の折れ線にする。
+fn segs(s: &Sketch, new: &[EntityId], tol: f64) -> Vec<Seg> {
     let pos = |id: &EntityId| match s.entity(*id) {
         Some(Entity::Point { x, y, .. }) => Some([*x, *y]),
         _ => None,
@@ -226,15 +246,18 @@ fn segs(s: &Sketch, new: &[EntityId]) -> Vec<Seg> {
                 center, start, end, ..
             } => Some(Seg::Arc(pos(center)?, pos(start)?, pos(end)?)),
             Entity::Circle { center, radius, .. } => Some(Seg::Circle(pos(center)?, *radius)),
-            // 楕円・スプラインのオフセット(フィット点のスプライン)は見本に描かない
-            _ => None,
+            Entity::Ellipse { .. } | Entity::Spline { .. } | Entity::Conic { .. } => {
+                s.stored_polyline(*id, tol).map(Seg::Poly)
+            }
+            Entity::Point { .. } => None,
         })
         .collect()
 }
 
 fn seg_distance(s: &Seg, w: [f64; 2]) -> f64 {
+    let gap = |p: [f64; 2]| (p[0] - w[0]).hypot(p[1] - w[1]);
     match *s {
-        Seg::Line(a, b) => crate::infer::Shape::Seg(a, b).nearest(w),
+        Seg::Line(a, b) => gap(crate::infer::Shape::Seg(a, b).nearest(w)),
         Seg::Arc(c, st, e) => {
             let a0 = (st[1] - c[1])
                 .atan2(st[0] - c[0])
@@ -244,20 +267,25 @@ fn seg_distance(s: &Seg, w: [f64; 2]) -> f64 {
                 .rem_euclid(std::f64::consts::TAU);
             let span = (a1 - a0).rem_euclid(std::f64::consts::TAU);
             let r = (st[0] - c[0]).hypot(st[1] - c[1]);
-            crate::infer::Shape::Arc(c, r, a0, span).nearest(w)
+            gap(crate::infer::Shape::Arc(c, r, a0, span).nearest(w))
         }
-        Seg::Circle(c, r) => crate::infer::Shape::Arc(c, r, 0.0, std::f64::consts::TAU).nearest(w),
+        Seg::Circle(c, r) => {
+            gap(crate::infer::Shape::Arc(c, r, 0.0, std::f64::consts::TAU).nearest(w))
+        }
+        Seg::Poly(ref pts) => pts
+            .windows(2)
+            .map(|p| gap(crate::infer::Shape::Seg(p[0], p[1]).nearest(w)))
+            .fold(f64::INFINITY, f64::min),
     }
-    .iter()
-    .zip(w)
-    .map(|(p, q)| (p - q).powi(2))
-    .sum::<f64>()
-    .sqrt()
 }
 
-/// カーソルの側(外へずらした方が近ければ真)と、その側へ距離 `d` ずらした形。
+/// カーソルの側(外へずらした方が近ければ真)と、その側へ距離 `d` ずらした形。どちらの側にも
+/// 作れず、側を決められなければ、作れない理由。
+///
 /// 側はカーソルまでの距離 `live` でずらした両方の写しを比べて決める(カーソルの側の写しは
 /// カーソルを通る)。打った距離で比べると、内へずらしすぎて裏返った写しが近く見えることがある。
+/// 片側しか作れなければ、その写しが元よりカーソルに近いかで決める(作れた側をカーソルの側と
+/// 見なさない)。どちらも作れなければ、距離を縮めて比べ直す。
 fn outward_near(
     st: &mut State,
     sketch: &Sketch,
@@ -265,33 +293,45 @@ fn outward_near(
     d: f64,
     live: f64,
     w: [f64; 2],
-) -> Option<(bool, Vec<Seg>)> {
+) -> Result<(bool, Vec<Seg>), &'static str> {
     let round = st.round;
-    let near = |out: bool, at: f64| -> Option<(f64, Vec<Seg>)> {
-        let (s, new) = made(sketch, sol, &st.chain, at, &format!("{at} mm"), out, round);
-        let shapes = segs(&s, &new);
-        let dist = shapes
-            .iter()
-            .map(|s| seg_distance(s, w))
-            .fold(f64::INFINITY, f64::min);
-        (!shapes.is_empty()).then_some((dist, shapes))
+    let copy = |out: bool, at: f64, tol: f64| -> Result<Vec<Seg>, &'static str> {
+        let value = format!("{at} mm");
+        let (s, new, why) = made(sketch, sol, &st.chain, at, &value, out, round);
+        let shapes = segs(&s, &new, tol);
+        if shapes.is_empty() {
+            return Err(why.unwrap_or(NO_SHAPE));
+        }
+        Ok(shapes)
     };
-    let probe = live.max(1e-3);
-    let out = match (near(true, probe), near(false, probe)) {
-        (Some(o), Some(i)) => o.0 <= i.0,
-        (Some(_), None) => true,
-        (None, Some(_)) => false,
-        (None, None) => return None,
+    let mut probe = live.max(MIN_PROBE);
+    let out = loop {
+        // カーソルが元の線の上なら、どちらの側も同じ近さになる。折れ線の粗さで側が振れないよう、
+        // この差までは外側とする
+        let tie = probe / 10.0;
+        let near = |out: bool| -> Result<f64, &'static str> {
+            Ok(copy(out, probe, CURVE_TOL.min(tie / 4.0))?
+                .iter()
+                .map(|s| seg_distance(s, w))
+                .fold(f64::INFINITY, f64::min))
+        };
+        match (near(true), near(false)) {
+            (Ok(o), Ok(i)) => break o <= i + tie,
+            (Ok(o), Err(_)) => break o <= live.max(probe) + tie,
+            (Err(_), Ok(i)) => break i > live.max(probe) + tie,
+            (Err(why), Err(_)) if probe <= MIN_PROBE => return Err(why),
+            (Err(_), Err(_)) => probe = (probe / 2.0).max(MIN_PROBE),
+        }
     };
     let key = (d * 1e4).round() as u64;
     let shapes = match &st.cache {
         Some((c, k, o, r, sh)) if *c == st.chain && *k == key && *o == out && *r == round => {
             sh.clone()
         }
-        _ => near(out, d).map(|n| n.1).unwrap_or_default(),
+        _ => copy(out, d, CURVE_TOL).unwrap_or_default(),
     };
     st.cache = Some((st.chain.clone(), key, out, round, shapes.clone()));
-    Some((out, shapes))
+    Ok((out, shapes))
 }
 
 /// 道具の操作。作ったスケッチを返す(作った後は道具を終え、選びを新しい線にする)。
@@ -363,8 +403,10 @@ pub(crate) fn interact(
     let (new, notice) = match mode {
         Mode::One => {
             let mut st = editor.offset.clone();
-            let out = outward_near(&mut st, sketch, sol, d, live, w).is_none_or(|(o, _)| o);
-            offset_sides(&mut s, &chain, d, &value, &[out], round)
+            match outward_near(&mut st, sketch, sol, d, live, w) {
+                Ok((out, _)) => offset_sides(&mut s, &chain, d, &value, &[out], round),
+                Err(why) => (vec![], Some(refused(why))),
+            }
         }
         Mode::Both => offset_sides(&mut s, &chain, d, &value, &[true, false], round),
         Mode::Symmetric => {
@@ -409,6 +451,10 @@ pub(crate) fn preview(
     let draw = |shapes: &[Seg]| {
         for s in shapes {
             match *s {
+                Seg::Poly(ref pts) => {
+                    let pts = pts.iter().map(|p| t.to_screen(*p)).collect();
+                    painter.add(egui::Shape::line(pts, stroke));
+                }
                 Seg::Line(a, b) => {
                     painter.line_segment([t.to_screen(a), t.to_screen(b)], stroke);
                 }
@@ -428,7 +474,7 @@ pub(crate) fn preview(
     match mode {
         Mode::One => {
             let mut st = editor.offset.clone();
-            if let Some((_, shapes)) = outward_near(&mut st, sketch, sol, d, live, w) {
+            if let Ok((_, shapes)) = outward_near(&mut st, sketch, sol, d, live, w) {
                 draw(&shapes);
             }
             editor.offset.cache = st.cache;
@@ -436,7 +482,7 @@ pub(crate) fn preview(
         Mode::Both | Mode::Symmetric => {
             let dd = if mode == Mode::Both { d } else { d / 2.0 };
             for out in [true, false] {
-                let (s, new) = made(
+                let (s, new, _) = made(
                     sketch,
                     sol,
                     &editor.offset.chain,
@@ -445,7 +491,7 @@ pub(crate) fn preview(
                     out,
                     editor.offset.round,
                 );
-                draw(&segs(&s, &new));
+                draw(&segs(&s, &new, CURVE_TOL));
             }
         }
     }
@@ -454,3 +500,7 @@ pub(crate) fn preview(
     painter.arrow(a, b - a, Stroke::new(1.2, stroke.color));
     Some((Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0), live))
 }
+
+#[cfg(test)]
+#[path = "offset_side_tests.rs"]
+mod side_tests;

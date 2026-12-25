@@ -547,9 +547,30 @@ impl Sketch {
             }
             return other;
         }
+        self.span_lengths(line);
         let to = self.add_point(at[0], at[1]);
         self.replace_line_end(line, corner, to);
         to
+    }
+
+    /// 線分 `line` の長さの寸法を、今の両端の点の距離の寸法に替える。角を丸める・落とすために端を
+    /// 縮める直前に呼び、寸法が元の角から角までを測り続けるようにする(縮めた線の長さを測ると、
+    /// 決めた外形がその分だけ伸びる)。番号・式・参照寸法の印・札の位置はそのまま残す。
+    pub(crate) fn span_lengths(&mut self, line: EntityId) {
+        let Some(Entity::Line { a, b, .. }) = self.entity(line).cloned() else {
+            return;
+        };
+        for c in &mut self.constraints {
+            if let K::Length { line: l, value } = &c.kind
+                && *l == line
+            {
+                c.kind = K::Distance {
+                    a,
+                    b,
+                    value: value.clone(),
+                };
+            }
+        }
     }
 
     /// 同じ円の上で端を共有する円弧をまとめる。寸法の番号と式は残して参照先だけ揃える。

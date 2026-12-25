@@ -701,6 +701,8 @@ mod face_projection_tests;
 #[cfg(test)]
 mod group_tests;
 #[cfg(test)]
+mod held_length_tests;
+#[cfg(test)]
 mod id_range_tests;
 #[cfg(test)]
 mod io_tests;
