@@ -686,7 +686,7 @@ impl Feature for Hole {
         let sol = Points::from_value(ctx.output(self.sketch, "points")?).ok_or_else(|| {
             EvalError::InvalidData(format!("{} はスケッチではありません", self.sketch))
         })?;
-        let target = body_of(ctx, self.target)?;
+        let target = kmb_cad::boolean_target(ctx, self.target)?;
         // 掘る向き: スケッチの平面から法線の逆向きが基本。形が平面の表側(法線の向き)にしか
         // なければ、表側へ掘る(下の面 z=0 のスケッチの点で、上にある板に穴をあける時など)。
         // 逆向きだけを掘ると、計算は通るのに何もない所を掘って穴が無い形になる
@@ -1059,7 +1059,11 @@ pub fn register(reg: &mut Registry) {
         .aliases("あな hole ザグリ 皿 ネジ穴 タップ")
         .role(kmb_interchange::role::kind::EDIT_FROM_FACE)
         // 面の上のスケッチなら、その面のボディに開ける(直前のボディでなく)
-        .field(Field::output("target", "対象", "body").follows("sketch"))
+        .field(
+            Field::output("target", "対象", "body")
+                .not_mesh()
+                .follows("sketch"),
+        )
         .field(Field::output("sketch", "点のスケッチ", "points"));
     for f in hole_fields() {
         d = d.field(f);

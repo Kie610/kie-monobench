@@ -7,6 +7,7 @@
 //! 2. アクティブな部品に入っている、見えていて目を開けているボディの最後。
 //! 3. 見えていて目を開けているボディの最後。
 //!
+//! 網のボディ(STL・3MF など)は結合も切り取りもできないので、どれでも数えない。
 //! 目で隠したボディは 2 と 3 で数えない。全部隠れていれば相手は無し(新しいボディを作る)。
 //! 目は作る時に相手を決めるのにだけ使い、文書には決めた相手を書く。形の計算は目を見ない。
 
@@ -25,7 +26,8 @@ pub fn default_body(
     reads: &[FeatureId],
     plane: Option<&Plane>,
 ) -> Option<FeatureId> {
-    let bodies = cx.visible_bodies();
+    let mut bodies = cx.visible_bodies();
+    bodies.retain(|(_, h)| !k::is_mesh(cx.kernel.as_ref(), *h));
     let eye = visibility::of(cx);
     let open: Vec<(FeatureId, ShapeHandle)> = bodies
         .iter()

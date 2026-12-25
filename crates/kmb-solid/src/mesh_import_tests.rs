@@ -25,12 +25,12 @@ fn shape(r: &kmb_core::RecomputeReport, id: FeatureId) -> kmb_core::ShapeHandle 
     };
     h
 }
-fn dir(label: &str) -> PathBuf {
+pub(super) fn dir(label: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("mesh-{label}-{}", std::process::id()));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
-fn import(
+pub(super) fn import(
     doc: &mut Document,
     k: &Arc<dyn Kernel>,
     path: &Path,
@@ -55,7 +55,7 @@ fn import(
     };
     doc.apply_edits(&label, edits).unwrap()
 }
-fn stl(path: &Path, reverse: bool) {
+pub(super) fn stl(path: &Path, reverse: bool) {
     let mut m = kmb_contract::kernel::mesh_cube();
     if reverse {
         for t in &mut m.triangles {

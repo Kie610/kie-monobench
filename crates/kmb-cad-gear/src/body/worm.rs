@@ -184,7 +184,7 @@ pub(super) fn apply(
     match (operation.boolean(), target) {
         (None, _) => Ok(tool),
         (Some(b), Some(t)) => {
-            let target = kmb_cad::body_of(ctx, t)?;
+            let target = kmb_cad::boolean_target(ctx, t)?;
             checked_boolean(ctx.kernel(), b, target, tool).map_err(kernel_err)
         }
         (Some(_), None) => Err(EvalError::InvalidData(

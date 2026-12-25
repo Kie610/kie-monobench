@@ -686,8 +686,14 @@ fn value_ui(
             let cands = features_with(ws, entry.id, slot);
             let cur = f.get(data).and_then(Json::as_u64).map(FeatureId);
             if cur.is_none() && newly_applies {
-                // 使い始めた欄が空なら、直前の候補を入れる
-                if let Some(last) = cands.last() {
+                // 使い始めた欄が空なら、直前の候補を入れる(網に使えない機能の欄なら、網でない物から)
+                let mesh = |id| match ws.output(id, slot) {
+                    Some(kmb_core::Value::Shape(h)) => {
+                        kmb_core::kernel::is_mesh(ws.cur.work.kernel().as_ref(), *h)
+                    }
+                    _ => false,
+                };
+                if let Some(last) = cands.iter().rev().find(|c| !(f.not_mesh && mesh(c.0))) {
                     f.set(data, Some(Json::from(last.0.0)));
                 }
             }

@@ -378,7 +378,7 @@ fn an_intersection_that_leaves_nothing_stops_and_keeps_the_body() {
 }
 
 // 確かめること: 道具をいくつも当てる交差で、当たらない道具があれば、その道具のボディの名前と
-// 入っている部品の名前を誤りの文で言う(当たった道具の名前は言わない)
+// 入っている部品の名前を誤りの文で全部言う(当たった道具の名前は言わない)
 #[test]
 fn an_intersection_that_misses_names_the_tool_body_and_its_component() {
     let k = TestKernel::new();
@@ -406,12 +406,14 @@ fn an_intersection_that_misses_names_the_tool_body_and_its_component() {
     let a = ext(&mut b, "a", 0.0);
     let hit = ext(&mut b, "当たる", 10.0);
     let miss = ext(&mut b, "外れる", 100.0);
+    let hit2 = ext(&mut b, "これも当たる", 5.0);
+    let miss2 = ext(&mut b, "これも外れる", 200.0);
     let last = b.feature(
         BOOLEAN,
         "共通",
         BooleanFeature {
             target: a,
-            tool: vec![hit, miss],
+            tool: vec![hit, miss, hit2, miss2],
             operation: Operation::Intersect,
             keep_tools: false,
         },
@@ -434,13 +436,55 @@ fn an_intersection_that_misses_names_the_tool_body_and_its_component() {
     match report.feature(last).unwrap() {
         FeatureStatus::Error { message } => {
             assert!(
-                message.contains("道具のボディ「ボディ3」(部品「ふた」)が対象に当たっていません"),
+                message.contains("道具のボディ「ボディ3」(部品「ふた」): 交差すると何も残りません"),
                 "{message}"
             );
-            assert!(!message.contains("ボディ2"), "{message}");
+            assert!(message.contains("道具のボディ「ボディ5」: "), "{message}");
+            for ok in ["ボディ2", "ボディ4"] {
+                assert!(!message.contains(ok), "{message}");
+            }
         }
         other => panic!("{other:?}"),
     }
+}
+
+// 確かめること: 切り取りの道具が対象を丸ごと消すなど、カーネルの側の失敗でも道具の名前を言う
+#[test]
+fn a_cut_that_fails_names_the_tool_body() {
+    let k = TestKernel::new();
+    let mut b = DocBuilder::new();
+    let mut block = |name: &str, x: f64, size: f64| {
+        let s = rect_sketch(&mut b, SketchPlane::Xy, x, x, size, size);
+        b.feature(
+            EXTRUDE,
+            name,
+            Extrude {
+                profile: Some(s),
+                distance: format!("{size} mm"),
+                direction: Direction::Symmetric,
+                ..Default::default()
+            },
+        )
+    };
+    let target = block("対象", 0.0, 10.0);
+    let part = block("一部を削る", 5.0, 8.0);
+    let all = block("丸ごと消す", -10.0, 40.0);
+    let last = b.feature(
+        BOOLEAN,
+        "切り取り",
+        BooleanFeature {
+            target,
+            tool: vec![part, all],
+            operation: Operation::Cut,
+            keep_tools: false,
+        },
+    );
+    let report = b.finish("消える切り取り").recompute(&registry(), &*k);
+    let Some(FeatureStatus::Error { message }) = report.feature(last) else {
+        panic!("{:?}", report.feature(last));
+    };
+    assert!(message.contains("道具のボディ「ボディ3」: "), "{message}");
+    assert!(!message.contains("ボディ2"), "{message}");
 }
 
 #[test]

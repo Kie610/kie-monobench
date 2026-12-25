@@ -102,6 +102,8 @@ mod lantern_face_gear_tests;
 #[cfg(test)]
 mod link_tests;
 mod mesh_import_tests;
+#[cfg(test)]
+mod mesh_target_tests;
 mod modify_tests;
 mod move_point_tests;
 mod moved_reference_tests;

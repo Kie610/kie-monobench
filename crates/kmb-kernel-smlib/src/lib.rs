@@ -2256,6 +2256,8 @@ impl Kernel for SmlibKernel {
 }
 
 #[cfg(test)]
+mod after_failure_tests;
+#[cfg(test)]
 mod extrude_fallback_tests {
     use super::*;
 

@@ -198,7 +198,16 @@ impl<'a> Context<'a> {
     /// 最後までの機能のうち、出力 `slot` を持つもの(古い順)。ボディと、並べる機能の形は、
     /// 今見えているもの(後ろの機能に使われていないもの)だけにする。途中の機能を並べると、
     /// そこから枝分かれした別のボディになるため。
+    /// [`crate::descriptor::NOT_MESH_BODY`] なら、見えているボディのうち網でない物。
     pub fn candidates(&self, slot: &str) -> Vec<u64> {
+        if slot == crate::descriptor::NOT_MESH_BODY {
+            return self
+                .visible_bodies()
+                .iter()
+                .filter(|b| !crate::kernel::is_mesh(self.kernel.as_ref(), b.1))
+                .map(|b| b.0.0)
+                .collect();
+        }
         if slot == "body" || slot == "recipe" {
             return self
                 .visible_bodies()
