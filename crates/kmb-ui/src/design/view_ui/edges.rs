@@ -24,7 +24,7 @@ impl Workspace {
 
     /// 面を明るくしない時か(辺を選ぶ手順の途中、面を選べない時、前のフレームでマウスの下が
     /// 頂点か辺だった時)。
-    pub(super) fn no_face_hover(&self) -> bool {
+    pub(crate) fn no_face_hover(&self) -> bool {
         match &self.cur.gesture {
             Some(g) => g.current().is_some_and(|h| {
                 matches!(h.gesture, kmb_core::Gesture::Edges)
@@ -45,7 +45,7 @@ impl Workspace {
 
     /// マウスの下の物(明るくする物)。手順の途中は辺を選ぶ手順の時だけ辺、選ぶ欄が受けている間は
     /// 欄の受ける頂点・辺、それ以外は選べる種類の物。
-    pub(super) fn hover_hit(&mut self, rect: Rect, pos: Pos2) -> Option<Hit> {
+    pub(crate) fn hover_hit(&mut self, rect: Rect, pos: Pos2) -> Option<Hit> {
         if let Some(g) = &self.cur.gesture {
             return match g.current() {
                 // 面も受ける辺の手順(フィレット・面取り)は面も明るくする
@@ -85,7 +85,8 @@ impl Workspace {
         self.hit_at(rect, pos, self.win.pick_filter)
     }
 
-    /// 選んだ辺と、マウスの近くの辺を太く描く。
+    /// 選んだ辺と、マウスの近くの辺を太く描く。選んだ辺にマウスが載っている時は、選んだ色のまま
+    /// もう一段太くする(薄い色を重ねると、選びが外れたように見える)。
     pub(super) fn draw_edges(&mut self, ui: &egui::Ui, rect: Rect, hover: Option<&Hit>) {
         let hover = match hover {
             Some(Hit::Edge(e)) => Some(e.clone()),
@@ -99,10 +100,16 @@ impl Workspace {
         let color = self.win.look.ws();
         let soft = crate::theme::mix(self.win.look.pal.panel, color, 0.6);
         let picked = self.shown_edges();
+        let hover_picked = hover.as_ref().is_some_and(|h| picked.contains(h));
         let lines = picked
             .iter()
-            .map(|e| (e, 3.0, color))
-            .chain(hover.iter().map(|e| (e, 2.5, soft)));
+            .map(|e| (e, if hover.as_ref() == Some(e) { 4.5 } else { 3.0 }, color))
+            .chain(
+                hover
+                    .iter()
+                    .filter(|_| !hover_picked)
+                    .map(|e| (e, 2.5, soft)),
+            );
         for (e, width, c) in lines {
             for (a, b) in view3d::edge_ends(&self.cur.edge_cache.1, e) {
                 let f32s = |p: [f64; 3]| p.map(|v| v as f32);
