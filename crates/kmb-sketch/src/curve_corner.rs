@@ -317,6 +317,7 @@ impl Sketch {
             self.replace_curve_keeping(arm.id, new, keep);
             return Some(new);
         }
+        self.span_lengths(arm.id);
         for e in &mut self.entities {
             if e.id() != arm.id {
                 continue;

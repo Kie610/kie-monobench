@@ -344,8 +344,10 @@ impl Sketch {
         let (p1, p2) = (add(c, scale(d1, d / n1)), add(c, scale(d2, d / n2)));
         let t1 = self.add_point(p1[0], p1[1]);
         let t2 = self.add_point(p2[0], p2[1]);
-        self.replace_line_end(l1, corner, t1);
-        self.replace_line_end(l2, corner, t2);
+        for (line, end) in [(l1, t1), (l2, t2)] {
+            self.span_lengths(line);
+            self.replace_line_end(line, corner, end);
+        }
         let cut = self.add_line(t1, t2);
         let c1 = self.add_line(corner, t1);
         let c2 = self.add_line(corner, t2);

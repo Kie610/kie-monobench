@@ -76,7 +76,7 @@ pub(crate) fn click_with_px(
     h.run();
 }
 
-fn hover(h: &mut Harness<'static, Workspace>, p: [f64; 2]) {
+pub(crate) fn hover(h: &mut Harness<'static, Workspace>, p: [f64; 2]) {
     move_to(h, p);
     h.run();
 }

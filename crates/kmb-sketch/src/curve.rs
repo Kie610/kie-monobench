@@ -127,6 +127,13 @@ impl Sketch {
         )
     }
 
+    /// 曲線 `id` を、保存されている座標で折れ線にする([`Sketch::curve_polyline`] と同じ取り方)。
+    /// 足したばかりで解いていない曲線の見本に使う。曲線でなければ `None`。
+    pub fn stored_polyline(&self, id: EntityId, tol: f64) -> Option<Vec<P2>> {
+        let pts = self.shape(id)?.polyline(tol.max(1e-6));
+        Some(pts.into_iter().map(|(_, p)| p).collect())
+    }
+
     /// 曲線 `id` の、点 `p` に最も近い所(点、その向きの単位ベクトル、距離)。解いた位置で測る。
     /// 吸着や、接する拘束の向きの予告に使う。曲線でなければ `None`。
     pub fn curve_closest(&self, sol: &Solution, id: EntityId, p: P2) -> Option<(P2, P2, f64)> {

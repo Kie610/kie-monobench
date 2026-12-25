@@ -186,7 +186,7 @@ fn dragging_a_rounded_rectangle_keeps_the_round_a_quarter() {
     let (mut s, p, arc) = rounded();
     // 幅と高さの寸法を外して、右上の角を引けるようにする
     s.constraints
-        .retain(|c| !matches!(c.kind, K::Length { .. }));
+        .retain(|c| !matches!(c.kind, K::Length { .. } | K::Distance { .. }));
     let v = values_of(&s);
     let mut last: Option<Solution> = None;
     for to in [[25.0, 10.0], [35.0, 10.0], [10.0, 10.0], [6.0, 10.0]] {
@@ -203,17 +203,6 @@ fn dragging_a_rounded_rectangle_keeps_the_round_a_quarter() {
         assert!((deg - 90.0).abs() < 1e-3, "{to:?}: 開き {deg}");
         last = Some(sol);
     }
-}
-
-/// 角 `first` から出る下の辺(丸めた後も始点は角 `first`)。
-fn bottom_line(s: &Sketch, first: EntityId) -> EntityId {
-    s.entities
-        .iter()
-        .find_map(|e| match e {
-            Entity::Line { id, a, .. } if *a == first => Some(*id),
-            _ => None,
-        })
-        .unwrap()
 }
 
 #[test]
@@ -240,12 +229,11 @@ fn mirroring_a_rounded_corner_keeps_the_round_a_quarter() {
         let deg = sweep_deg(&s, &sol, id);
         assert!((deg - 90.0).abs() < 1e-3, "{id}: 開き {deg}");
     }
-    // 写した後に幅を変えても、写した弧は裏返らない
-    let bottom = bottom_line(&s, p[0]);
+    // 写した後に幅を変えても、写した弧は裏返らない(丸めた辺の幅は、元の角どうしの距離で測る)
     let width = s
         .constraints
         .iter()
-        .find(|c| matches!(c.kind, K::Length { line, .. } if line == bottom))
+        .find(|c| matches!(c.kind, K::Distance { a, b, .. } if (a, b) == (p[0], p[1])))
         .unwrap()
         .id;
     set(&mut s, width, "30 mm");
@@ -254,5 +242,4 @@ fn mirroring_a_rounded_corner_keeps_the_round_a_quarter() {
         let deg = sweep_deg(&s, &sol, id);
         assert!((deg - 90.0).abs() < 1e-3, "幅 30: {id}: 開き {deg}");
     }
-    let _ = p;
 }
