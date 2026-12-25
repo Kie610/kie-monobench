@@ -90,6 +90,74 @@ fn a_script_imports_a_mesh_from_the_insert_menu_and_undoes_it() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// 網のボディを読み込んだ後で押し出しの演算を「新規ボディ」から「切り取り」に替えると、対象の欄は
+/// いちばん新しい網ではなく立体で埋まる。
+#[test]
+fn a_target_field_that_comes_into_use_is_not_filled_with_a_mesh() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use kmb_samples::sample::{DocBuilder, SketchBuilder};
+    let mut b = DocBuilder::new();
+    let mut square = |name: &str, size: f64| {
+        let mut s = SketchBuilder::new(kmb_sketch::SketchPlane::Xy);
+        let o = s.fixed_point(0.0, 0.0);
+        let mm = format!("{size} mm");
+        s.rectangle(o, &mm, &mm, [0.0, 0.0, size, size]);
+        b.feature(kmb_sketch::SKETCH, name, s.build())
+    };
+    let (base, tool) = (square("板の形", 20.0), square("道具の形", 5.0));
+    let plate = b.feature(
+        kmb_cad_extrude::EXTRUDE,
+        "板",
+        serde_json::json!({"profile": base.0, "distance": "10 mm", "operation": "new"}),
+    );
+    let dir = crate::tests::temp_dir("mesh-target");
+    let path = dir.join("triangle.stl");
+    std::fs::write(&path,b"solid mesh_plane\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid mesh_plane\n").unwrap();
+    let ws = Workspace::new(b.finish("板と網"), None, kmb_bundle::modules())
+        .with_dialogs(Box::new(ChosenMesh(path)));
+    let mut h = harness(ws);
+    let r = run(
+        &mut h,
+        "click \"挿入 ▾\"\nclick \"STL・3MF を読み込む…\"\nwait\nexpect \"mesh_plane\" exists",
+    );
+    assert!(r.ok, "{}", r.report());
+    std::fs::remove_dir_all(dir).unwrap();
+    h.state_mut().select(tool);
+    let id = h
+        .state_mut()
+        .run_action(kmb_cad_extrude::EXTRUDE_SKETCH)
+        .expect("押し出しを足せる");
+    let target = |h: &Harness<'static, Workspace>| {
+        let data = &h.state().document().data().feature(id).unwrap().data;
+        (data["operation"].clone(), data["target"].clone())
+    };
+    assert_eq!(target(&h), ("join".into(), plate.0.into()));
+    // 演算の一覧を開いて選ぶ(一覧の名前は今の値)
+    for (now, next) in [("結合", "新規ボディ"), ("新規ボディ", "切り取り")] {
+        let r = run(&mut h, "wait");
+        assert!(r.ok, "{}", r.report());
+        // 欄が見える所まで送ってから押す
+        for click in [false, true] {
+            let field = h
+                .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox))
+                .find(|n| n.accesskit_node().value().as_deref() == Some(now))
+                .expect("演算の欄");
+            if click {
+                field.click();
+            } else {
+                field.scroll_to_me();
+            }
+            for _ in 0..4 {
+                h.step();
+            }
+        }
+        assert!(egui::Popup::is_any_open(&h.ctx), "一覧が開いた");
+        let r = run(&mut h, &format!("click \"{next}\"\nwait"));
+        assert!(r.ok, "{}", r.report());
+    }
+    assert_eq!(target(&h), ("cut".into(), plate.0.into()));
+}
+
 /// 作業空間の一覧を人と同じに押して替えると、解析のボタンが出る。
 #[test]
 fn a_script_presses_buttons_by_their_names_like_a_person() {

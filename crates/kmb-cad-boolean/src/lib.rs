@@ -62,13 +62,25 @@ impl Feature for BooleanFeature {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
-        let first = body_of(ctx, self.target)?;
+        let ids: Vec<FeatureId> = std::iter::once(self.target)
+            .chain(self.tool.iter().copied())
+            .collect();
+        let shapes = boolean_bodies(ctx, &ids)?;
+        let first = shapes[0];
         let mut body = first;
         let b = self.operation.boolean().expect("inputs で確かめている");
-        for t in &self.tool {
-            let tool = body_of(ctx, *t)?;
-            body = checked_boolean_with(ctx.kernel(), b, body, tool, &tool_body_label(ctx, *t))
-                .map_err(kernel_err)?;
+        // 失敗した道具があっても残りを当てて、失敗した道具の名前を全部集める。形は 1 つでも失敗すれば
+        // 作らない(一部の道具だけを当てた形を黙って出さない)
+        let mut failed = Vec::new();
+        for (id, tool) in ids.iter().zip(&shapes).skip(1) {
+            match checked_boolean(ctx.kernel(), b, body, *tool) {
+                Ok(next) => body = next,
+                Err(e) if e.is_busy() => return Err(kernel_err(e)),
+                Err(e) => failed.push(format!("道具の{}: {e}", named_body(ctx, *id))),
+            }
+        }
+        if !failed.is_empty() {
+            return Err(EvalError::Kernel(failed.join(" / ")));
         }
         let mut out: Outputs = [("body".to_string(), Value::Shape(body))].into();
         if self.operation == Operation::Join
@@ -95,10 +107,12 @@ pub fn register(reg: &mut Registry) {
             .aliases("ぶーりあん boolean けつごう きりとり union subtract")
             .field(
                 Field::pick("target", "ターゲットボディ", &[RefKind::Body], 1, Some(1))
+                    .not_mesh()
                     .help("残すボディ。3D のビューでボディの面をクリックして選ぶ"),
             )
             .field(
                 Field::pick("tool", "ツールボディ", &[RefKind::Body], 1, None)
+                    .not_mesh()
                     .help("当てるボディ(いくつでも)。もう一度クリックすると外す"),
             )
             .field(Field::choice("operation", "演算", &OPERATIONS[1..]))

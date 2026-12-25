@@ -483,6 +483,12 @@ pub enum BodyKind {
     Mesh,
 }
 
+/// `shape` が三角形の網のボディか(足し引き・辺の丸めなど、面と辺の形が要る計算に使えない)。
+/// 種類が分からない時(ほかの計算がカーネルを使っているなど)は偽。
+pub fn is_mesh(kernel: &dyn Kernel, shape: ShapeHandle) -> bool {
+    matches!(kernel.body_kind(shape), Ok(BodyKind::Mesh))
+}
+
 /// 面の向きを基準に厚みを付ける側。両側は表裏へ半分ずつ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

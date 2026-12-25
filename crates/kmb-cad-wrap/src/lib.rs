@@ -288,7 +288,7 @@ pub fn register(reg: &mut Registry) {
             .hint(HINT)
             .aliases("まきつけ 巻きつけ wrap 浮き彫り 彫り込み エンボス 円筒 文字")
             .field(Field::output("profile", "輪郭", "profile"))
-            .field(Field::output("target", "対象", "body"))
+            .field(Field::output("target", "対象", "body").not_mesh())
             .field(Field::info("face", "円筒の面"))
             .field(Field::choice("kind", "種類", KINDS))
             .field(

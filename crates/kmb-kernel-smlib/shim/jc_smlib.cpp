@@ -96,6 +96,10 @@ int guarded(F&& f)
     try
     {
         ensure_context();
+        // SMLib のブーリアンは文脈に「結合の計算中」の印を付け、途中で失敗すると戻さずに帰る。文脈は
+        // プロセスに 1 つで使い回すので、どの道で抜けても入った時の値へ戻す(値は変えずに控えるだけ)
+        SmBoolean& flag = SmApiGetOrCreateContext()->GetDoingBooleanRef();
+        SmTemporaryChangeValue<SmBoolean> doing(flag, flag);
         f();
         g_error.clear();
         return 0;
@@ -895,6 +899,13 @@ static SmSurface* step_surface(const SmContext& ctx, const JcStepFace& f)
     default:
         throw Failure{"知らない曲面"};
     }
+}
+
+// 文脈に「結合の計算中」の印が付いているか(単体試験用)。
+extern "C" int jc_test_doing_boolean()
+{
+    ensure_context();
+    return SmApiGetOrCreateContext()->GetDoingBoolean() ? 1 : 0;
 }
 
 // 解析式で厚みの体積を確かめる、単体試験用の円筒・球の面。

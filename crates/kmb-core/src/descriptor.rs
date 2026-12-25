@@ -138,6 +138,9 @@ impl PartialEq for ChoiceIllustration {
     }
 }
 
+/// 候補を引く時の「網でないボディ」の名前([`crate::Context::candidates`])。機能の出力の名前ではない。
+pub const NOT_MESH_BODY: &str = "body(not mesh)";
+
 /// 設定欄の 1 つ。`key` はデータの中の場所で、`.` で区切って入れ子をたどる(例: `stock.margin_top`)。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Field {
@@ -190,6 +193,10 @@ pub struct Field {
     ///
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub origin_planes: bool,
+    /// 結合・切り取りなど、網のボディに使えない機能のボディの欄。相手を自動で決める時に、網のボディを
+    /// 候補から外す(自分で選んだ網は外さず、機能が名前を出して断る)。[`Field::not_mesh`]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_mesh: bool,
     /// 選択肢ごとの任意の説明図。保存するデータや欄の値には含めない。
     #[serde(skip)]
     pub illustration: Option<ChoiceIllustration>,
@@ -376,6 +383,7 @@ impl Field {
             unit: None,
             follows: None,
             origin_planes: false,
+            not_mesh: false,
             illustration: None,
         }
     }
@@ -401,6 +409,21 @@ impl Field {
         ORIGIN_PLANE_VALUES
             .iter()
             .position(|v| self.get(data).and_then(|x| x.as_str()) == Some(v))
+    }
+
+    /// 相手を自動で決める時に、網のボディを候補から外す([`Field::not_mesh`] の印)。
+    pub fn not_mesh(mut self) -> Self {
+        self.not_mesh = true;
+        self
+    }
+
+    /// 自動で埋める時に候補を引く出力の名前(網を外す欄は [`NOT_MESH_BODY`])。
+    fn candidate_slot<'a>(&self, slot: &'a str) -> &'a str {
+        if self.not_mesh && slot == "body" {
+            NOT_MESH_BODY
+        } else {
+            slot
+        }
     }
 
     /// 足す時に、欄 `key` の機能が読む機能でこの欄を埋める([`Field::follows`])。
@@ -1381,7 +1404,7 @@ impl Descriptor {
             if !f.applies(&data) || f.get(&data).is_some_and(|v| !v.is_null()) {
                 continue;
             }
-            let pick = candidates(slot)
+            let pick = candidates(f.candidate_slot(slot))
                 .into_iter()
                 .rev()
                 .find(|c| !used.contains(c))
@@ -1522,7 +1545,7 @@ impl Descriptor {
             let Some(other) = Field::info(key, "").get(data).and_then(|v| v.as_u64()) else {
                 continue;
             };
-            let cands = candidates(slot);
+            let cands = candidates(f.candidate_slot(slot));
             let Some(pick) = reads(other).into_iter().find(|r| cands.contains(r)) else {
                 continue;
             };
@@ -1571,7 +1594,7 @@ impl Descriptor {
                 auto.insert(0, f.key.clone());
             }
             while now.len() < *min {
-                let next = candidates(slot)
+                let next = candidates(f.candidate_slot(slot))
                     .into_iter()
                     .rev()
                     .map(|c| crate::Ref::Body(crate::FeatureId(c)))

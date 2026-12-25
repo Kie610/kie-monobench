@@ -1251,7 +1251,7 @@ pub fn register(reg: &mut Registry) {
             .icon("thread")
             .hint("円筒の面にメートル・ユニファイ・管用平行ねじを付ける。属性のみか、ねじ山の形を作るかを選べる")
             .aliases("ねじ ネジ thread タップ おねじ めねじ")
-            .field(Field::output("target", "対象", "body"))
+            .field(Field::output("target", "対象", "body").not_mesh())
             .field(Field::info("face", "円筒の面"))
             .field(
                 Field::text("size", "呼び")

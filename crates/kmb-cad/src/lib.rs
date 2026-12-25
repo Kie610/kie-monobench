@@ -54,7 +54,9 @@ pub fn solid(type_id: &str, label: &str) -> Descriptor {
 pub fn operation_fields() -> [Field; 2] {
     [
         Field::choice("operation", "演算", OPERATIONS),
-        Field::opt_output("target", "対象", "body").unless("operation", "new"),
+        Field::opt_output("target", "対象", "body")
+            .not_mesh()
+            .unless("operation", "new"),
     ]
 }
 
@@ -242,6 +244,34 @@ pub fn body_of(ctx: &EvalCtx<'_>, id: FeatureId) -> Result<ShapeHandle, EvalErro
             "{id} はボディではありません"
         ))),
     }
+}
+
+/// 結合・切り取り・交差に使うボディ(対象か道具)の形。網のボディが混じれば、黙って外さず、その
+/// ボディの名前を全部出して断る(三角形の網で、面と辺の形を持たないので足し引きできない)。
+pub fn boolean_bodies(ctx: &EvalCtx<'_>, ids: &[FeatureId]) -> Result<Vec<ShapeHandle>, EvalError> {
+    let shapes = ids
+        .iter()
+        .map(|id| body_of(ctx, *id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let meshes: Vec<String> = ids
+        .iter()
+        .zip(&shapes)
+        .filter(|(_, h)| kmb_core::kernel::is_mesh(ctx.kernel(), **h))
+        .map(|(id, _)| named_body(ctx, *id))
+        .collect();
+    if meshes.is_empty() {
+        return Ok(shapes);
+    }
+    Err(EvalError::InvalidData(format!(
+        "{}は網のボディ(STL・3MF などの三角形の網)なので、結合・切り取り・交差に使えません。\
+         立体のボディを選び直すか、同じ部品の STEP があれば読み込んで使ってください",
+        meshes.join("と")
+    )))
+}
+
+/// 結合・切り取り・交差の対象のボディ。[`boolean_bodies`] と同じに断る。
+pub fn boolean_target(ctx: &EvalCtx<'_>, id: FeatureId) -> Result<ShapeHandle, EvalError> {
+    Ok(boolean_bodies(ctx, &[id])?[0])
 }
 
 pub fn profile_from(ctx: &EvalCtx<'_>, id: FeatureId) -> Result<Profile, EvalError> {
@@ -939,23 +969,11 @@ pub fn checked_boolean(
     cur: ShapeHandle,
     tool: ShapeHandle,
 ) -> Result<ShapeHandle, kmb_core::KernelError> {
-    checked_boolean_with(kernel, op, cur, tool, "道具のボディ")
-}
-
-/// [`checked_boolean`] と同じ。交差が当たらない時の文で、道具を `tool_label` で指す
-/// (別のボディを道具にする機能が、そのボディと部品の名前を言うのに使う。[`tool_body_label`])。
-pub fn checked_boolean_with(
-    kernel: &dyn kmb_core::Kernel,
-    op: BooleanOp,
-    cur: ShapeHandle,
-    tool: ShapeHandle,
-    tool_label: &str,
-) -> Result<ShapeHandle, kmb_core::KernelError> {
     let out = kernel.boolean(op, cur, tool)?;
     if is_empty(kernel, out) && !is_empty(kernel, cur) {
         return Err(kmb_core::KernelError::Failed(match op {
             BooleanOp::Intersect => {
-                format!("交差すると何も残りません({tool_label}が対象に当たっていません)")
+                "交差すると何も残りません(道具のボディが対象に当たっていません)".into()
             }
             _ => "形の計算に失敗しました(結果が空になりました。重なりかけた面がないか見てください)"
                 .into(),
@@ -982,13 +1000,13 @@ pub fn checked_boolean_with(
     }
 }
 
-/// 道具にするボディ `body` を誤りの文で指す言い方: 「道具のボディ「ボディ3」」、部品に入って
-/// いれば「(部品「ふた」)」を添える。別の部品のボディを道具にして外れた時に、どれかが分かる。
-pub fn tool_body_label(ctx: &EvalCtx<'_>, body: FeatureId) -> String {
+/// ボディ `body` を誤りの文で指す言い方: 「ボディ「ボディ3」」、部品に入っていれば
+/// 「(部品「ふた」)」を添える。別の部品のボディで失敗した時に、どれかが分かる。
+pub fn named_body(ctx: &EvalCtx<'_>, body: FeatureId) -> String {
     let name = ctx.body_label(body);
     match ctx.component_label(body) {
-        Some(c) => format!("道具のボディ「{name}」(部品「{c}」)"),
-        None => format!("道具のボディ「{name}」"),
+        Some(c) => format!("ボディ「{name}」(部品「{c}」)"),
+        None => format!("ボディ「{name}」"),
     }
 }
 
@@ -1005,7 +1023,7 @@ pub fn finish(
     target: Option<FeatureId>,
 ) -> Result<Outputs, EvalError> {
     let target = match target {
-        Some(t) if recipe.operation() != Operation::New => Some(body_of(ctx, t)?),
+        Some(t) if recipe.operation() != Operation::New => Some(boolean_target(ctx, t)?),
         _ => None,
     };
     let body = apply_recipe(ctx, &recipe, target, &tag(ctx))?;

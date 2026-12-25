@@ -989,7 +989,7 @@ impl Feature for Extrude {
         // 平面ごとの道具を 1 つずつ効かせる(新しいボディなら足し合わせる)
         let op = self.operation;
         let mut body = match self.target {
-            Some(t) if op != Operation::New => Some(body_of(ctx, t)?),
+            Some(t) if op != Operation::New => Some(kmb_cad::boolean_target(ctx, t)?),
             _ => None,
         };
         let kernel = ctx.kernel();

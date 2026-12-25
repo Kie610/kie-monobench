@@ -1084,3 +1084,13 @@ pub fn test_curved_sheet(kind: i32, radius: f64) -> Result<Brep, String> {
     let code = unsafe { jc_test_curved_sheet(kind, radius, &mut out) };
     take(code, out)
 }
+
+/// カーネルの文脈に「結合の計算中」の印が付いているか。[`lock`] を持って呼ぶ。
+#[cfg(test)]
+pub fn test_doing_boolean() -> bool {
+    unsafe extern "C" {
+        fn jc_test_doing_boolean() -> i32;
+    }
+    // SAFETY: 引数は無く、プロセスに 1 つの文脈の印を読むだけ
+    unsafe { jc_test_doing_boolean() != 0 }
+}
