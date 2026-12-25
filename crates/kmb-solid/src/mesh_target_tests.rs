@@ -143,7 +143,7 @@ fn fields_filled_automatically_skip_mesh_bodies() {
 #[test]
 fn a_chosen_mesh_body_is_refused_by_name() {
     let k = kmb_bundle::kernel();
-    let (mut doc, solids, sketch, meshes) = design(&k, 2);
+    let (mut doc, _, sketch, meshes) = design(&k, 2);
     let cut = message(add(
         &k,
         &mut doc,
