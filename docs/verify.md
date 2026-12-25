@@ -479,7 +479,7 @@ G-code(`kmb gcode`)とシミュレーションの報告(`kmb sim`)を変えず�
 - 正式な版は、同じ回で GitHub のリリースを下書きで作り(題は「kieMonoBench <版>」、本文は `.github/release-notes.md` のひな型に版を埋めた物)、2 つの配る物と `SHA256SUMS.txt` を載せる。下書きを落とし直してハッシュを確かめてから、新しくできること・直したことの節を埋めて手で公開する。
 - GitHub の道具(`GITHUB_TOKEN`)で押したタグはほかの回を起こさないので、タグ付けから載せるまでを 1 回で行う。
 - 検査は取り込みの前の PR の回と毎晩の main の回(14 節)が済ませているので、ここでは流さない。組み立て済みの物と SMLib の C++ の結果は毎晩の main の回が残した物を使う。
-- **版を上げる時期**: policy.md「決めたこと」の「版の番号」に従う。前の版から増えた機能の断片は `git diff --name-only --diff-filter=A v<前の版>..origin/main -- docs/機能 | wc -l` で数える。パッチの版もマイナーの版も、次の「正式な版」と同じ手順で main から出す。
+- **版を上げる時期**: policy.md「決めたこと」の「版の番号」に従う。前の版から増えた機能の断片は `git -c core.quotepath=off diff --name-only --diff-filter=A v<前の版>..origin/main -- docs/機能 | grep -c '\.md$'` で数える(断片に貼った画像は数えない)。パッチの版もマイナーの版も、次の「正式な版」と同じ手順で main から出す。
 
 ## 16. PR を GitHub で取り込む
 
