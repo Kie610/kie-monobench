@@ -230,6 +230,57 @@ fn non_uniform_scale_turns_a_cylinder_into_an_elliptic_one() {
     );
 }
 
+/// 向きごとに違う倍率で大きさを変えた板の上面に、スケッチを描いてボスを立て、点に穴をあけられる。
+/// 板は 60×20×5 になる(30×20×10 を X だけ 2 倍、Z だけ半分)。
+#[test]
+fn a_non_uniformly_scaled_plate_takes_sketches_and_holes_on_its_faces() {
+    let k = TestKernel::new();
+    let mut b = DocBuilder::new();
+    let p = plate(&mut b);
+    let sc = b.feature(
+        SCALE,
+        "尺度",
+        json!({"body": p.0, "mode": "non_uniform", "x": "2", "y": "1", "z": "0.5"}),
+    );
+    let top = || SketchPlane::face(sc, format!("f{}:end", p.0));
+    let s = super::tests::rect_sketch(&mut b, top(), 5.0, 5.0, 10.0, 10.0);
+    let boss = b.feature(
+        EXTRUDE,
+        "ボス",
+        Extrude {
+            profile: Some(s),
+            distance: "3 mm".into(),
+            operation: Operation::Join,
+            target: Some(sc),
+            ..Default::default()
+        },
+    );
+    let mut hs = SketchBuilder::new(top());
+    let o = hs.fixed_point(0.0, 0.0);
+    let c = hs.point_from(o, "40 mm", "10 mm", [40.0, 10.0]);
+    let sk = b.feature(kmb_sketch::SKETCH, "穴の位置", hs.build());
+    b.feature(
+        HOLE,
+        "穴",
+        Hole {
+            points: vec![kmb_core::PointId(c.0)],
+            diameter: "6 mm".into(),
+            depth: Some("2 mm".into()),
+            ..Hole::new(boss, sk)
+        },
+    );
+    let mut doc = b.finish("不均一の尺度の面");
+    let v = bodies(&mut doc, &k);
+    let want = 6000.0 + 300.0 - std::f64::consts::PI * 9.0 * 2.0;
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(close(v[0].1, want, 1e-4), "{} と {want}", v[0].1);
+    let (lo, hi) = v[0].2;
+    assert!(
+        lo[2].abs() < 1e-6 && (hi[0] - 60.0).abs() < 1e-6 && (hi[2] - 8.0).abs() < 1e-6,
+        "{lo:?} {hi:?}"
+    );
+}
+
 #[test]
 fn offset_faces_widens_a_hole_and_keeps_the_face_name() {
     let k = TestKernel::new();
