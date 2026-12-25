@@ -454,6 +454,90 @@ SmTArray<SmFace*> faces_of(const SmBrep* b)
     return faces;
 }
 
+// 行列の 3 つの行が直交して同じ長さか(回転・鏡映と、どの向きにも同じ倍率だけの動き)。
+bool similar(const SmVector3d& x, const SmVector3d& y, const SmVector3d& z)
+{
+    const double xx = dot(x, x), eps = xx * 1e-12;
+    return std::fabs(dot(y, y) - xx) < eps && std::fabs(dot(z, z) - xx) < eps && std::fabs(dot(x, y)) < eps &&
+           std::fabs(dot(y, z)) < eps && std::fabs(dot(z, x)) < eps;
+}
+
+// 平らな面と、その平面(面の真ん中の点と法線)。
+struct FlatFace
+{
+    SmFace* face;
+    SmPoint3d on;
+    SmVector3d normal;
+};
+
+std::vector<FlatFace> flat_faces(const SmBrep* b)
+{
+    std::vector<FlatFace> flats;
+    const auto faces = faces_of(b);
+    for (ULONG i = 0; i < faces.GetSize(); ++i)
+    {
+        FlatFace f{faces[i], SmPoint3d(), SmVector3d()};
+        if (!planar_normal(f.face, f.normal))
+            continue;
+        if (f.face->GetSurface()->EvaluatePoint(f.face->GetUVDomain().GetMid(), f.on) == SM_SUCCESS)
+            flats.push_back(f);
+    }
+    return flats;
+}
+
+// 点 on を通り法線が normal の平面を、面がちょうど入る広さで作る。
+// 果ての無い平面(SmPlane の点と法線だけの作り方)にすると、面の内側の点を求める処理などが失敗する。
+SmPlane* plane_over(const SmFace* face, const SmPoint3d& on, const SmVector3d& normal)
+{
+    SmPoint3d lo, hi;
+    check(SmApiFaceBoundingBox(face, FALSE, lo, hi), "面の外形の箱");
+    // 法線からいちばん離れた座標軸を使って、面の中の直交する 2 方向を決める
+    const double ax = std::fabs(normal.x), ay = std::fabs(normal.y), az = std::fabs(normal.z);
+    const SmVector3d far = ax <= ay && ax <= az ? SmVector3d(1, 0, 0)
+                           : ay <= az           ? SmVector3d(0, 1, 0)
+                                                : SmVector3d(0, 0, 1);
+    const SmVector3d u = unit(cross(far, normal)), v = cross(normal, u);
+    double u0 = 0, u1 = 0, v0 = 0, v1 = 0;
+    for (int i = 0; i < 8; ++i)
+    {
+        const SmVector3d d((i & 1 ? hi.x : lo.x) - on.x, (i & 2 ? hi.y : lo.y) - on.y, (i & 4 ? hi.z : lo.z) - on.z);
+        const double du = dot(d, u), dv = dot(d, v);
+        u0 = i == 0 ? du : std::min(u0, du);
+        u1 = i == 0 ? du : std::max(u1, du);
+        v0 = i == 0 ? dv : std::min(v0, dv);
+        v1 = i == 0 ? dv : std::max(v1, dv);
+    }
+    const SmPoint3d corner(on.x + u.x * u0 + v.x * v0, on.y + u.y * u0 + v.y * v0, on.z + u.z * u0 + v.z * v0);
+    const SmContext* ctx = face->GetBrep()->GetContext();
+    return new (*ctx) SmPlane(corner, u, v, SmVector2d(u1 - u0, v1 - v0), SmExtent2d(0, 0, 1, 1), ctx);
+}
+
+// 行列 t(行ベクトルの約束)で動かした後の面の曲面を、t で動かした平面に置き換える。
+void restore_planes(SmBrep* b, const std::vector<FlatFace>& flats, const double t[4][4])
+{
+    const SmVector3d x(t[0][0], t[0][1], t[0][2]), y(t[1][0], t[1][1], t[1][2]), z(t[2][0], t[2][1], t[2][2]);
+    // 法線は逆行列の転置(の定数倍)で動く
+    const SmVector3d yz = cross(y, z), zx = cross(z, x), xy = cross(x, y);
+    for (const FlatFace& f : flats)
+    {
+        const SmVector3d& n = f.normal;
+        const SmPoint3d& p = f.on;
+        SmVector3d normal = unit(SmVector3d(yz.x * n.x + zx.x * n.y + xy.x * n.z, yz.y * n.x + zx.y * n.y + xy.y * n.z,
+                                            yz.z * n.x + zx.z * n.y + xy.z * n.z));
+        const SmPoint3d on(x.x * p.x + y.x * p.y + z.x * p.z + t[3][0], x.y * p.x + y.y * p.y + z.y * p.z + t[3][1],
+                           x.z * p.x + y.z * p.y + z.z * p.z + t[3][2]);
+        // 面の表裏は曲面の法線の向きで決まるので、置き換える前の曲面の向きにそろえる
+        const SmSurface* old = f.face->GetSurface();
+        SmVector3d current;
+        if (old->EvaluateNormal(f.face->GetUVDomain().GetMid(), TRUE, TRUE, current) != SM_SUCCESS)
+            throw Failure{"平らな面の向きを確かめられませんでした"};
+        if (dot(normal, current) < 0)
+            normal = SmVector3d(-normal.x, -normal.y, -normal.z);
+        if (b->ReplaceSurface(f.face, plane_over(f.face, on, normal), FALSE) != SM_SUCCESS)
+            throw Failure{"平らな面を平面に戻せませんでした"};
+    }
+}
+
 long face_index(const SmTArray<SmFace*>& faces, const SmFace* f)
 {
     for (ULONG i = 0; i < faces.GetSize(); ++i)
@@ -1144,9 +1228,13 @@ int jc_transform(JcBrep* brep, const double m[16])
         const bool rigid = std::fabs(dot(x, x) - 1) < 1e-12 && std::fabs(dot(y, y) - 1) < 1e-12 &&
                            std::fabs(dot(z, z) - 1) < 1e-12 && std::fabs(dot(x, y)) < 1e-12 &&
                            dot(cross(x, y), z) > 1 - 1e-12;
+        // 向きごとに倍率が違うと、SMLib は全部の曲面を NURBS に変え、平面も平面として返らなくなる。
+        // 平らな面は動かした後も平らなので、動かす前の平面を行列で動かして、平面に戻す
+        const std::vector<FlatFace> flats = similar(x, y, z) ? std::vector<FlatFace>() : flat_faces(B(brep));
         const SmStatus st = rigid ? B(brep)->Transform(placement(t), nullptr, TRUE) : B(brep)->Transform(t, TRUE);
         if (st != SM_SUCCESS)
             throw Failure{"移動に失敗しました"};
+        restore_planes(B(brep), flats, t);
     });
 }
 

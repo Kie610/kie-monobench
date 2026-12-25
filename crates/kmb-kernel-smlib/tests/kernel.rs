@@ -1026,3 +1026,72 @@ fn arc_edges_are_counted_once_per_shape() {
             .all(|c| !arcs.iter().any(|a| a.faces == c.faces))
     );
 }
+
+/// 向きごとに違う倍率で大きさを変えても、平らな面は平面のまま使える。
+/// 穴の空いた板を、軸にそろえた物と、どの軸にも傾けた物(面の中の直角が崩れる)で確かめる。
+/// - 平らな面の数・名前・外向きの法線・通る点が、式で動かした物と合う。穴の壁は平面にならない
+/// - 平らな面どうしの辺が全部見つかり、体積が倍率の積で変わる
+/// - 上の面をそのまま押し出して足せる
+#[test]
+fn flat_faces_stay_planes_after_a_non_uniform_scale() {
+    let k = kernel();
+    let (s, c) = 0.5f64.sin_cos();
+    let tilted = Plane {
+        origin: [5.0, -3.0, 2.0],
+        x_axis: [c * c, s, -c * s],
+        y_axis: [-s * c, c, s * s],
+    };
+    let factors = [2.0, 1.0, 0.4];
+    let at = [7.0, -4.0, 300.0];
+    let mut m = [[0.0; 4]; 4];
+    for i in 0..3 {
+        m[i][i] = factors[i];
+        m[i][3] = at[i];
+    }
+    m[3][3] = 1.0;
+    for (what, plane) in [("軸にそろえた板", Plane::XY), ("傾けた板", tilted)] {
+        let profile = Profile {
+            plane,
+            ..plate_profile()
+        };
+        let src = k.extrude(&profile, 0.0, 10.0, "f1").unwrap();
+        let h = k.transform(src, &m, "").unwrap();
+        let (before, after) = (k.faces(src).unwrap(), k.faces(h).unwrap());
+        assert_eq!(before.len(), after.len(), "{what}");
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(b.name, a.name, "{what}");
+            let Some(p) = b.planar else {
+                assert!(a.planar.is_none(), "{what}: {} が平面になった", a.name);
+                continue;
+            };
+            let got = a
+                .planar
+                .unwrap_or_else(|| panic!("{what}: {} が平面でない", a.name));
+            // 法線は逆行列の転置で動く
+            let want = normalize([0, 1, 2].map(|i| p.normal[i] / factors[i]));
+            assert!(
+                dot(got.normal, want) > 1.0 - 1e-12,
+                "{what}: {} の法線 {:?}、期待 {want:?}",
+                a.name,
+                got.normal
+            );
+            let on = [0, 1, 2].map(|i| p.point[i] * factors[i] + at[i]);
+            let off = dot(want, sub(got.point, on));
+            assert!(off.abs() < 1e-8, "{what}: {} が {off} ずれた", a.name);
+        }
+        assert_eq!(k.edges(h).unwrap().len(), 12, "{what}");
+        let (v0, v1) = (k.mass(src).unwrap().volume, k.mass(h).unwrap().volume);
+        assert!(close(v1, v0 * 0.8, 1e-6), "{what}: {v0} → {v1}");
+
+        let boss = k
+            .extrude_faces(h, &["f1:end".into()], 0.0, 3.0, "f2")
+            .unwrap();
+        let added = k.mass(boss).unwrap().volume;
+        let joined = k.boolean(BooleanOp::Union, h, boss).unwrap();
+        let v2 = k.mass(joined).unwrap().volume;
+        assert!(
+            added > 1.0 && close(v2, v1 + added, 1e-6),
+            "{what}: {v1} + {added} → {v2}"
+        );
+    }
+}
