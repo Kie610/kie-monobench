@@ -32,6 +32,8 @@ mod canvas_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
+mod edge_pick_tests;
+#[cfg(test)]
 mod extrude_tests;
 #[cfg(test)]
 mod feature_tests;
