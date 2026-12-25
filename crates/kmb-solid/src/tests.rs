@@ -1542,6 +1542,142 @@ fn two_sides_take_their_own_extent() {
     assert!(up.get("extent2").is_none());
 }
 
+/// 押し出しの矢印は形が伸びる側にだけ出て、「距離」の側は打った長さになる。片側を「すべて」にした時、
+/// 始まりの面をずらすために反対側へ余した分(1 mm 余り)は、矢印にも結合した形にも入らない。
+#[test]
+fn extrude_arrows_point_where_the_shape_grows() {
+    use kmb_cad::Extent::{All, Distance};
+    use kmb_cad_extrude::BackExtent;
+    let k = TestKernel::new();
+    let back_all = Some(BackExtent::All);
+    let back_by = Some(BackExtent::Distance);
+    // 高さ 10 の台(z 0〜10)に、z = `at` の平面から切り取る。矢印の先は表・裏の順(貫く側は無限大)
+    let through = f64::INFINITY;
+    let cases = [
+        // (平面, 向き, 表の範囲, 裏の範囲, 表の距離, 裏の距離, 矢印の先)
+        (
+            0.0,
+            Direction::TwoSides,
+            All,
+            back_by,
+            3.0,
+            0.5,
+            vec![through, -0.5],
+        ),
+        (
+            0.0,
+            Direction::TwoSides,
+            All,
+            back_by,
+            3.0,
+            0.0,
+            vec![through],
+        ),
+        (
+            10.0,
+            Direction::TwoSides,
+            Distance,
+            back_all,
+            0.5,
+            4.0,
+            vec![0.5, -through],
+        ),
+        (
+            10.0,
+            Direction::TwoSides,
+            All,
+            back_by,
+            3.0,
+            4.0,
+            vec![through, -4.0],
+        ),
+        (
+            5.0,
+            Direction::TwoSides,
+            All,
+            back_all,
+            3.0,
+            4.0,
+            vec![through, -through],
+        ),
+        (0.0, Direction::Normal, All, None, 3.0, 0.0, vec![through]),
+        (
+            10.0,
+            Direction::Reverse,
+            All,
+            None,
+            3.0,
+            0.0,
+            vec![-through],
+        ),
+    ];
+    for (at, direction, extent, extent2, d, d2, want) in cases {
+        let what = format!("z {at} {direction:?} {extent:?} {extent2:?} {d} {d2}");
+        let make = |operation| {
+            let mut b = DocBuilder::new();
+            let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 20.0, 20.0);
+            let block = extrude_with(
+                &mut b,
+                "台",
+                s,
+                "10 mm",
+                Direction::Normal,
+                None,
+                Distance,
+                Operation::New,
+                None,
+            );
+            let mut s = SketchBuilder::new(SketchPlane::Xy);
+            let o = s.fixed_point(0.0, 0.0);
+            let c = s.point_from(o, "5 mm", "5 mm", [5.0, 5.0]);
+            s.rectangle(c, "5 mm", "5 mm", [5.0, 5.0, 5.0, 5.0]);
+            let mut s = s.build();
+            s.offset = Some(format!("{at} mm"));
+            let s = b.feature(kmb_sketch::SKETCH, "輪郭", s);
+            let id = b.feature(
+                EXTRUDE,
+                "両側",
+                Extrude {
+                    profile: Some(s),
+                    distance: format!("{d} mm"),
+                    distance2: Some(format!("{d2} mm")),
+                    direction,
+                    extent,
+                    extent2,
+                    operation,
+                    target: Some(block),
+                    ..Default::default()
+                },
+            );
+            (b.finish("矢印"), id)
+        };
+        let (mut doc, id) = make(Operation::Cut);
+        let report = doc.recompute(&registry(), &*k);
+        let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(id) else {
+            panic!("{what}: {:?}", report.feature(id));
+        };
+        let p: kmb_core::ToolPreview =
+            kmb_core::Payload::from_value(&outputs[kmb_core::TOOL_PREVIEW]).unwrap();
+        let tips: Vec<f64> = p.arrows.iter().map(|[a, b]| b[2] - a[2]).collect();
+        assert_eq!(tips.len(), want.len(), "{what}: {tips:?}");
+        for (tip, w) in tips.iter().zip(&want) {
+            let ok = if w.is_infinite() {
+                // 貫く側は、台の先の面を越える
+                tip * w.signum() > if *w > 0.0 { 10.0 - at } else { at }
+            } else {
+                (tip - w).abs() < 1e-9
+            };
+            assert!(ok, "{what}: {tips:?} 正しくは {want:?}");
+        }
+        // 結合: 距離の側は、台の面から打った長さだけ出る(同じ平面で接する形は truck が苦手なので SMLib だけ)
+        if k.is_truck() || extent2 != back_by || d2 != 0.5 {
+            continue;
+        }
+        let m = final_mass(&mut make(Operation::Join).0, &k);
+        assert!(close(m.min[2], -0.5, 1e-6), "{what}: 下の端 {}", m.min[2]);
+    }
+}
+
 #[test]
 fn a_sketch_offset_from_its_plane_extrudes_from_there() {
     // XY から 5 mm 上に描いて 3 mm 押し出す

@@ -24,6 +24,7 @@
 - 出どころ: usd-brep 1.0.0(commit c9c5979)の `source/SMLib/src` のファイルを直した写し。ビルドでは同じ名前の元のファイルの代わりに、環境変数によらずいつも使う(`crates/smlib-sys/build.rs`)
 - 許諾: 元と同じ Apache License 2.0(`usd-brep/LICENSE`)。変えた所はファイルの先頭の説明と `kie-monobench patch` の印
 - `SmOffsetExecutive.cpp`: シェルで元の形に近すぎる面を消す時(`RemoveExcessFaces`)に、元の形と動かした面を結ぶ表から消した面を外す。外さないと、続く `PiecewiseMerge` が解放済みの面を読む。厚みが内接半径以上の閉じたシェル(10 の立方体を厚さ 5 で、など)で起き、Linux では読めてしまうので通るが、Windows では落ちる(0xc0000005)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `shell_thicker_than_the_inradius_is_refused` を流し、解放済みの読み込み(Invalid read)が出ないこと
+- `SmPrimitiveCreation.cpp`: 壁を傾けた押し出し(`CreateTaperExtrude`)で先のふたの面を作れなかった時に、どの辺の物にもなっていない曲線だけを消す。元は縁の曲線を全部消し、途中まで作った面の辺が持つ曲線を 2 度消していた。輪郭の細い所の壁が出会ったすぐ先の高さで起き、Linux でも落ちる(SIGSEGV)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `a_drafted_extrude_past_its_neck_says_where_it_closes` を流し、解放済みの読み書きが出ないこと
 - 外す時: 上流が同じ直しを入れた版に上げたら、写しを消す
 
 ## truck-shapeops/(truck のブーリアン)

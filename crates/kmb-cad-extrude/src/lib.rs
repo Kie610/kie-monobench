@@ -283,7 +283,8 @@ impl Extrude {
         ctx: &EvalCtx<'_>,
         profile: &kmb_core::Profile,
         warnings: &mut Vec<String>,
-    ) -> Result<((f64, f64), Option<StopPlane>), EvalError> {
+    ) -> Result<Reach, EvalError> {
+        let mut front_all = None;
         let ((from, to), stop) = match self.extent {
             Extent::Distance => ((0.0, self.front_distance(ctx)?), None),
             Extent::ToFace if self.to_face.is_none() => {
@@ -292,21 +293,28 @@ impl Extrude {
             }
             Extent::ToFace => self.range_to_face(ctx, profile)?,
             Extent::All => {
-                let s = self.span(ctx, profile, "範囲")?;
-                // 後ろにボディが無ければ後ろへも少し延ばす(range_all と同じ訳)
-                let lo = if s.lo >= -s.eps { -s.margin } else { 0.0 };
-                ((lo, s.hi.max(0.0) + s.margin), None)
+                let s = front_all.insert(self.span(ctx, profile, "範囲")?);
+                ((0.0, s.hi.max(0.0) + s.margin), None)
             }
         };
-        let (lo, hi) = match self.back_extent() {
-            BackExtent::Distance => (-self.back_distance(ctx)?, 0.0),
+        let mut back_all = None;
+        let back = match self.back_extent() {
+            BackExtent::Distance => -self.back_distance(ctx)?,
             BackExtent::All => {
-                let s = self.span(ctx, profile, "裏側の範囲")?;
-                let hi = if s.hi <= s.eps { s.margin } else { 0.0 };
-                (s.lo.min(0.0) - s.margin, hi)
+                let s = back_all.insert(self.span(ctx, profile, "裏側の範囲")?);
+                s.lo.min(0.0) - s.margin
             }
         };
-        Ok(((from.min(lo), to.max(hi)), stop))
+        let mut reach = Reach::new((from.min(back), to), stop);
+        // 「すべて」の反対側に伸びる分が無ければ、そちらへ少し余す。伸びる分があれば、始まりの面は
+        // もう輪郭の平面に無いので余さない(打った距離より長くしない)
+        if let Some(s) = front_all.filter(|_| reach.from == 0.0) {
+            reach.from = s.spare_behind();
+        }
+        if let Some(s) = back_all.filter(|_| reach.to == 0.0) {
+            reach.to = s.spare_ahead();
+        }
+        Ok(reach)
     }
 
     /// 「すべて」の範囲: 対象のボディの外形の箱を法線へ映した区間を、向きの先まで(少し余して)。
@@ -314,23 +322,21 @@ impl Extrude {
         &self,
         ctx: &EvalCtx<'_>,
         profile: &kmb_core::Profile,
-    ) -> Result<(f64, f64), EvalError> {
-        let Span {
-            lo: a,
-            hi: b,
-            margin,
-            eps,
-        } = self.span(ctx, profile, "範囲")?;
+    ) -> Result<Reach, EvalError> {
+        let s = self.span(ctx, profile, "範囲")?;
         let none = || EvalError::InvalidData("押し出す向きの先に対象のボディがありません".into());
-        // 平面の後ろにボディが無い時(面の上のスケッチ)は、後ろへも少し延ばす。始まりの面が
-        // ボディの面と重なるとカーネルによってはブーリアンに失敗するため(truck で実測)。
-        // 後ろにもボディがある時は延ばさない(後ろの材料まで削らないように)
         Ok(match self.direction {
-            Direction::Normal if b > eps => (if a >= -eps { -margin } else { 0.0 }, b + margin),
-            Direction::Reverse if a < -eps => (a - margin, if b <= eps { margin } else { 0.0 }),
+            Direction::Normal if s.hi > s.eps => Reach {
+                from: s.spare_behind(),
+                ..Reach::new((0.0, s.hi + s.margin), None)
+            },
+            Direction::Reverse if s.lo < -s.eps => Reach {
+                to: s.spare_ahead(),
+                ..Reach::new((s.lo - s.margin, 0.0), None)
+            },
             Direction::Normal | Direction::Reverse => return Err(none()),
             Direction::Symmetric | Direction::TwoSides => {
-                (a.min(0.0) - margin, b.max(0.0) + margin)
+                Reach::new((s.lo.min(0.0) - s.margin, s.hi.max(0.0) + s.margin), None)
             }
         })
     }
@@ -395,6 +401,49 @@ struct Span {
     hi: f64,
     margin: f64,
     eps: f64,
+}
+
+impl Span {
+    /// 表へ押し出す時に、裏へ余す所(0 以下)。平面の後ろにボディが無い時(面の上のスケッチ)だけ
+    /// 余す。始まりの面がボディの面と重なるとカーネルによってはブーリアンに失敗するため(truck で
+    /// 実測)。後ろにもボディがある時は、後ろの材料まで削らないように余さない。
+    fn spare_behind(&self) -> f64 {
+        if self.lo >= -self.eps {
+            -self.margin
+        } else {
+            0.0
+        }
+    }
+
+    /// 裏へ押し出す時に、表へ余す所(0 以上)。[`Self::spare_behind`] の逆の側。
+    fn spare_ahead(&self) -> f64 {
+        if self.hi <= self.eps {
+            self.margin
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 押し出す道具の範囲(輪郭の平面から法線の向きの距離、mm)。
+struct Reach {
+    from: f64,
+    to: f64,
+    /// 矢印の端(表側・裏側)。伸びない側は 0 で、ブーリアンのために余しただけの所は入れない
+    ends: [f64; 2],
+    stop: Option<StopPlane>,
+}
+
+impl Reach {
+    /// `from`〜`to` の両端がどちらも押し出しの端になる範囲。
+    fn new((from, to): (f64, f64), stop: Option<StopPlane>) -> Reach {
+        Reach {
+            from,
+            to,
+            ends: [to, from],
+            stop,
+        }
+    }
 }
 
 /// 「対象まで」の面がまだ無い間の注意。
@@ -827,23 +876,31 @@ impl Extrude {
             regions: profiles.iter().flat_map(|p| p.regions.clone()).collect(),
         };
         let mut notes = Vec::new();
-        let ((from, to), stop) = match self.extent {
+        let Reach {
+            from,
+            to,
+            ends,
+            stop,
+        } = match self.extent {
             _ if self.direction == Direction::TwoSides => {
                 self.range_two_sides(ctx, &profile, &mut notes)?
             }
-            Extent::Distance => (self.range(ctx)?, None),
-            Extent::All => (self.range_all(ctx, &profile)?, None),
+            Extent::Distance => Reach::new(self.range(ctx)?, None),
+            Extent::All => self.range_all(ctx, &profile)?,
             // 「対象まで」にした直後で面がまだ無い間は、距離のまま作る(形と道具の箱が消えないように)
             Extent::ToFace if self.to_face.is_none() => {
                 notes.push(NO_FACE_YET.into());
-                (self.range(ctx)?, None)
+                Reach::new(self.range(ctx)?, None)
             }
-            Extent::ToFace => self.range_to_face(ctx, &profile)?,
+            Extent::ToFace => {
+                let (range, stop) = self.range_to_face(ctx, &profile)?;
+                Reach::new(range, stop)
+            }
         };
         let loops = outline(&profile);
         let c = centroid(&profile);
         let n = profile.plane.normal();
-        let arrows = [to, from]
+        let arrows = ends
             .into_iter()
             .filter(|t| t.abs() > 1e-9)
             .map(|t| [c, [0, 1, 2].map(|i| c[i] + n[i] * t)])

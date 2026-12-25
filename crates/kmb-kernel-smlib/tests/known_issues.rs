@@ -366,6 +366,86 @@ fn extrude_a_profile_with_a_very_short_line() {
     }
 }
 
+/// 角の丸めと短い辺のある輪郭を、勾配を付けてその角が閉じる深さより深く切り取る。角は閉じた所から
+/// 先は 2 つの壁の角になって続き、除いた量は計算どおり。
+#[test]
+fn a_drafted_pocket_goes_on_past_the_depth_where_its_small_corners_close() {
+    let k = SmlibKernel::new();
+    let tan = 15f64.to_radians().tan();
+    // 40×30 の右下・右上・左上の角を、半径 1・2 の丸めと、角を 1 落とした短い辺にする
+    let pocket = ProfileLoop {
+        edges: vec![
+            line("e1", [0.0, 0.0], [39.0, 0.0]),
+            arc("a1", [39.0, 1.0], 1.0, -PI / 2.0, 0.0),
+            line("e2", [40.0, 1.0], [40.0, 28.0]),
+            arc("a2", [38.0, 28.0], 2.0, 0.0, PI / 2.0),
+            line("e3", [38.0, 30.0], [1.0, 30.0]),
+            line("e4", [1.0, 30.0], [0.0, 29.0]),
+            line("e5", [0.0, 29.0], [0.0, 0.0]),
+        ],
+    };
+    // 壁が t 寄った断面で、角の丸め・短い辺が四角の角から欠く面積を、深さで積分した量
+    let missing = |depth: f64| {
+        let end = depth * tan;
+        let round = |r: f64| (1.0 - PI / 4.0) * (r.powi(3) - (r - end).max(0.0).powi(3)) / 3.0;
+        // 45° の短い辺: 欠けの脚は 1 − (2 − √2) t で縮む
+        let s = 2.0 - 2f64.sqrt();
+        let chamfer = (1.0 - (1.0 - s * end).max(0.0).powi(3)) / (6.0 * s);
+        (round(1.0) + round(2.0) + chamfer) / tan
+    };
+    // 丸め 1 だけ閉じる・短い辺まで閉じる・丸め 2 まで全部閉じる深さ
+    for depth in [5.0, 7.0, 10.0] {
+        let block = cuboid(&k, [-5.0, -5.0, -12.0], [45.0, 35.0, 0.0], "f1");
+        let tool = k
+            .extrude_taper(
+                &on(Plane::XY, pocket.clone()),
+                -depth,
+                0.0,
+                15f64.to_radians(),
+                "f2",
+            )
+            .unwrap_or_else(|e| panic!("{depth}: {e}"));
+        let cut = k.boolean(BooleanOp::Subtract, block, tool).unwrap();
+        let removed = 50.0 * 40.0 * 12.0 - solid(&k, cut, 0);
+        let (w, h) = (40.0 - 2.0 * depth * tan, 30.0 - 2.0 * depth * tan);
+        let middle = (40.0 - depth * tan) * (30.0 - depth * tan);
+        let want = depth / 6.0 * (1200.0 + 4.0 * middle + w * h) - missing(depth);
+        assert!(close(removed, want, 1e-6), "{depth}: {removed} 理論 {want}");
+    }
+}
+
+/// 幅 2 のくびれでつながる 2 つの四角を、勾配 15 度で押し出す。くびれは 1/tan15° = 3.73 で閉じて
+/// 2 つに分かれるので、そこより高いと、閉じる所と高さと直し方を言って断る。閉じたすぐ先(3.74)では、
+/// カーネルが同じ曲線を 2 度消して落ちていた形。
+#[test]
+fn a_drafted_extrude_past_its_neck_says_where_it_closes() {
+    let k = SmlibKernel::new();
+    let neck = polygon(&[
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+        [20.0, 4.0],
+        [20.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 10.0],
+        [20.0, 10.0],
+        [20.0, 6.0],
+        [10.0, 6.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    let p = on(Plane::XY, neck);
+    let make = |h: f64, deg: f64| k.extrude_taper(&p, 0.0, h, deg.to_radians(), "f1");
+    solid(&k, make(3.73, 15.0).unwrap(), 0);
+    solid(&k, make(8.0, 7.1).unwrap(), 0);
+    for (h, angle) in [(3.740625, "14.9 度以下"), (8.0, "7.1 度以下")] {
+        let m = make(h, 15.0).unwrap_err().to_string();
+        for part in ["壁が途中で出会う", "5.0) のあたり", "3.73 mm 以下", angle] {
+            assert!(m.contains(part), "{h}: 「{part}」が無い: {m}");
+        }
+    }
+}
+
 // ---- 追加の 2: 黙って違う形になったり失敗したりする 14 の形 ----
 
 /// 小さな円柱(半径 1)を箱の縦の辺の上に置いて引く・共通部分を取る。

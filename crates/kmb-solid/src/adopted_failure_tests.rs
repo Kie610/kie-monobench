@@ -182,7 +182,7 @@ fn joining_a_tool_that_does_not_touch_the_body_warns() {
 }
 
 /// 10-25 k1: 輪郭の一部(幅 2 の細い腕)だけが深さの途中で閉じる勾配の切り取りは、SMLib が閉じて
-/// いない道具を作る。黙って何も削らずに通さず、理由を出して止める(直す前は削った体積 0 で通っていた)。
+/// いない道具を作る。黙って何も削らずに通さず、閉じる深さ(1/tan15° = 3.73)を言って止める。
 /// 腕の所で閉じた先を削らずに本体を底まで削る形は、壁の出会う所を求めて道具を組む作りが要る(残り)。
 #[test]
 fn a_drafted_cut_whose_narrow_arm_closes_stops_with_a_reason() {
@@ -235,7 +235,8 @@ fn a_drafted_cut_whose_narrow_arm_closes_stops_with_a_reason() {
     let report = doc.recompute(&registry(), &*k);
     let st = report.feature(cut).unwrap();
     assert!(
-        matches!(st, FeatureStatus::Error { message } if message.contains("細い所の壁が途中で出会う")),
+        matches!(st, FeatureStatus::Error { message }
+            if message.contains("細い所の壁が途中で出会う") && message.contains("3.73 mm 以下")),
         "{st:?}"
     );
 }

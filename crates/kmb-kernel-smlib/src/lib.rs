@@ -17,6 +17,7 @@
 //! [`SmlibKernel::with_step_import`] で渡した別のカーネル(組み立てでは truck)に任せ、その形は
 //! そのカーネルが持つ(網として表示・計測・加工に使える)。
 
+mod draft_close;
 mod ffi;
 mod iges_in;
 mod jets;
@@ -542,6 +543,29 @@ fn jc_plane(p: &k::Plane) -> JcPlane {
     }
 }
 
+/// 高さ `h`、テーパー角 `taper` の押し出しで、輪郭の細い所が途中で閉じる時の説明。壁の寄る量は
+/// 高さ × tan(角) なので、同じ高さまで作れる角度も分かる。勧める値は作れる側へ切り捨てる。
+fn narrow_part_closes(c: &draft_close::Closing, h: f64, taper: f64) -> String {
+    let reach = (c.reach * 100.0).floor() / 100.0;
+    let angle = (c.reach * taper.abs().tan() / h.abs()).atan().to_degrees();
+    let angle = (angle * 10.0).floor() / 10.0;
+    let mut fix = Vec::new();
+    if reach > 0.0 {
+        fix.push(format!("輪郭の平面からの距離を {reach:.2} mm 以下にする"));
+    }
+    if angle > 0.0 {
+        fix.push(format!("テーパー角を {angle:.1} 度以下にする"));
+    }
+    fix.push("その所の幅を広げる".into());
+    format!(
+        "テーパーの押し出しを作れません。輪郭の細い所の壁が途中で出会うためです(輪郭の座標 ({:.1}, {:.1}) のあたりが、輪郭の平面から {:.2} mm で閉じます)。{}と作れます",
+        c.at[0],
+        c.at[1],
+        c.reach,
+        fix.join("か、")
+    )
+}
+
 /// 輪郭を中継層の区間の並びにする。ループごとの区間の数も返す。
 fn segments(loops: &[&ProfileLoop]) -> (Vec<JcSegment>, Vec<u32>) {
     let mut segs = Vec::new();
@@ -991,16 +1015,28 @@ impl Kernel for SmlibKernel {
             if h.abs() < 1e-9 {
                 continue;
             }
-            let piece = ffi::extrude_taper(&jc_plane(&plane), &segs, &lens, h, &drafts, &holes)
-                .map_err(failed("テーパーの押し出し"))?;
+            let made = ffi::extrude_taper(&jc_plane(&plane), &segs, &lens, h, &drafts, &holes);
             // 輪郭の細い所(幅 2 の腕など)の壁が途中で出会うと、SMLib は成功と返して閉じていない
-            // 形を出す。そのまま切り取りに使うと何も削らずに通っていた(10-25 k1)
-            let (manifold, solids, _) = piece.check().map_err(failed("立体の検査"))?;
-            if !manifold || solids < 1 {
-                return Err(KernelError::Failed(
-                    "テーパーの押し出しが閉じた立体になりません(輪郭の細い所の壁が途中で出会う時に起きます。テーパー角か距離を小さくしてください)".into(),
-                ));
-            }
+            // 形を出すか、失敗する。閉じていない形をそのまま切り取りに使うと何も削らずに通る
+            let closed = match &made {
+                Ok(piece) => {
+                    let (manifold, solids, _) = piece.check().map_err(failed("立体の検査"))?;
+                    manifold && solids >= 1
+                }
+                Err(_) => false,
+            };
+            let piece = match made {
+                Ok(piece) if closed => piece,
+                made => {
+                    if let Some(c) = draft_close::closing(&plane, &loops, &drafts, h) {
+                        return Err(KernelError::Failed(narrow_part_closes(&c, h, taper)));
+                    }
+                    made.map_err(failed("テーパーの押し出し"))?;
+                    return Err(KernelError::Failed(
+                        "テーパーの押し出しが閉じた立体になりません(輪郭の細い所の壁が途中で出会う時に起きます。テーパー角か距離を小さくしてください)".into(),
+                    ));
+                }
+            };
             brep = Some(match brep {
                 None => piece,
                 Some(mut b) => {
