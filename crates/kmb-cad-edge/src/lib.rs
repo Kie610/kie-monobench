@@ -51,6 +51,8 @@ const PATCH_INSET: f64 = 0.002;
 const RUN_OUT_PROBE: f64 = 0.002;
 /// 収まる最大の値から引いておく量(mm)。面の幅いっぱいに丸めると面が消え、ブーリアンが失敗するため
 const FIT_MARGIN: f64 = 0.005;
+/// カーネルが丸められなかった時に、作れる大きさを探す回数の上限
+const TRIES: u32 = 7;
 /// 面の幅を測る、辺に沿った位置(辺の長さに対する割合)
 const SAMPLES: [f64; 9] = [0.02, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 0.98];
 
@@ -1213,15 +1215,40 @@ fn apply(
             }
             Err(kmb_core::KernelError::Unsupported(_)) => {}
             Err(err) => {
-                return Err(EvalError::Kernel(format!("辺を丸められません: {err}")));
+                let what = if kind.is_round() { "半径" } else { "距離" };
+                let make = |s: f64| {
+                    let (shapes, laws): (Vec<Shape>, Vec<_>) = shapes
+                        .iter()
+                        .zip(&laws)
+                        .map(|(shape, (law, size, g2))| {
+                            (
+                                shape.with_size(shape.size() * s),
+                                (scaled(law, s), size * s, *g2),
+                            )
+                        })
+                        .unzip();
+                    blend(kernel, body, &edges, &shapes, &laws, weight, &faces, &tag).is_ok()
+                };
+                let sizes: Vec<f64> = shapes.iter().map(|s| s.size()).collect();
+                // 弦の長さ・途中で変わる半径は、欄の値と半径が違うので割合で案内する
+                let hint = match works_at(&sizes, special, make) {
+                    Works::Size(v) => format!("{what} {} mm なら作れます", mm(v)),
+                    Works::Percent(p) => format!("大きさをどれも {p} % に下げると作れます"),
+                    Works::Unknown => "大きさを下げても作れませんでした。辺の途中や端が、穴の縁などに 1 点で触れていれば、少し離してください".into(),
+                };
+                return Err(EvalError::Kernel(format!(
+                    "辺を丸められません: {err}。{hint}"
+                )));
             }
         }
     }
-    // 辺の端が、同じ面の上の別の辺とへこんだ角や接する所で出会うなら、延ばしてから切る
+    // 辺の端が、同じ面の上の別の辺とへこんだ角や接する所で出会うなら、延ばしてから切る。
+    // 柱で削る丸め方の保存済みの文書は、形が変わらないように、選んでいない辺とも二等分の面で切る
+    let own = uneven.then_some(edges.as_slice());
     let clips: Vec<[Option<arc::Clip>; 2]> = edges
         .iter()
         .enumerate()
-        .map(|(i, e)| arc::clips(&faces, &all, e, shapes[i].size()))
+        .map(|(i, e)| arc::clips(&faces, &all, e, shapes[i].size(), own))
         .collect();
     let rank = stagger_ranks(&edges, &all, &clips);
     let mut cur = body;
@@ -1410,6 +1437,61 @@ fn stagger_ranks(
         }
     }
     (0..edges.len()).map(|i| root(&mut rank, i)).collect()
+}
+
+/// 途中で変わる半径を `s` 倍した決め方。
+fn scaled(law: &k::BlendLaw, s: f64) -> k::BlendLaw {
+    match law {
+        k::BlendLaw::Variable { start, radii } => k::BlendLaw::Variable {
+            start: *start,
+            radii: radii.iter().map(|&(at, r)| (at, r * s)).collect(),
+        },
+        l => l.clone(),
+    }
+}
+
+/// カーネルが丸められなかった時の案内([`works_at`])。どれも実際に作れた大きさ。
+#[derive(Debug, PartialEq)]
+enum Works {
+    /// どの辺もこの大きさ(mm)なら作れる
+    Size(f64),
+    /// 大きさの違う辺を、どれもこの割合(%)に下げると作れる
+    Percent(u32),
+    /// 探した範囲では作れない
+    Unknown,
+}
+
+/// 大きさ `sizes` の丸めが作れなかった時、同じ比で縮めて作れる最大に近い大きさを探す。`make(s)` は
+/// `s` 倍で作れるか、`percent` は大きさがそろっていても割合で答えるか。収まる最大は面の幅だけでは決まらない(短い切り欠き・先に付けた細い丸めで
+/// 終わる辺など)ので、作って確かめる。作れなかった形の計算を繰り返すので、回数は [`TRIES`] まで。
+fn works_at(sizes: &[f64], percent: bool, make: impl Fn(f64) -> bool) -> Works {
+    let Some(&top) = sizes.first() else {
+        return Works::Unknown;
+    };
+    let even = !percent && sizes.iter().all(|s| (s - top).abs() < 1e-9);
+    // 案内する値は、書いた桁のとおりに試す(0.01 mm 単位。大きさが違う時は 1 % 単位)
+    let (steps, unit) = if even {
+        ((top * 100.0).ceil() as u32, 0.01 / top)
+    } else {
+        (100, 0.01)
+    };
+    let (mut good, mut bad) = (0, steps);
+    for _ in 0..TRIES {
+        if bad - good <= 1 {
+            break;
+        }
+        let mid = good + (bad - good) / 2;
+        if make(f64::from(mid) * unit) {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    match good {
+        0 => Works::Unknown,
+        g if even => Works::Size(f64::from(g) / 100.0),
+        g => Works::Percent(g),
+    }
 }
 
 /// カーネルの丸めで、辺 `edges` をそれぞれの大きさ `shapes` で丸める(面取りする)。

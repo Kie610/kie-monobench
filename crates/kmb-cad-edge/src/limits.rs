@@ -137,51 +137,53 @@ fn face_width(
 /// 面の縁のうち、外側の輪(囲む面積が最も大きい輪)だけ。穴やポケットの縁(内側の輪)は
 /// 面の幅を狭めない(出っ張った辺の柱は穴の上を削っても形が変わらず、へこんだ辺の柱は
 /// 穴の上を埋めない。`shadow`)。縁の向きは三角形の向きのままなので、輪ごとの符号付き面積が求まる。
+///
+/// 穴の縁が外側の縁に 1 点で触れる所では、線が 4 本集まる。いちばん外へ曲がる線をたどって輪を分け、
+/// 触れた穴を外側の輪に混ぜない(混ぜると、面の幅が穴までの短い距離になる)。
 fn outer_loop(
     border: &[([f64; 2], [f64; 2])],
     key: impl Fn([f64; 2]) -> (i64, i64),
 ) -> Vec<([f64; 2], [f64; 2])> {
     use std::collections::HashMap;
-    // 端点のつながりで輪に分ける(union-find)
-    let mut ids: HashMap<(i64, i64), usize> = HashMap::new();
-    let mut parent: Vec<usize> = Vec::new();
-    let mut id = |p: [f64; 2], parent: &mut Vec<usize>| {
-        *ids.entry(key(p)).or_insert_with(|| {
-            parent.push(parent.len());
-            parent.len() - 1
-        })
-    };
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    let ends: Vec<(usize, usize)> = border
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let total: f64 = border.iter().map(|&(a, b)| cross(a, b)).sum();
+    // 面の中身が線の左になる向きにそろえる
+    let border: Vec<_> = border
         .iter()
-        .map(|&(a, b)| (id(a, &mut parent), id(b, &mut parent)))
+        .map(|&(a, b)| if total < 0.0 { (b, a) } else { (a, b) })
         .collect();
-    for &(a, b) in &ends {
-        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-        parent[ra] = rb;
+    let mut from: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, (a, _)) in border.iter().enumerate() {
+        from.entry(key(*a)).or_default().push(i);
     }
-    let mut area: HashMap<usize, f64> = HashMap::new();
-    let roots: Vec<usize> = ends.iter().map(|&(a, _)| find(&mut parent, a)).collect();
-    for (&(a, b), r) in border.iter().zip(&roots) {
-        *area.entry(*r).or_default() += a[0] * b[1] - a[1] * b[0];
-    }
-    let Some(outer) = area
-        .iter()
-        .max_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))
-        .map(|(r, _)| *r)
-    else {
-        return vec![];
+    let dir = |i: usize| {
+        let (a, b) = border[i];
+        [b[0] - a[0], b[1] - a[1]]
     };
-    border
-        .iter()
-        .zip(&roots)
-        .filter(|(_, r)| **r == outer)
-        .map(|(s, _)| *s)
-        .collect()
+    let mut used = vec![false; border.len()];
+    let mut best: (f64, Vec<usize>) = (0.0, vec![]);
+    for start in 0..border.len() {
+        let (mut path, mut area, mut next) = (vec![], 0.0, Some(start));
+        while let Some(i) = next.filter(|&i| !used[i]) {
+            used[i] = true;
+            path.push(i);
+            area += cross(border[i].0, border[i].1);
+            // 左へ曲がる角(−π〜π)がいちばん小さい線。来た道へ戻る線は最後に選ぶ
+            let d = dir(i);
+            let turn = |j: usize| {
+                let e = dir(j);
+                cross(d, e).atan2(d[0] * e[0] + d[1] * e[1])
+            };
+            // たどった線も候補に入れる(輪を閉じた所が触れた点でも、そこで止まって穴へ移らない)
+            next = from.get(&key(border[i].1)).and_then(|js| {
+                js.iter()
+                    .copied()
+                    .min_by(|&x, &y| turn(x).total_cmp(&turn(y)))
+            });
+        }
+        if area > best.0 {
+            best = (area, path);
+        }
+    }
+    best.1.into_iter().map(|i| border[i]).collect()
 }
