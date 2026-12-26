@@ -153,7 +153,8 @@ int jc_delete_fillet_faces(const JcBrep* brep, const size_t* faces, size_t count
  * (points[(iu * count_v + iv) * 4 + 0..3] が x, y, z, 重み)、ノットは端を含む全部
  * (count + degree + 1 個)。面にはタグ tag を付ける。caps の 1 番目の印(1)なら u の最小の
  * 境目の線を、2 番目の印(2)なら最大の境目の線を、端の平らな面の輪郭に使う
- * (始まりの面のタグは start_tag、終わりは end_tag)。面を縫って閉じた立体にならなければ断る。 */
+ * (始まりの面のタグは start_tag、終わりは end_tag)。3 番目の印(4)なら、面積の無い面として張らずに
+ * 端の境目の線だけを使う(続く断面が辺で接する所)。面を縫って閉じた立体にならなければ断る。 */
 typedef struct JcPatch {
     uint32_t degree_u, degree_v;
     uint32_t count_u, count_v;

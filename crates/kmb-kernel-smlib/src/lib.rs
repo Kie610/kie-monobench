@@ -452,6 +452,22 @@ impl SmlibKernel {
         self.lock().put(brep, names)
     }
 
+    /// 張った立体が、裏返っていない(体積が正の)物か確かめる。面が自分と交わって表裏が打ち消し合う形も、
+    /// カーネルは閉じた立体として返す。
+    fn not_inside_out(
+        &self,
+        h: ShapeHandle,
+        what: &'static str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let v = self.volume(h)?;
+        if v > 1e-9 {
+            return Ok(h);
+        }
+        Err(KernelError::Failed(format!(
+            "{what}の面が自分と交わり、中身のある立体になりません(輪郭や断面の位置と向きを確かめてください)"
+        )))
+    }
+
     /// STEP を自前で読み、SMLib の面で閉じた立体に組む(M56)。面の名前は `step{殻}:f{面}`。
     fn import_step_solid(&self, step: &str) -> Result<ShapeHandle, String> {
         let model = step_in::read(step)?;
@@ -1185,7 +1201,8 @@ impl Kernel for SmlibKernel {
     ) -> Result<ShapeHandle, KernelError> {
         let surfaces =
             skin::sweep(profile, path, twist, scale, tag).map_err(KernelError::Failed)?;
-        self.skin_solid(surfaces, tag, "スイープ")
+        let h = self.skin_solid(surfaces, tag, "スイープ")?;
+        self.not_inside_out(h, "スイープ")
     }
 
     fn wrap_solid(
@@ -1254,7 +1271,7 @@ impl Kernel for SmlibKernel {
             let tool = self.skin_solid(surfaces, &format!("{tag}:hole{}", j + 1), "ロフトの穴")?;
             h = self.boolean(BooleanOp::Subtract, h, tool)?;
         }
-        Ok(h)
+        self.not_inside_out(h, "ロフト")
     }
 
     fn loft_to_point(

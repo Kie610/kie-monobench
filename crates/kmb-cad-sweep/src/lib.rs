@@ -12,6 +12,7 @@ use kmb_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+mod start;
 mod walls;
 
 pub const SWEEP: &str = "solid.sweep@1";
@@ -149,7 +150,8 @@ fn profile_inputs(profile: FeatureId, regions: &[String]) -> Vec<InputRef> {
 }
 
 /// 輪郭を経路に沿って動かす。例: `{"profile": 1, "path": {"sketch": 2, "entity": 5}}`。
-/// 経路の端の 1 つは輪郭の平面の上に置く(どちらの端でもよい)。輪郭は経路の曲がりに合わせて回り、
+/// 経路の端の 1 つは輪郭の平面の上に置く(どちらの端でもよい。閉じた経路は、輪郭の平面を横切ればよい)。
+/// 経路は輪郭にいちばん近い所から始まる。輪郭は経路の曲がりに合わせて回り、
 /// 直線どうしの角では角の二等分の平面で継ぐ。`twist`(角度の式)は終わりまでに輪郭を経路のまわりに
 /// 回す角度、`scale`(倍率の式)は終わりの輪郭の大きさで、どちらも経路の長さに比べて一様に効く
 /// (経路から離した円をねじればコイル、倍率を変えれば先の細い管)。
@@ -249,6 +251,7 @@ impl Feature for Sweep {
                 )
             })?
             .resolve(ctx, "経路")?;
+        let path = start::at_profile(&profile, &path);
         let (twist, scale) = self.shape(ctx)?;
         // 行きと帰りの壁が交わる形は、カーネルが交わった面のまま返すので作る前に断る
         if let Some(why) = walls::crossing(&profile, &path, twist, scale) {
