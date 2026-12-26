@@ -713,7 +713,7 @@ fn split_on_axis(lp: &ProfileLoop, on_axis: &dyn Fn(P2) -> bool) -> Vec<ProfileL
 /// 回した形の始まりと終わりの面がほとんど重なるとみなす、いちばん広い所での間(mm)。
 const THIN_SWEEP: f64 = 0.02;
 /// 同じく、0 度か 360 度までの角度(rad)。軸から遠い輪郭は、間が広くてもこの角度より近いと閉じない。
-const THIN_ANGLE: f64 = 1e-4;
+const THIN_ANGLE: f64 = 1e-3;
 
 /// 閉じた立体を 1 つ以上囲む形か。
 fn is_closed_solid(brep: &ffi::Brep) -> Result<bool, KernelError> {
@@ -1190,6 +1190,26 @@ impl Kernel for SmlibKernel {
         }
         let (segs, lens) = segments(&parts.iter().collect::<Vec<_>>());
         let _g = ffi::lock()?;
+        // 始まりと終わりの面がほとんど重なる角度では、SMLib は失敗するか、成功と返して閉じていない
+        // 形(体積が 0 や負)を出す。角が線で触れ合う輪郭も閉じた立体と数えないので、重なる時だけ見る
+        let reach = pts
+            .iter()
+            .map(|p| k::dot(k::sub(*p, axis_origin), u))
+            .fold(0.0, f64::max);
+        let short = angle.min(std::f64::consts::TAU - angle);
+        let gap = short * reach;
+        let thin = !full && (gap < THIN_SWEEP || short < THIN_ANGLE);
+        let too_thin = || {
+            KernelError::Failed(format!(
+                "{:.6} 度の回転は閉じた立体になりません(始まりと終わりの面の間が、いちばん広い所でも {gap:.6} mm です。0 度や 360 度からもう少し離すか、一周なら 360 度にしてください)",
+                angle.to_degrees()
+            ))
+        };
+        // 穴や 2 つ目の領域はループごとの形の足し引きで作る。ほとんど重なる面の足し引きは SMLib が
+        // 無効な指し先を読んで落ちることがあるので、渡さない
+        if thin && parts.len() > 1 {
+            return Err(too_thin());
+        }
         let made = ffi::revolve(
             &jc_plane(&plane),
             &segs,
@@ -1204,24 +1224,13 @@ impl Kernel for SmlibKernel {
                 "輪郭の丸い所が回転軸に 1 点で触れているので、一周しない角度では作れません(輪郭を軸から少し離すか、360 度にしてください)".into(),
             ));
         }
-        // 始まりと終わりの面がほとんど重なる角度では、SMLib は失敗するか、成功と返して閉じていない
-        // 形(体積が 0 や負)を出す。角が線で触れ合う輪郭も閉じた立体と数えないので、重なる時だけ見る
-        let reach = pts
-            .iter()
-            .map(|p| k::dot(k::sub(*p, axis_origin), u))
-            .fold(0.0, f64::max);
-        let short = angle.min(std::f64::consts::TAU - angle);
-        let gap = short * reach;
-        if !full && (gap < THIN_SWEEP || short < THIN_ANGLE) {
+        if thin {
             let closed = match &made {
                 Ok(b) => is_closed_solid(b)?,
                 Err(_) => false,
             };
             if !closed {
-                return Err(KernelError::Failed(format!(
-                    "{:.6} 度の回転は閉じた立体になりません(始まりと終わりの面の間が、いちばん広い所でも {gap:.6} mm です。0 度や 360 度からもう少し離すか、一周なら 360 度にしてください)",
-                    angle.to_degrees()
-                )));
+                return Err(too_thin());
             }
         }
         let brep = made.map_err(failed("回転"))?;

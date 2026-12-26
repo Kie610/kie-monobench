@@ -811,6 +811,18 @@ int jc_revolve(const JcPlane* plane, const JcSegment* segments, const uint32_t* 
         }
         if (!result)
             throw Failure{"閉じた輪郭がありません"};
+        // 軸から離れた小さい輪郭をわずかな角度だけ回すと、平らな面の範囲が面よりずっと広く、面の
+        // 内側の点を探す処理が面を見つけられない。見つからない面だけ、範囲を縁の輪に合わせる
+        const SmTArray<SmFace*> faces = faces_of(result.get());
+        for (ULONG i = 0; i < faces.GetSize(); ++i)
+        {
+            SmPoint3d inside;
+            if (SmApiFaceInternalPoint(faces[i], inside) == SM_SUCCESS)
+                continue;
+            SmExtent2d dom;
+            if (faces[i]->CalculateUVDomainFromUVTrimCurves(dom, TRUE) == SM_SUCCESS)
+                faces[i]->SetUVDomain(dom);
+        }
         *out = J(result.release());
     });
 }

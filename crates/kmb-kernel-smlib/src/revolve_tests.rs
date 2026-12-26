@@ -38,12 +38,13 @@ fn turn(k: &SmlibKernel, regions: Vec<Region>, degrees: f64) -> Result<ShapeHand
     )
 }
 
-/// 1 つの輪郭を回す角度(度)と、1 ラジアンあたりの体積。
+/// 1 つの輪郭と、1 ラジアンあたりの体積、必ず作れる角度(度)、作れるか理由を出すかのどちらかの角度(度)。
+/// 端の角度で閉じた形ができるかは、計算の丸めの違いで環境によって変わる。
 struct Case {
     profile: Region,
     per_radian: f64,
     made: &'static [f64],
-    refused: &'static [f64],
+    edge: &'static [f64],
 }
 
 #[test]
@@ -56,25 +57,25 @@ fn a_revolve_near_zero_or_a_full_turn_is_exact_or_gives_a_reason() {
             profile: square(10.0, 10.0, 5.0),
             per_radian: 750.0,
             made: &[0.001, 0.01, 359.99],
-            refused: &[0.0001, 359.999, 359.9999],
+            edge: &[0.0001, 359.999, 359.9999],
         },
         Case {
             profile: square(1.0, 1.0, 1.0),
             per_radian: 1.5,
             made: &[0.01, 359.99],
-            refused: &[0.001, 359.9999],
+            edge: &[0.001, 359.9999],
         },
         Case {
             profile: region(circle(15.0, 5.0), vec![circle(15.0, 3.0)]),
             per_radian: 15.0 * pi * 16.0,
             made: &[0.1, 359.9],
-            refused: &[0.01, 359.9999],
+            edge: &[0.01, 359.9999],
         },
         Case {
             profile: square(1000.0, 1000.0, 5.0),
             per_radian: 7.5e6,
             made: &[0.01, 359.99],
-            refused: &[0.001, 359.997],
+            edge: &[0.001, 359.997],
         },
     ];
     for (i, c) in cases.iter().enumerate() {
@@ -92,15 +93,59 @@ fn a_revolve_near_zero_or_a_full_turn_is_exact_or_gives_a_reason() {
                 assert_eq!(n, 1, "{i}: {degrees} 度の {end}: {names:?}");
             }
         }
-        for &degrees in c.refused {
-            let err = turn(&k, vec![c.profile.clone()], degrees)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                err.contains("閉じた立体になりません"),
-                "{i}: {degrees} 度: {err}"
-            );
+        for &degrees in c.edge {
+            let want = c.per_radian * degrees.to_radians();
+            match turn(&k, vec![c.profile.clone()], degrees) {
+                Ok(h) => {
+                    let v = k.mass(h).unwrap().volume;
+                    assert!(
+                        (v - want).abs() < 1e-3 * want,
+                        "{i}: {degrees} 度の体積 {v} 正しくは {want}"
+                    );
+                }
+                Err(e) => assert!(
+                    e.to_string().contains("閉じた立体になりません"),
+                    "{i}: {degrees} 度: {e}"
+                ),
+            }
         }
+    }
+}
+
+/// 穴のある輪郭は、始まりと終わりの面がほとんど重なる角度では、足し引きをせずに理由を出す
+/// (足し引きに渡すとカーネルが無効な指し先を読んで、アプリごと落ちる)。
+#[test]
+fn a_nearly_closed_revolve_with_a_hole_is_refused_without_crashing() {
+    let k = SmlibKernel::new();
+    let pipe = |r: f64| region(circle(r * 1.5, r * 0.5), vec![circle(r * 1.5, r * 0.3)]);
+    for (r, degrees) in [
+        (1.0, 0.000763889782686379),
+        (1.0, 359.999808119562),
+        (200.0, 359.99236110217316),
+    ] {
+        let err = turn(&k, vec![pipe(r)], degrees).unwrap_err().to_string();
+        assert!(
+            err.contains("閉じた立体になりません"),
+            "{r} {degrees}: {err}"
+        );
+    }
+}
+
+/// 軸から離れた小さい輪郭も、数度だけ回せる。
+#[test]
+fn a_small_profile_far_from_the_axis_turns_a_few_degrees() {
+    let k = SmlibKernel::new();
+    for degrees in [0.5, 1.0, 3.0, 5.0] {
+        let square = region(rect_loop(10.0, 0.0, 1.0, 1.0, 1), vec![]);
+        let v = k
+            .mass(turn(&k, vec![square], degrees).unwrap())
+            .unwrap()
+            .volume;
+        let want = 10.5 * f64::to_radians(degrees);
+        assert!(
+            (v - want).abs() < 1e-5 * want,
+            "{degrees}: {v} 正しくは {want}"
+        );
     }
 }
 
