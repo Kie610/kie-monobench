@@ -121,10 +121,11 @@ int jc_extrude_taper(const JcPlane* plane, const JcSegment* segments, const uint
                      size_t loop_count, double height, const double* drafts, const int32_t* holes,
                      JcBrep** out);
 
-/* 輪郭を軸まわりに angle ラジアン回す。輪郭のループごとに回して足し引きする。 */
+/* 輪郭を軸まわりに angle ラジアン回す。輪郭のループごとに回し、holes[i] が 0 でなければ(穴)引き、
+ * 0 なら足す。 */
 int jc_revolve(const JcPlane* plane, const JcSegment* segments, const uint32_t* loop_lens,
-               size_t loop_count, const double axis_origin[3], const double axis_dir[3],
-               double angle, JcBrep** out);
+               size_t loop_count, const int32_t* holes, const double axis_origin[3],
+               const double axis_dir[3], double angle, JcBrep** out);
 
 int jc_brep_copy(const JcBrep* brep, JcBrep** out);
 void jc_brep_free(JcBrep* brep);

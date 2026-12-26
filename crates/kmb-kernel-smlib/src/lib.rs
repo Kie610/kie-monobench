@@ -665,10 +665,9 @@ fn curve_segments(loops: &[&ProfileLoop]) -> CurveOutline {
 }
 
 /// 回転軸に辺で 2 か所以上載るループ(半円の輪を直径の軸で回す時など)を、軸から軸までの線ごとに
-/// 軸の上の線で閉じたループに分け、囲む面積の大きい順に並べる(中のものは引かれ、さらに中のものは
-/// 足される。`jc_revolve`)。分けないと SMLib は軸で切れた殻をそれぞれ別の立体にし、中空の球が
-/// 外の球と内の球の 2 つの立体になって、空洞の分が体積に足されていた(10-25 k8)。
-/// 軸に載る所が 1 か所以下なら分けない(殻は 1 つに閉じる)。
+/// 軸の上の線で閉じたループに分け、囲む面積の大きい順に並べる(先頭が外側で、残りはその中の空洞)。
+/// 分けないと SMLib は軸で切れた殻をそれぞれ別の立体にし、中空の球が外の球と内の球の 2 つの立体に
+/// なって、空洞の分が体積に足される。軸に載る所が 1 か所以下なら分けない(殻は 1 つに閉じる)。
 fn split_on_axis(lp: &ProfileLoop, on_axis: &dyn Fn(P2) -> bool) -> Vec<ProfileLoop> {
     let n = lp.edges.len();
     let axis: Vec<bool> = lp
@@ -710,6 +709,11 @@ fn split_on_axis(lp: &ProfileLoop, on_axis: &dyn Fn(P2) -> bool) -> Vec<ProfileL
     out.sort_by(|a, b| b.signed_area().abs().total_cmp(&a.signed_area().abs()));
     out
 }
+
+/// 回した形の始まりと終わりの面がほとんど重なるとみなす、いちばん広い所での間(mm)。
+const THIN_SWEEP: f64 = 0.02;
+/// 同じく、0 度か 360 度までの角度(rad)。軸から遠い輪郭は、間が広くてもこの角度より近いと閉じない。
+const THIN_ANGLE: f64 = 1e-3;
 
 /// 閉じた立体を 1 つ以上囲む形か。
 fn is_closed_solid(brep: &ffi::Brep) -> Result<bool, KernelError> {
@@ -1113,9 +1117,38 @@ impl Kernel for SmlibKernel {
         if sum < 0.0 {
             u = k::scale(u, -1.0);
         }
+        // 弧の膨らみは折れ線の点の間で軸を越えることがあるので、軸の側へいちばん張り出した点も見る。
+        // 軸に接する弧の計算の誤差で断らないよう、軸に載るとみなす幅(1e-6)を許す
+        let toward = {
+            let (o, t) = (
+                plane.to_local(axis_origin),
+                plane.to_local(k::sub(axis_origin, u)),
+            );
+            [t[0] - o[0], t[1] - o[1]]
+        };
+        let bulges: Vec<f64> = profile
+            .regions
+            .iter()
+            .flat_map(|r| &r.outer.edges)
+            .filter_map(|e| {
+                let (Segment::Arc { center, radius, .. } | Segment::Circle { center, radius }) =
+                    e.segment
+                else {
+                    return None;
+                };
+                let q = [
+                    center[0] + toward[0] * radius,
+                    center[1] + toward[1] * radius,
+                ];
+                // 張り出した点が弧の張る角の外なら、弧の端が折れ線の点に入っている
+                (e.segment.distance(q) < 1e-9)
+                    .then(|| k::dot(k::sub(plane.to_world(q), axis_origin), u))
+            })
+            .collect();
         if pts
             .iter()
             .any(|p| k::dot(k::sub(*p, axis_origin), u) < -1e-9)
+            || bulges.iter().any(|d| *d < -1e-6)
         {
             return Err(KernelError::Failed(
                 "輪郭が回転軸をまたいでいます(軸の両側に輪郭があります。軸を「自動」か、輪郭の辺が乗る軸にしてください)".into(),
@@ -1129,6 +1162,12 @@ impl Kernel for SmlibKernel {
                 k::transform_point(&r, [0.0; 3]),
             )
         };
+        // 中に別の領域を持つ領域の穴を先に引き、中の領域は後から足す(先に足すと、穴と一緒に引かれる)
+        let mut regions: Vec<&k::Region> = profile.regions.iter().collect();
+        regions.sort_by(|a, b| {
+            let area = |r: &k::Region| r.outer.signed_area().abs();
+            area(b).total_cmp(&area(a))
+        });
         let loops = all_loops(profile);
         let (o2, a2) = {
             let o = plane.to_local(axis_origin);
@@ -1136,14 +1175,65 @@ impl Kernel for SmlibKernel {
             (o, [t[0] - o[0], t[1] - o[1]])
         };
         let on_axis = |p: P2| ((p[0] - o2[0]) * a2[1] - (p[1] - o2[1]) * a2[0]).abs() < 1e-6;
-        let parts: Vec<ProfileLoop> = loops
-            .iter()
-            .flat_map(|l| split_on_axis(l, &on_axis))
-            .collect();
+        let mut parts: Vec<ProfileLoop> = Vec::new();
+        let mut holes: Vec<i32> = Vec::new();
+        for r in regions {
+            // 軸で分けた外周は、いちばん大きい物が外側で、残りはその中の空洞になる
+            for (i, l) in split_on_axis(&r.outer, &on_axis).into_iter().enumerate() {
+                parts.push(l);
+                holes.push(i32::from(i > 0));
+            }
+            for h in &r.holes {
+                parts.push(h.clone());
+                holes.push(1);
+            }
+        }
         let (segs, lens) = segments(&parts.iter().collect::<Vec<_>>());
         let _g = ffi::lock()?;
-        let brep = ffi::revolve(&jc_plane(&plane), &segs, &lens, axis_origin, a, angle)
-            .map_err(failed("回転"))?;
+        // 始まりと終わりの面がほとんど重なる角度では、SMLib は失敗するか、成功と返して閉じていない
+        // 形(体積が 0 や負)を出す。角が線で触れ合う輪郭も閉じた立体と数えないので、重なる時だけ見る
+        let reach = pts
+            .iter()
+            .map(|p| k::dot(k::sub(*p, axis_origin), u))
+            .fold(0.0, f64::max);
+        let short = angle.min(std::f64::consts::TAU - angle);
+        let gap = short * reach;
+        let thin = !full && (gap < THIN_SWEEP || short < THIN_ANGLE);
+        let too_thin = || {
+            KernelError::Failed(format!(
+                "{:.6} 度の回転は閉じた立体になりません(始まりと終わりの面の間が、いちばん広い所でも {gap:.6} mm です。0 度や 360 度からもう少し離すか、一周なら 360 度にしてください)",
+                angle.to_degrees()
+            ))
+        };
+        // 穴や 2 つ目の領域はループごとの形の足し引きで作る。ほとんど重なる面の足し引きは SMLib が
+        // 無効な指し先を読んで落ちることがあるので、渡さない
+        if thin && parts.len() > 1 {
+            return Err(too_thin());
+        }
+        let made = ffi::revolve(
+            &jc_plane(&plane),
+            &segs,
+            &lens,
+            &holes,
+            axis_origin,
+            a,
+            angle,
+        );
+        if !full && made.is_err() && bulges.iter().any(|d| d.abs() <= 1e-6) {
+            return Err(KernelError::Failed(
+                "輪郭の丸い所が回転軸に 1 点で触れているので、一周しない角度では作れません(輪郭を軸から少し離すか、360 度にしてください)".into(),
+            ));
+        }
+        if thin {
+            let closed = match &made {
+                Ok(b) => is_closed_solid(b)?,
+                Err(_) => false,
+            };
+            if !closed {
+                return Err(too_thin());
+            }
+        }
+        let brep = made.map_err(failed("回転"))?;
         let faces = brep
             .faces(ffi::FACE_INNER_POINT)
             .map_err(failed("面の列挙"))?;
@@ -1156,8 +1246,12 @@ impl Kernel for SmlibKernel {
                 let h = k::dot(d, a);
                 let radial = k::sub(d, k::scale(a, h));
                 let r = k::dot(radial, radial).sqrt();
-                let on_start = k::dot(d, plane.normal()).abs() < 1e-3 && k::dot(d, u) > 0.0;
-                let on_end = !full && k::dot(d, end_plane_normal).abs() < 1e-3;
+                let to_start = k::dot(d, plane.normal()).abs();
+                let to_end = k::dot(d, end_plane_normal).abs();
+                let on_end = !full && to_end < 1e-3;
+                // わずかな角度では両方の平面に近いので、近い方の面と見る
+                let on_start =
+                    to_start < 1e-3 && k::dot(d, u) > 0.0 && !(on_end && to_end < to_start);
                 let q = plane.to_local(k::add(axis_origin, k::add(k::scale(a, h), k::scale(u, r))));
                 let (best, dist) = nearest_edge(&loops, q).unwrap_or(("", f64::INFINITY));
                 if dist > 1e-2 && (on_start || on_end) {
@@ -2293,6 +2387,8 @@ impl Kernel for SmlibKernel {
 
 #[cfg(test)]
 mod after_failure_tests;
+#[cfg(test)]
+mod revolve_tests;
 #[cfg(test)]
 mod extrude_fallback_tests {
     use super::*;

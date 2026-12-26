@@ -807,9 +807,38 @@ impl Kernel for TruckKernel {
         if sum < 0.0 {
             u = k::scale(u, -1.0);
         }
+        // 弧の膨らみは折れ線の点の間で軸を越えることがあるので、軸の側へいちばん張り出した点も見る。
+        // 軸に接する弧の計算の誤差で断らないよう、軸に載るとみなす幅(1e-6)を許す
+        let toward = {
+            let (o, t) = (
+                plane.to_local(axis_origin),
+                plane.to_local(k::sub(axis_origin, u)),
+            );
+            [t[0] - o[0], t[1] - o[1]]
+        };
+        let bulges: Vec<f64> = profile
+            .regions
+            .iter()
+            .flat_map(|r| &r.outer.edges)
+            .filter_map(|e| {
+                let (Segment::Arc { center, radius, .. } | Segment::Circle { center, radius }) =
+                    e.segment
+                else {
+                    return None;
+                };
+                let q = [
+                    center[0] + toward[0] * radius,
+                    center[1] + toward[1] * radius,
+                ];
+                // 張り出した点が弧の張る角の外なら、弧の端が折れ線の点に入っている
+                (e.segment.distance(q) < 1e-9)
+                    .then(|| k::dot(k::sub(plane.to_world(q), axis_origin), u))
+            })
+            .collect();
         if pts
             .iter()
             .any(|p| k::dot(k::sub(*p, axis_origin), u) < -1e-9)
+            || bulges.iter().any(|d| *d < -1e-6)
         {
             return Err(KernelError::Failed(
                 "輪郭が回転軸をまたいでいます(軸の両側に輪郭があります。軸を「自動」か、輪郭の辺が乗る軸にしてください)".into(),
