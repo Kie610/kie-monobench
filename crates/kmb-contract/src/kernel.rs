@@ -418,6 +418,77 @@ pub fn revolve_rejects_crossing_the_axis<K: Kernel>(k: &K, _: &KernelQuirks<K>) 
     assert!(err.to_string().contains("またいで"), "{err}");
 }
 
+/// 端は軸の片側にあり、弧の膨らみだけが軸を越える輪郭も、重なった形を作らずに断る。
+/// 軸から離れた弧と、弧の先が軸に触れるだけの弧は回せる。
+pub fn revolve_rejects_an_arc_bulging_over_the_axis<K: Kernel>(k: &K, _: &KernelQuirks<K>) {
+    // Y 軸の右の D 形。弧の先が x = -over まで張り出す
+    let dee = |over: f64| {
+        let center = [5.0 - over, 0.0];
+        let (start, end) = (100f64.to_radians(), 251.3f64.to_radians());
+        let at = |a: f64| [center[0] + 5.0 * a.cos(), center[1] + 5.0 * a.sin()];
+        let segments = [
+            Segment::Arc {
+                center,
+                radius: 5.0,
+                start,
+                end,
+            },
+            Segment::Line {
+                a: at(end),
+                b: at(start),
+            },
+        ];
+        Profile {
+            plane: Plane::XY,
+            regions: vec![Region {
+                outer: ProfileLoop {
+                    edges: segments
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, s)| ProfileEdge::new(format!("e{}", i + 1), s, false))
+                        .collect(),
+                },
+                holes: vec![],
+            }],
+        }
+    };
+    let turn = |over: f64| {
+        k.revolve(
+            &dee(over),
+            [0.0; 3],
+            [0.0, 1.0, 0.0],
+            std::f64::consts::TAU,
+            "f1",
+        )
+    };
+    for over in [1e-1, 1e-3, 1e-5] {
+        let err = turn(over).unwrap_err();
+        assert!(err.to_string().contains("またいで"), "{over}: {err}");
+    }
+    for over in [0.0, -1e-3] {
+        let v = k.mass(turn(over).unwrap()).unwrap().volume;
+        assert!((370.0..376.0).contains(&v), "{over}: {v}");
+    }
+}
+
+/// 穴のある輪郭を一周しない角度で回しても、穴が埋まらない。
+pub fn revolve_keeps_a_hole_at_a_partial_angle<K: Kernel>(k: &K, _: &KernelQuirks<K>) {
+    let mut hole = rect_loop(12.0, 1.0, 2.0, 2.0, 5);
+    hole.reverse();
+    let mut profile = rect_profile(10.0, 0.0, 10.0, 5.0, 1);
+    profile.regions[0].holes.push(hole);
+    // 面積 × 重心の半径: 外周 50×15、穴 4×13
+    let per_radian = 750.0 - 52.0;
+    for angle in [90f64.to_radians(), 300f64.to_radians()] {
+        let h = k
+            .revolve(&profile, [0.0; 3], [0.0, 1.0, 0.0], angle, "f1")
+            .unwrap();
+        let v = k.mass(h).unwrap().volume;
+        let want = per_radian * angle;
+        assert!(close(v, want, 2e-3), "{angle}: {v} 正しくは {want}");
+    }
+}
+
 pub fn transform_mesh_step_and_retain<K: Kernel>(k: &K, q: &KernelQuirks<K>) {
     let a = k.extrude(&plate_profile(), 0.0, 10.0, "f1").unwrap();
     let b = k
@@ -1181,6 +1252,8 @@ macro_rules! kernel_contract_tests {
             revolved_body_with_a_void_cuts_beside_it,
             revolve_ring,
             revolve_rejects_crossing_the_axis,
+            revolve_rejects_an_arc_bulging_over_the_axis,
+            revolve_keeps_a_hole_at_a_partial_angle,
             transform_mesh_step_and_retain,
             transform_refuses_a_matrix_that_is_not_a_placement,
             imported_mesh_keeps_geometry_and_has_closed_volume,

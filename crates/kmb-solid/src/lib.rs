@@ -128,6 +128,7 @@ mod text_outline_tests;
 mod text_tests;
 mod thread_tests;
 mod unreached_tests;
+mod upstream_change_tests;
 mod worm_gear_tests;
 mod wrap_tests;
 

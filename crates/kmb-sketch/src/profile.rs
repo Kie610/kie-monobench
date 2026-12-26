@@ -233,16 +233,24 @@ pub fn regions_of_segments(segs: &[(EntityId, Segment)], plane: Plane) -> (Profi
     };
     let faces = ProfileFaces {
         plane,
-        faces: a
-            .faces
-            .into_iter()
-            .map(|f| ProfileFace {
-                key: f.key,
-                region: f.region,
-            })
-            .collect(),
+        faces: named(a.faces),
     };
     (profile, faces)
+}
+
+/// 選べる領域にする。同じ線に囲まれた領域どうしは、名前に側の印を付けて見分ける
+/// ([`kmb_interchange::region_name`])。
+fn named(faces: Vec<Face>) -> Vec<ProfileFace> {
+    let plain: Vec<(&str, &Region)> = faces.iter().map(|f| (f.key.as_str(), &f.region)).collect();
+    let names = kmb_interchange::region_name::names_with_sides(&plain);
+    faces
+        .into_iter()
+        .zip(names)
+        .map(|(f, key)| ProfileFace {
+            key,
+            region: f.region,
+        })
+        .collect()
 }
 
 /// 線で囲まれた一番小さな領域の全部(押し出しで 1 つずつ選べる)。写した線(面の縁など)は、描いた線に
@@ -252,13 +260,7 @@ pub fn faces_of(sketch: &Sketch, sol: &Solution, plane: Plane) -> ProfileFaces {
     let a = Arrangement::with_curves(&segs, &spans);
     ProfileFaces {
         plane,
-        faces: keep_drawn_whole(sketch, &segs, &spans, a.faces)
-            .into_iter()
-            .map(|f| ProfileFace {
-                key: f.key,
-                region: f.region,
-            })
-            .collect(),
+        faces: named(keep_drawn_whole(sketch, &segs, &spans, a.faces)),
     }
 }
 

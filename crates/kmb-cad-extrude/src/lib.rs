@@ -6,8 +6,6 @@ use kmb_core::{
 };
 use serde::{Deserialize, Serialize};
 
-mod refind;
-
 pub const EXTRUDE: &str = "solid.extrude@1";
 /// 選んだスケッチを押し出す操作。
 pub const EXTRUDE_SKETCH: &str = "cad.extrude";
@@ -385,10 +383,16 @@ impl Extrude {
                 }
             }
         }
+        let margin = 1.0 + (b - a).abs() * 0.01;
         Ok(Span {
             lo: a,
             hi: b,
-            margin: 1.0 + (b - a).abs() * 0.01,
+            margin,
+            spare: if self.operation == Operation::Cut {
+                margin
+            } else {
+                0.0
+            },
             // 網や外形の箱の誤差があるので、平面に接するだけのボディは「先にない」とみなす
             eps: 1e-3 * (b - a).abs().max(1.0),
         })
@@ -400,6 +404,8 @@ struct Span {
     lo: f64,
     hi: f64,
     margin: f64,
+    /// 輪郭の後ろへ余す長さ。切り取りの時だけで、結合と交差では 0(余した分が形に残るため)
+    spare: f64,
     eps: f64,
 }
 
@@ -409,7 +415,7 @@ impl Span {
     /// 実測)。後ろにもボディがある時は、後ろの材料まで削らないように余さない。
     fn spare_behind(&self) -> f64 {
         if self.lo >= -self.eps {
-            -self.margin
+            -self.spare
         } else {
             0.0
         }
@@ -417,11 +423,7 @@ impl Span {
 
     /// 裏へ押し出す時に、表へ余す所(0 以上)。[`Self::spare_behind`] の逆の側。
     fn spare_ahead(&self) -> f64 {
-        if self.hi <= self.eps {
-            self.margin
-        } else {
-            0.0
-        }
+        if self.hi <= self.eps { self.spare } else { 0.0 }
     }
 }
 
@@ -721,22 +723,7 @@ impl Extrude {
         let p = if self.regions.is_empty() {
             profile_from(ctx, profile)?
         } else {
-            let faces = kmb_core::ProfileFaces::from_value(ctx.output(profile, "faces")?)
-                .ok_or_else(|| {
-                    EvalError::InvalidData(format!(
-                        "{profile} は領域を選べるスケッチではありません"
-                    ))
-                })?;
-            let split = ctx
-                .output(profile, kmb_interchange::split::SPLIT_OUTPUT)
-                .ok()
-                .and_then(|v| {
-                    <kmb_interchange::split::SplitCurves as kmb_core::Payload>::from_value(v)
-                })
-                .unwrap_or_default();
-            let keys =
-                refind::refind(&faces, &split, &self.regions).map_err(EvalError::InvalidData)?;
-            faces.profile(&keys).map_err(EvalError::InvalidData)?
+            kmb_cad::region_pick::picked(ctx, profile, &self.regions)?
         };
         Ok(vec![Plan {
             profiles: vec![p],
@@ -1022,8 +1009,7 @@ impl Feature for Extrude {
             ));
         }
         if self.source == Source::Sketch && !self.regions.is_empty() {
-            v.push(output(self.sketch()?, "faces"));
-            v.push(output(self.sketch()?, kmb_interchange::split::SPLIT_OUTPUT));
+            v.extend(kmb_cad::region_pick::inputs(self.sketch()?));
         }
         v.extend(target_inputs(self.operation, self.target)?);
         v.extend(expr_refs(self)?);

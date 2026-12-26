@@ -285,3 +285,31 @@ fn a_symmetric_offset_too_wide_for_the_inside_makes_only_the_outside() {
     assert!(notice.contains("内側は作れません"), "{notice}");
     solution(&h);
 }
+
+#[test]
+fn the_polygon_count_is_locked_with_a_reason_after_rounding_a_corner() {
+    let mut h = empty_sketch();
+    editor(h.state_mut()).set_tool(Tool::Polygon);
+    h.run();
+    click_at(&mut h, [6.4, 11.15]);
+    click_at(&mut h, [10.57, 11.15]);
+    editor(h.state_mut()).set_tool(Tool::Fillet);
+    h.run();
+    click_at(&mut h, [10.57, 11.15]);
+    type_text(&mut h, "1");
+    press_enter(&mut h);
+    let s = current_sketch(h.state());
+    assert_eq!(arcs(&s).len(), 1, "角を丸めた");
+    let polygon = |k: &ConstraintKind| matches!(k, ConstraintKind::Polygon { .. });
+    let id = s.constraints.iter().find(|c| polygon(&c.kind)).unwrap().id;
+    press_key(&mut h, egui::Key::Escape);
+    press_key(&mut h, egui::Key::Escape);
+    editor(h.state_mut()).editor.picked_constraint = Some(id);
+    h.run();
+    use egui_kittest::kittest::NodeT;
+    assert!(
+        h.get_by_label("辺の数").accesskit_node().is_disabled(),
+        "角を丸めたポリゴンの辺の数は変えられない"
+    );
+    let _ = h.get_by_label_contains("角を元に戻してから");
+}

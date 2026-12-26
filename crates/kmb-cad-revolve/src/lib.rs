@@ -238,12 +238,7 @@ impl Revolve {
         let p = if self.regions.is_empty() {
             profile_from(ctx, sketch)?
         } else {
-            kmb_core::ProfileFaces::from_value(ctx.output(sketch, "faces")?)
-                .ok_or_else(|| {
-                    EvalError::InvalidData(format!("{sketch} は領域を選べるスケッチではありません"))
-                })?
-                .profile(&self.regions)
-                .map_err(EvalError::InvalidData)?
+            kmb_cad::region_pick::picked(ctx, sketch, &self.regions)?
         };
         Ok((vec![p], vec![]))
     }
@@ -396,7 +391,7 @@ impl Feature for Revolve {
             Source::Faces => vec![output(self.face_source()?.0, "body")],
         };
         if self.source == Source::Sketch && !self.regions.is_empty() {
-            v.push(output(self.sketch()?, "faces"));
+            v.extend(kmb_cad::region_pick::inputs(self.sketch()?));
         }
         if let Axis::Points { sketch, .. } = self.axis {
             v.push(output(self.axis_sketch(sketch)?, "points"));

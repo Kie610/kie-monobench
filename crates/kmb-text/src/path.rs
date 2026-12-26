@@ -410,5 +410,7 @@ pub fn lay_along_with(
         missing: sh.missing,
         warnings,
         rings,
+        ring_letters: crate::ring_letters(&sh.glyphs),
+        stroke_letters: crate::stroke_letters(&sh.glyphs),
     })
 }

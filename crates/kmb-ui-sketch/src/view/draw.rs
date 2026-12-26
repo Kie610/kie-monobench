@@ -257,7 +257,10 @@ pub(super) fn draw(
     };
     let point = |id: &EntityId| sol.points.get(id).map(|p| t.to_screen(*p));
 
-    for e in &sketch.entities {
+    // 補助線は先に描く。輪郭と重なる補助線(丸めた角の、元の角から角まで)が輪郭を破線に見せない
+    let mut order: Vec<&Entity> = sketch.entities.iter().collect();
+    order.sort_by_key(|e| !e.is_construction());
+    for e in order {
         let id = e.id();
         let path: Vec<Pos2> = match e {
             Entity::Line { a, b, .. } => match (point(a), point(b)) {
