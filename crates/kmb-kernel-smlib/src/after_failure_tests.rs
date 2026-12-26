@@ -1,6 +1,6 @@
 //! ブーリアンが途中で失敗した後に同じ手順で作った形が、失敗の前と変わらないこと。
 //! カーネルの中の状態(文脈)はプロセスに 1 つで使い回すので、失敗の道で戻し忘れた印が残ると、
-//! 後の形の作り方が変わる。
+//! 後の形の作り方が変わる。わずかに傾いて接する組の結合が、カーネルごと落ちないことも確かめる。
 use kmb_contract::kernel::rect_loop;
 use kmb_core::kernel::*;
 
@@ -146,4 +146,123 @@ fn a_failed_boolean_leaves_later_shapes_unchanged() {
         assert!((v0 - v1).abs() <= 1e-6 * v0, "体積 {v0} → {v1}");
     }
     assert_eq!(left, 0, "失敗 {failed} 回のうち、計算中の印が残った数");
+}
+
+/// 内径 5・外径 15・高さ 10 の筒(軸は `plane` の y 軸)。
+fn tube(k: &SmlibKernel, plane: Plane, tag: &str) -> ShapeHandle {
+    let (o, axis) = (plane.origin, plane.y_axis);
+    let wall = rect_loop(5.0, 0.0, 10.0, 10.0, 1);
+    k.revolve(&on(plane, wall), o, axis, std::f64::consts::TAU, tag)
+        .unwrap()
+}
+
+/// 確かめること: 3 つの演算のどれでも、カーネルが強制終了せず立体か誤りを返し、その後も形を作れる。
+/// 立体と誤りのどちらになるかは版や環境で変わりうるので見ない。
+fn survives(a: impl Fn(&SmlibKernel) -> ShapeHandle, b: impl Fn(&SmlibKernel) -> ShapeHandle) {
+    let k = SmlibKernel::new();
+    let (a, b) = (a(&k), b(&k));
+    for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+        if let Err(e) = k.boolean(op, a, b) {
+            eprintln!("{op:?}: {e}");
+        }
+    }
+    let c = cube(&k, Plane::XY, "c");
+    assert!((k.volume(c).unwrap() - 1000.0).abs() < 1e-3);
+}
+
+/// 縁がまだ閉じていない面で、区画の内外を決められずに失敗する組。作りかけの区画の木を次の計算が使う。
+#[test]
+fn a_ring_and_a_slightly_tilted_tube_do_not_crash() {
+    survives(
+        |k| {
+            let o = [
+                15.000000073210831,
+                -6.991974370211149e-8,
+                -9.999999901696501,
+            ];
+            ring(k, tilted(o, 1e-3), "a")
+        },
+        |k| {
+            let o = [
+                4.999999209515141,
+                -4.983666529886361e-7,
+                -10.000000873556468,
+            ];
+            tube(k, tilted(o, 0.0), "b")
+        },
+    );
+}
+
+/// 仕上げで要らない頂点を消す時に、控えておいた頂点の幾つかがもう無くなっている組。
+#[test]
+fn nearly_touching_cylinders_and_tubes_do_not_crash() {
+    survives(
+        |k| {
+            let o = [5.000000040442637, -9.999999978339066, 5.000000069548903];
+            cylinder(k, tilted(o, 0.7), 5.0, "a")
+        },
+        |k| {
+            let o = [4.999999978947319, -10.000000037416669, 5.759272113851588e-8];
+            cylinder(k, tilted(o, 1e-5), 5.0, "b")
+        },
+    );
+    survives(
+        |k| tube(k, tilted([10.0, -10.0, 5.0], 1e-3), "a"),
+        |k| {
+            let o = [5.000000510373677, -9.999999642498905, 5.000000561028287];
+            tube(k, tilted(o, 0.0), "b")
+        },
+    );
+}
+
+/// ごく短い辺を縮めて頂点にする時、その辺だけでできた縁が頂点の縁に変わる組。
+#[test]
+fn edges_squeezed_to_a_vertex_do_not_crash() {
+    survives(
+        |k| {
+            let o = [15.000000086234712, 8.944505831437546e-8, 4.999999915072935];
+            tube(k, tilted(o, 1e-5), "a")
+        },
+        |k| {
+            let o = [14.999999281809377, 4.999999283112972, 5.000000457744779];
+            cylinder(k, tilted(o, 1e-3), 5.0, "b")
+        },
+    );
+    survives(
+        |k| {
+            let o = [-10.000001823692584, 10.000003615999002, 4.999998694950303];
+            ring(k, tilted(o, 0.0), "a")
+        },
+        |k| {
+            let o = [-5.471272868057153e-8, 10.00000003554635, 5.000000035184789];
+            ring(k, tilted(o, 0.05), "b")
+        },
+    );
+}
+
+/// 面を消した時に、離れた頂点と離れた塊が同時にできる組。塊を別の殻に分けないと、殻が先に消える。
+#[test]
+fn a_face_deleted_between_separate_pieces_does_not_crash() {
+    survives(
+        |k| {
+            let o = [9.999999908249327, -9.999999924904582, 10.000000003924402];
+            tube(k, tilted(o, 0.0), "a")
+        },
+        |k| {
+            let o = [4.999999908764161, 5.00000457403553, 14.999995862343267];
+            cylinder(k, tilted(o, 1e-4), 5.0, "b")
+        },
+    );
+}
+
+/// 近い頂点をまとめると、片方の立体だけで辺が縮んで消える組。消えた辺が相手との対応表に残ってはいけない。
+#[test]
+fn an_edge_squeezed_on_one_side_only_does_not_crash() {
+    survives(
+        |k| cylinder(k, tilted([10.0, 10.0, 0.0], 0.0), 5.0, "a"),
+        |k| {
+            let o = [15.000002597802903, 9.99999680806183, -9.999996005771113];
+            cylinder(k, tilted(o, 1e-5), 5.0, "b")
+        },
+    );
 }

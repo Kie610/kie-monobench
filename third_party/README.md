@@ -25,6 +25,11 @@
 - 許諾: 元と同じ Apache License 2.0(`usd-brep/LICENSE`)。変えた所はファイルの先頭の説明と `kie-monobench patch` の印
 - `SmOffsetExecutive.cpp`: シェルで元の形に近すぎる面を消す時(`RemoveExcessFaces`)に、元の形と動かした面を結ぶ表から消した面を外す。外さないと、続く `PiecewiseMerge` が解放済みの面を読む。厚みが内接半径以上の閉じたシェル(10 の立方体を厚さ 5 で、など)で起き、Linux では読めてしまうので通るが、Windows では落ちる(0xc0000005)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `shell_thicker_than_the_inradius_is_refused` を流し、解放済みの読み込み(Invalid read)が出ないこと
 - `SmPrimitiveCreation.cpp`: 壁を傾けた押し出し(`CreateTaperExtrude`)で先のふたの面を作れなかった時に、どの辺の物にもなっていない曲線だけを消す。元は縁の曲線を全部消し、途中まで作った面の辺が持つ曲線を 2 度消していた。輪郭の細い所の壁が出会ったすぐ先の高さで起き、Linux でも落ちる(SIGSEGV)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `a_drafted_extrude_past_its_neck_says_where_it_closes` を流し、解放済みの読み書きが出ないこと
+- `SmTrimSrfCache.cpp`: 面を細かく分けた木を作る関数(`BuildTree`)が途中で失敗しても、作る間だけ使う部品を片付け、木からの指し先を元の面へ付け替える。元は失敗の道で飛ばしていたので、残った木を次の計算が使って空の指し先を読む。わずかに傾いて接する輪と筒の結合で落ちる。確かめ方は `kmb-kernel-smlib` の試験 `a_ring_and_a_slightly_tilted_tube_do_not_crash`
+- `SmMerge.cpp`: ブーリアンの仕上げ(`BooleanPostProcess`)で、初めに控えた辺・頂点のうち途中で消えた物を、立体が今持つ辺・頂点に入っているかで見分ける。元は消えた頂点の中身を読んで見分けていた。確かめ方は `kmb-kernel-smlib` の試験 `nearly_touching_cylinders_and_tubes_do_not_crash`
+- `SmBrep.cpp`: 2 か所。辺を縮めて頂点にする時(`SqueezeEdge`)、辺 1 本だけの縁を頂点の縁に変えるのを 1 度だけにする。面を消す時(`DeleteFace`)、離れた塊の数え方で 1 点だけになった頂点を 2 重に引かず、塊ごとに殻を分ける。どちらも、残った物が解放済みの縁か殻を指して落ちていた。確かめ方は `kmb-kernel-smlib` の試験 `edges_squeezed_to_a_vertex_do_not_crash`・`a_face_deleted_between_separate_pieces_does_not_crash`
+- `SmTopologyIntersector.cpp`: 近い頂点をまとめて辺が縮んで消えた時(`FixGaps`)、片方の立体だけで消えた辺も、2 つの立体の辺を結ぶ表から外す。元は両方で消えた時だけ外すので、残った組から解放済みの辺を読んで落ちる。確かめ方は `kmb-kernel-smlib` の試験 `an_edge_squeezed_on_one_side_only_does_not_crash`
+- 上の 4 つの写しの試験は、メモリの置かれ方で落ちるかが変わる。valgrind の下では道筋が変わって出ないことがあるので、直しを外した時と入れた時で同じ試験を 20 回ずつ流して比べる
 - 外す時: 上流が同じ直しを入れた版に上げたら、写しを消す
 
 ## truck-shapeops/(truck のブーリアン)
