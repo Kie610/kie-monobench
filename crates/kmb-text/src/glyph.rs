@@ -240,14 +240,21 @@ fn find(p: &mut [usize], i: usize) -> usize {
 }
 
 /// 字の輪(どれも閉じた輪)を領域にする。外は反時計回り、穴は時計回り。
-pub fn regions(loops: Vec<Vec<(Segment, bool)>>) -> Vec<Region> {
+/// 区間の名前は、`letters`(輪ごとの、属する字の名前と字の中の番号)があればそれを使い
+/// (`gu56de_0_3.0`)、重なってつないだ輪はつながった字の全部の名前を並べる。`letters` が無ければ、
+/// 輪の並びの順の番号と輪の中の番号(`g3.0`)。
+pub fn regions(
+    loops: Vec<Vec<(Segment, bool)>>,
+    letters: Option<&[(String, usize)]>,
+) -> Vec<Region> {
     use i_overlay::core::fill_rule::FillRule;
     use i_overlay::float::simplify::SimplifyShape;
-    let rings: Vec<Ring> = loops
+    let (rings, owners): (Vec<Ring>, Vec<_>) = loops
         .into_iter()
-        .filter(|l| !l.is_empty())
-        .map(Ring::new)
-        .collect();
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty())
+        .map(|(i, l)| (Ring::new(l), letters.and_then(|n| n.get(i))))
+        .unzip();
     // 交わる輪を組にする
     let n = rings.len();
     let mut parent: Vec<usize> = (0..n).collect();
@@ -279,7 +286,16 @@ pub fn regions(loops: Vec<Vec<(Segment, bool)>>) -> Vec<Region> {
     // 交わる輪の組は、非ゼロの塗りでまとめた折れ線の輪に替える
     let mut keep: Vec<Option<Ring>> = simple.into_iter().map(Some).collect();
     let mut merged: Vec<Ring> = Vec::new();
+    let mut merged_names: Vec<Option<String>> = Vec::new();
+    let mut joined: std::collections::BTreeMap<String, usize> = Default::default();
     for members in groups.values() {
+        let mut who: Vec<&str> = Vec::new();
+        for (letter, _) in members.iter().filter_map(|&k| owners[k]) {
+            if !who.contains(&letter.as_str()) {
+                who.push(letter);
+            }
+        }
+        let who = who.join("_");
         let paths: Vec<Vec<P2>> = members
             .iter()
             .filter_map(|&k| keep[k].take().map(|r| r.pts))
@@ -302,9 +318,19 @@ pub fn regions(loops: Vec<Vec<(Segment, bool)>>) -> Vec<Region> {
                     })
                     .collect();
                 merged.push(Ring::new(edges));
+                let k = joined.entry(who.clone()).or_default();
+                merged_names.push(letters.map(|_| format!("{who}_m{k}")));
+                *k += 1;
             }
         }
     }
+    let ring_names: Vec<Option<String>> = keep
+        .iter()
+        .zip(&owners)
+        .filter(|(r, _)| r.is_some())
+        .map(|(_, o)| o.map(|(letter, k)| format!("{letter}_{k}")))
+        .chain(merged_names)
+        .collect();
     let all: Vec<Ring> = keep.into_iter().flatten().chain(merged).collect();
     // 入れ子の深さ(自分を囲む輪の数)と、すぐ外の輪
     let depth_parent: Vec<(usize, Option<usize>)> = (0..all.len())
@@ -328,7 +354,10 @@ pub fn regions(loops: Vec<Vec<(Segment, bool)>>) -> Vec<Region> {
                 .enumerate()
                 .map(|(i, (s, back))| ProfileEdge {
                     curve: None,
-                    name: format!("g{k}.{i}"),
+                    name: match &ring_names[k] {
+                        Some(n) => format!("g{n}.{i}"),
+                        None => format!("g{k}.{i}"),
+                    },
                     segment: s.clone(),
                     reversed: *back,
                 })

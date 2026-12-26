@@ -1,6 +1,9 @@
 //! スケッチの輪郭と、線で分けた領域を選ぶ共通部(押し出し・回転が使う)。
+use crate::region_pick;
 use kmb_core::kernel::P2;
 use kmb_core::{Context, FeatureId, Gesture, Handle, HandleChoice, Profile, ProfileFaces};
+use kmb_interchange::region_name::pieces_of;
+use kmb_interchange::split::{SPLIT_OUTPUT, SplitCurves};
 
 /// 機能 `id` の閉じた輪郭(なければ `None`)。
 pub fn profile_of(cx: &Context<'_>, id: FeatureId) -> Option<Profile> {
@@ -102,7 +105,12 @@ pub fn chosen_in_args(cx: &Context<'_>) -> Option<(FeatureId, Vec<String>)> {
         profile_of(cx, id)?;
         // 領域が 1 つだけのスケッチは名前を覚えない(線を変えても全体を使う)
         let whole = whole || faces_of(cx, id).len() <= 1;
-        return Some((id, if whole { Vec::new() } else { keys }));
+        let keys = if whole {
+            Vec::new()
+        } else {
+            current_names(cx, id, &keys)
+        };
+        return Some((id, keys));
     }
     let id = given?;
     profile_of(cx, id).map(|_| (id, Vec::new()))
@@ -118,10 +126,37 @@ pub fn chosen_profile(
     if keys.is_empty() {
         return profile_of(cx, sketch).ok_or_else(none);
     }
-    cx.output(sketch, "faces")
-        .and_then(ProfileFaces::from_value)
-        .ok_or_else(none)?
-        .profile(keys)
+    let (faces, split) = pickable(cx, sketch).ok_or_else(none)?;
+    region_pick::profile(&faces, &split, keys)
+}
+
+/// スケッチ `sketch` の選べる領域と、分けた線の対応。
+fn pickable(cx: &Context<'_>, sketch: FeatureId) -> Option<(ProfileFaces, SplitCurves)> {
+    let faces = cx
+        .output(sketch, "faces")
+        .and_then(ProfileFaces::from_value)?;
+    let split = cx
+        .output(sketch, SPLIT_OUTPUT)
+        .and_then(<SplitCurves as kmb_core::Payload>::from_value)
+        .unwrap_or_default();
+    Some((faces, split))
+}
+
+/// 領域の名前 `keys` の、今のスケッチでの名前(見つからない物はそのまま)。側の印の無い名前には印を付ける。
+fn current_names(cx: &Context<'_>, sketch: FeatureId, keys: &[String]) -> Vec<String> {
+    let Some((faces, split)) = pickable(cx, sketch) else {
+        return keys.to_vec();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for key in keys {
+        let one = std::slice::from_ref(key);
+        for k in region_pick::resolve(&faces, &split, one).unwrap_or_else(|_| one.to_vec()) {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out
 }
 
 /// 輪郭の線(世界座標、閉じた線)。
@@ -264,7 +299,7 @@ pub fn repick_handle(cx: &Context<'_>, sketch: FeatureId, keys: &[String], label
     let now = if keys.is_empty() {
         whole_keys(cx, sketch)
     } else {
-        keys.to_vec()
+        current_names(cx, sketch, keys)
     };
     let key_of = |c: &HandleChoice| {
         c.value
@@ -308,14 +343,13 @@ pub fn repick_handle(cx: &Context<'_>, sketch: FeatureId, keys: &[String], label
 /// 同じ区間を 2、同じ線(区間の番号 `.N` を除いた名前)を 1 と数え、多い物。同じ線が 1 本も無ければ無し。
 fn nearest_region<'a>(lost: &str, choices: &'a [HandleChoice]) -> Option<&'a HandleChoice> {
     let line = |seg: &str| seg.split('.').next().unwrap_or(seg).to_string();
-    let segs: Vec<&str> = lost.split('+').collect();
+    let segs: Vec<&str> = pieces_of(lost).collect();
     let lines: Vec<String> = segs.iter().map(|s| line(s)).collect();
     choices
         .iter()
         .filter_map(|c| {
             let key = c.value.get("key")?.as_str()?;
-            let score: usize = key
-                .split('+')
+            let score: usize = pieces_of(key)
                 .map(|s| {
                     if segs.contains(&s) {
                         2

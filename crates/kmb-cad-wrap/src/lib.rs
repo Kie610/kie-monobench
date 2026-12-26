@@ -63,7 +63,7 @@ impl Feature for Wrap {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v = vec![output(self.target, "body"), output(self.profile, "profile")];
         if !self.regions.is_empty() {
-            v.push(output(self.profile, "faces"));
+            v.extend(kmb_cad::region_pick::inputs(self.profile));
         }
         v.extend(expr_refs(self)?);
         Ok(v)
@@ -83,15 +83,7 @@ impl Feature for Wrap {
         let profile = if self.regions.is_empty() {
             kmb_cad::profile_from(ctx, self.profile)?
         } else {
-            kmb_core::ProfileFaces::from_value(ctx.output(self.profile, "faces")?)
-                .ok_or_else(|| {
-                    EvalError::InvalidData(format!(
-                        "{} は領域を選べるスケッチではありません",
-                        self.profile
-                    ))
-                })?
-                .profile(&self.regions)
-                .map_err(EvalError::InvalidData)?
+            kmb_cad::region_pick::picked(ctx, self.profile, &self.regions)?
         };
         let body = body_of(ctx, self.target)?;
         let kernel = ctx.kernel();

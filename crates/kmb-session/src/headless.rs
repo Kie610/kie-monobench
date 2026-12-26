@@ -833,7 +833,15 @@ impl Headless {
                 .collect();
             (refs, vis::of(&cx).hidden)
         };
+        // 見えているボディ(ソリッドの区分でない機能が作った物も名前の番号に数える)
+        let bodies: Vec<FeatureId> =
+            kmb_core::visible_bodies(self.doc.data(), &self.modules.registry, &self.report)
+                .iter()
+                .map(|b| b.0)
+                .collect();
+        let labels = kmb_core::root_labels(self.doc.data(), &self.modules.registry, &bodies);
         let out = change(&mut self.doc).map_err(|e| e.to_string())?;
+        self.keep_body_names(depth, &labels, &bodies);
         touched.extend(
             self.doc
                 .data()
@@ -884,6 +892,40 @@ impl Headless {
             Err(e) => log::warn!("使ったスケッチを隠せない: {e}"),
         }
         Ok(out)
+    }
+
+    /// 名前を付けていないボディの「ボディN」が、`depth` より後の変更で変わったら、変わる前の名前
+    /// `before` を付けた名前にして残す(ほかのボディを消す・途中に足す・順を替えると番号が詰まり、
+    /// 残ったボディが別のボディの名前になる)。同じ取り消し単位なので、取り消すと元に戻る。
+    fn keep_body_names(
+        &mut self,
+        depth: usize,
+        before: &std::collections::BTreeMap<FeatureId, String>,
+        bodies: &[FeatureId],
+    ) {
+        let data = self.doc.data();
+        let now = kmb_core::root_labels(data, &self.modules.registry, bodies);
+        let ops: Vec<Op> = before
+            .iter()
+            .filter(|(root, _)| !data.body_names.contains_key(root))
+            .filter(|(root, old)| now.get(root).is_some_and(|n| n != *old))
+            .map(|(root, old)| Op::RenameBody {
+                root: *root,
+                name: Some(old.clone()),
+            })
+            .collect();
+        if ops.is_empty() {
+            return;
+        }
+        let Some(label) = self.doc.undo_labels().last().map(|l| l.to_string()) else {
+            return;
+        };
+        match self.doc.apply(Transaction::new(label.clone(), ops)) {
+            Ok(()) => {
+                self.doc.squash_since(depth, &label);
+            }
+            Err(e) => log::warn!("ボディの名前を残せない: {e}"),
+        }
     }
 
     /// 変更 `edits` で直す機能。

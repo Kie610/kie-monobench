@@ -14,6 +14,7 @@ mod point_ref;
 pub mod refind;
 pub use point_ref::{EndPoint, PointRef, point_choices, point_end_field};
 pub mod prism;
+pub mod region_pick;
 pub mod regions;
 pub mod stop_at;
 mod target;

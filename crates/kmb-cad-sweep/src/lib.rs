@@ -132,18 +132,13 @@ fn chosen(
     if regions.is_empty() {
         return profile_from(ctx, profile);
     }
-    kmb_core::ProfileFaces::from_value(ctx.output(profile, "faces")?)
-        .ok_or_else(|| {
-            EvalError::InvalidData(format!("{profile} は領域を選べるスケッチではありません"))
-        })?
-        .profile(regions)
-        .map_err(EvalError::InvalidData)
+    kmb_cad::region_pick::picked(ctx, profile, regions)
 }
 
 fn profile_inputs(profile: FeatureId, regions: &[String]) -> Vec<InputRef> {
     let mut v = vec![output(profile, "profile")];
     if !regions.is_empty() {
-        v.push(output(profile, "faces"));
+        v.extend(kmb_cad::region_pick::inputs(profile));
     }
     v
 }

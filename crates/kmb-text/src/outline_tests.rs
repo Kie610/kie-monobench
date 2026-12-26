@@ -26,7 +26,7 @@ fn font(bytes: &[u8], text: &str) -> OutlineFont {
 }
 
 fn regions_of(text: &str, f: &OutlineFont, style: &Style) -> Vec<kmb_core::Region> {
-    glyph::regions(lay_out_with(text, style, Some(f), [0.0, 0.0]).rings)
+    glyph::regions(lay_out_with(text, style, Some(f), [0.0, 0.0]).rings, None)
 }
 
 fn area(r: &kmb_core::Region) -> f64 {
@@ -189,7 +189,7 @@ fn outline_letters_follow_a_circle() {
         [0.0, 0.0],
     )
     .unwrap();
-    let r = glyph::regions(laid.rings);
+    let r = glyph::regions(laid.rings, None);
     assert_eq!(r.len(), 4, "字ごとに 2 つ");
     // どの点も円のまわり(半径 20 mm から字の高さほど)
     let (lo, hi) = bounds(&laid.segments);

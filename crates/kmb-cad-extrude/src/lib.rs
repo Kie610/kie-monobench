@@ -6,8 +6,6 @@ use kmb_core::{
 };
 use serde::{Deserialize, Serialize};
 
-mod refind;
-
 pub const EXTRUDE: &str = "solid.extrude@1";
 /// 選んだスケッチを押し出す操作。
 pub const EXTRUDE_SKETCH: &str = "cad.extrude";
@@ -721,22 +719,7 @@ impl Extrude {
         let p = if self.regions.is_empty() {
             profile_from(ctx, profile)?
         } else {
-            let faces = kmb_core::ProfileFaces::from_value(ctx.output(profile, "faces")?)
-                .ok_or_else(|| {
-                    EvalError::InvalidData(format!(
-                        "{profile} は領域を選べるスケッチではありません"
-                    ))
-                })?;
-            let split = ctx
-                .output(profile, kmb_interchange::split::SPLIT_OUTPUT)
-                .ok()
-                .and_then(|v| {
-                    <kmb_interchange::split::SplitCurves as kmb_core::Payload>::from_value(v)
-                })
-                .unwrap_or_default();
-            let keys =
-                refind::refind(&faces, &split, &self.regions).map_err(EvalError::InvalidData)?;
-            faces.profile(&keys).map_err(EvalError::InvalidData)?
+            kmb_cad::region_pick::picked(ctx, profile, &self.regions)?
         };
         Ok(vec![Plan {
             profiles: vec![p],
@@ -1022,8 +1005,7 @@ impl Feature for Extrude {
             ));
         }
         if self.source == Source::Sketch && !self.regions.is_empty() {
-            v.push(output(self.sketch()?, "faces"));
-            v.push(output(self.sketch()?, kmb_interchange::split::SPLIT_OUTPUT));
+            v.extend(kmb_cad::region_pick::inputs(self.sketch()?));
         }
         v.extend(target_inputs(self.operation, self.target)?);
         v.extend(expr_refs(self)?);
