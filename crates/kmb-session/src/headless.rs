@@ -839,7 +839,10 @@ impl Headless {
                 .iter()
                 .map(|b| b.0)
                 .collect();
-        let labels = kmb_core::root_labels(self.doc.data(), &self.modules.registry, &bodies);
+        let data = self.doc.data();
+        let mut labels = kmb_core::root_labels(data, &self.modules.registry, &bodies);
+        // 名前を付けたボディは残す物が無い(名前を空にする変更は「ボディN」に戻すため)
+        labels.retain(|root, _| !data.body_names.contains_key(root));
         let out = change(&mut self.doc).map_err(|e| e.to_string())?;
         self.keep_body_names(depth, &labels, &bodies);
         touched.extend(
@@ -896,7 +899,8 @@ impl Headless {
 
     /// 名前を付けていないボディの「ボディN」が、`depth` より後の変更で変わったら、変わる前の名前
     /// `before` を付けた名前にして残す(ほかのボディを消す・途中に足す・順を替えると番号が詰まり、
-    /// 残ったボディが別のボディの名前になる)。同じ取り消し単位なので、取り消すと元に戻る。
+    /// 残ったボディが別のボディの名前になる)。`before` には、名前を付けていなかったボディだけを
+    /// 入れる。同じ取り消し単位なので、取り消すと元に戻る。
     fn keep_body_names(
         &mut self,
         depth: usize,

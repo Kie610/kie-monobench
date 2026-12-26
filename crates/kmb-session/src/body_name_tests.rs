@@ -40,8 +40,8 @@ fn list(ids: &[(FeatureId, &str)]) -> Vec<(FeatureId, String)> {
     list
 }
 
-/// 機能 `id` のボディの角の辺の数と、x の範囲の中心。
-fn edges_and_centre(h: &Headless, id: FeatureId) -> (usize, f64) {
+/// 機能 `id` のボディの体積と、x の範囲の中心。
+fn volume_and_centre(h: &Headless, id: FeatureId) -> (f64, f64) {
     let Some(FeatureStatus::Ok { outputs, .. }) = h.report().feature(id) else {
         panic!("{id}: {:?}", h.report().feature(id));
     };
@@ -49,7 +49,7 @@ fn edges_and_centre(h: &Headless, id: FeatureId) -> (usize, f64) {
         panic!("ボディでない")
     };
     let (lo, hi) = h.kernel().bounds(body).unwrap();
-    (h.kernel().edges(body).unwrap().len(), (lo[0] + hi[0]) / 2.0)
+    (h.kernel().volume(body).unwrap(), (lo[0] + hi[0]) / 2.0)
 }
 
 #[test]
@@ -68,14 +68,16 @@ fn deleting_another_body_keeps_the_names_and_the_cut_edge_of_the_rest() {
         before,
         list(&[(a, "ボディ1"), (cut, "ボディ2"), (c, "ボディ3")])
     );
-    let shape = edges_and_centre(&h, cut);
-    // 落とした面の縁の 4 本は数えない
-    assert_eq!(shape.0, 11, "角を 1 つ落とした板");
+    let shape = volume_and_centre(&h, cut);
+    assert!(
+        (shape.0 - 497.5).abs() < 1e-6,
+        "角を 1 つ落とした板: {shape:?}"
+    );
 
     let (tx, _) = h.remove_with_users_tx(&[sketch]);
     h.apply(tx).unwrap();
     assert_eq!(labels(&h), list(&[(cut, "ボディ2"), (c, "ボディ3")]));
-    assert_eq!(edges_and_centre(&h, cut), shape);
+    assert_eq!(volume_and_centre(&h, cut), shape);
     // 次に足すボディは、残っている名前と重ならない
     let [_, d] = plate(&mut h, 60.0);
     let kept = [(cut, "ボディ2"), (c, "ボディ3"), (d, "ボディ4")];
