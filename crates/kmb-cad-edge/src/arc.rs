@@ -245,11 +245,15 @@ fn into_face(faces: &[FaceInfo], e: &EdgeInfo, face: &str, p: P3) -> Option<P3> 
 
 /// 辺 `e` の両端(`a` と `b`)それぞれの切り方。`all` は形の辺すべて(まっすぐな辺と円の辺)。
 /// 切らない端(出っ張った角や、隣の辺が無い所)は `None`。
+///
+/// `picked` を渡すと、へこんだ角で出会う辺がその中に無い時に、角の二等分の面でなく、その辺の
+/// 向こうの面(段の壁など)を延ばした面で切る。二等分の面だと、選んでいない辺の下まで斜めに削る。
 pub(crate) fn clips(
     faces: &[FaceInfo],
     all: &[EdgeInfo],
     e: &EdgeInfo,
     size: f64,
+    picked: Option<&[EdgeInfo]>,
 ) -> [Option<Clip>; 2] {
     let closed = e.arc.is_some() && near(e.a, e.b);
     if closed {
@@ -287,6 +291,21 @@ pub(crate) fn clips(
             let reflex = k::dot(inside, tg) < -1e-9;
             if !(tangent || reflex) {
                 continue;
+            }
+            if !tangent && picked.is_some_and(|p| !p.contains(g)) {
+                let wall = g.faces.iter().find(|f| *f != face);
+                let wall = wall.and_then(|f| planar_normal(faces, f));
+                if let Some(w) = wall.filter(|w| k::dot(*w, te).abs() > 1e-6) {
+                    let m = k::scale(w, k::dot(w, te).signum());
+                    return Some(Clip {
+                        p,
+                        m,
+                        n: unit(k::sub(n, k::scale(m, k::dot(n, m)))),
+                        curve: Vec::new(),
+                        overlap: 0.0,
+                        with: None,
+                    });
+                }
             }
             let m = if tangent { te } else { unit(k::sub(te, tg)) };
             // 円の辺が入る角は、2 本の辺から等しい距離の曲がった線で切る
