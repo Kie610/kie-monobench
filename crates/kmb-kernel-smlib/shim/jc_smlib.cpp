@@ -773,7 +773,8 @@ int jc_extrude_taper(const JcPlane* plane, const JcSegment* segments, const uint
 }
 
 int jc_revolve(const JcPlane* plane, const JcSegment* segments, const uint32_t* loop_lens, size_t loop_count,
-               const double axis_origin[3], const double axis_dir[3], double angle, JcBrep** out)
+               const int32_t* holes, const double axis_origin[3], const double axis_dir[3], double angle,
+               JcBrep** out)
 {
     return guarded([&] {
         double m[4][4];
@@ -799,12 +800,10 @@ int jc_revolve(const JcPlane* plane, const JcSegment* segments, const uint32_t* 
                 result = std::move(p);
                 continue;
             }
-            // 2 つ目以降のループ: 最初のループの内側なら穴、外側なら別の立体として足す
-            int rel = 0;
-            double dist = 0;
-            check(SmApiBrepRelationship(result.get(), p.get(), rel, dist), "回転の形の位置関係");
+            // 一周しない回転では、穴の始まりと終わりの面が外周の形と同じ平面に重なる。位置関係では
+            // 中にあると出ないので、呼び出し側の印で決める
             SmBrep* r = nullptr;
-            const SmApiStatus st = rel == 3 ? SmApiBooleanDifference(result.get(), p.get(), r)
+            const SmApiStatus st = holes[i] ? SmApiBooleanDifference(result.get(), p.get(), r)
                                             : SmApiBooleanUnion(result.get(), p.get(), r);
             if (st == SM_SUCCESS)
                 p.release();

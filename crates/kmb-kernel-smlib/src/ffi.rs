@@ -288,6 +288,7 @@ unsafe extern "C" {
         segments: *const JcSegment,
         loop_lens: *const u32,
         loop_count: usize,
+        holes: *const i32,
         axis_origin: *const f64,
         axis_dir: *const f64,
         angle: f64,
@@ -703,15 +704,18 @@ fn p_count(knots: &[f64], degree: u32) -> u32 {
     (knots.len() as u32).saturating_sub(degree + 1)
 }
 
+/// `holes[i]` が 0 でないループは引き、0 のループは足す。
 pub fn revolve(
     plane: &JcPlane,
     segments: &[JcSegment],
     loop_lens: &[u32],
+    holes: &[i32],
     axis_origin: [f64; 3],
     axis_dir: [f64; 3],
     angle: f64,
 ) -> Result<Brep, String> {
     debug_assert_eq!(loop_lens.iter().sum::<u32>() as usize, segments.len());
+    debug_assert_eq!(loop_lens.len(), holes.len());
     let mut out = std::ptr::null_mut();
     // SAFETY: 同上
     let code = unsafe {
@@ -720,6 +724,7 @@ pub fn revolve(
             segments.as_ptr(),
             loop_lens.as_ptr(),
             loop_lens.len(),
+            holes.as_ptr(),
             axis_origin.as_ptr(),
             axis_dir.as_ptr(),
             angle,

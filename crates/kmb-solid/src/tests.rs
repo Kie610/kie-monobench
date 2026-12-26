@@ -1587,7 +1587,7 @@ fn two_sides_take_their_own_extent() {
 }
 
 /// 押し出しの矢印は形が伸びる側にだけ出て、「距離」の側は打った長さになる。片側を「すべて」にした時、
-/// 始まりの面をずらすために反対側へ余した分(1 mm 余り)は、矢印にも結合した形にも入らない。
+/// 始まりの面をずらすために反対側へ余した分(1 mm 余り)は、矢印に入らない。結合の時は余さない。
 #[test]
 fn extrude_arrows_point_where_the_shape_grows() {
     use kmb_cad::Extent::{All, Distance};
@@ -1713,12 +1713,103 @@ fn extrude_arrows_point_where_the_shape_grows() {
             };
             assert!(ok, "{what}: {tips:?} 正しくは {want:?}");
         }
-        // 結合: 距離の側は、台の面から打った長さだけ出る(同じ平面で接する形は truck が苦手なので SMLib だけ)
-        if k.is_truck() || extent2 != back_by || d2 != 0.5 {
+        // 結合: 貫かない側は、打った長さだけ台の面から出て、打っていなければ台の面のまま
+        // (同じ平面で接する形は truck が苦手なので SMLib だけ)
+        if k.is_truck() {
             continue;
         }
         let m = final_mass(&mut make(Operation::Join).0, &k);
-        assert!(close(m.min[2], -0.5, 1e-6), "{what}: 下の端 {}", m.min[2]);
+        let typed = |side: f64| {
+            let tip = want.iter().find(|w| **w * side > 0.0).copied();
+            at + tip.unwrap_or(0.0)
+        };
+        let (lo, hi) = (typed(-1.0).min(0.0), typed(1.0).max(10.0));
+        assert!(
+            lo.is_infinite() || close(m.min[2], lo, 1e-6),
+            "{what}: 下の端 {} 正しくは {lo}",
+            m.min[2]
+        );
+        assert!(
+            hi.is_infinite() || close(m.max[2], hi, 1e-6),
+            "{what}: 上の端 {} 正しくは {hi}",
+            m.max[2]
+        );
+    }
+}
+
+/// 「すべて」で結合・交差しても、輪郭の後ろへは形が出ない。輪郭が台の面の中・台の縁をまたぐ所・
+/// 台の中の高さのどこにあっても、始まりの面が台の面と重なる形をカーネルが作れる。
+#[test]
+fn joining_through_all_never_reaches_behind_the_profile() {
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は同じ平面で接する形のブーリアンに失敗する");
+    }
+    // 20×20×10 の台に、5×5 の輪郭を x から。at は輪郭の高さ、over は台の外へ出る幅
+    for (at, direction) in [
+        (0.0, Direction::Normal),
+        (10.0, Direction::Reverse),
+        (4.0, Direction::Normal),
+        (4.0, Direction::Reverse),
+    ] {
+        for (x, over) in [(5.0, 0.0), (15.0, 0.0), (17.0, 2.0)] {
+            for operation in [Operation::Join, Operation::Intersect] {
+                let what = format!("z {at} {direction:?} x {x} {operation:?}");
+                let mut b = DocBuilder::new();
+                let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 20.0, 20.0);
+                let block = extrude_with(
+                    &mut b,
+                    "台",
+                    s,
+                    "10 mm",
+                    Direction::Normal,
+                    None,
+                    kmb_cad::Extent::Distance,
+                    Operation::New,
+                    None,
+                );
+                let mut s = SketchBuilder::new(SketchPlane::Xy);
+                let o = s.fixed_point(0.0, 0.0);
+                let c = s.point_from(o, &format!("{x} mm"), "5 mm", [x, 5.0]);
+                s.rectangle(c, "5 mm", "5 mm", [x, 5.0, 5.0, 5.0]);
+                let mut s = s.build();
+                s.offset = Some(format!("{at} mm"));
+                let s = b.feature(kmb_sketch::SKETCH, "輪郭", s);
+                extrude_with(
+                    &mut b,
+                    "すべて",
+                    s,
+                    "1 mm",
+                    direction,
+                    None,
+                    kmb_cad::Extent::All,
+                    operation,
+                    Some(block),
+                );
+                let m = final_mass(&mut b.finish("後ろへ出ない"), &k);
+                let up = direction == Direction::Normal;
+                let depth = if up { 10.0 - at } else { at };
+                // 押し出す先は、台の先の面を少し越える
+                let past = if up { m.max[2] - 10.0 } else { -m.min[2] };
+                let (volume, behind) = if operation == Operation::Join {
+                    (
+                        4000.0 + 5.0 * over * depth + 25.0 * past,
+                        if up { m.min[2] } else { m.max[2] - 10.0 },
+                    )
+                } else {
+                    (
+                        5.0 * (5.0 - over) * depth,
+                        if up { m.min[2] - at } else { m.max[2] - at },
+                    )
+                };
+                assert!(close(behind, 0.0, 1e-6), "{what}: 後ろへ {behind}");
+                assert!(
+                    close(m.volume, volume, 1e-6),
+                    "{what}: {} 正しくは {volume}",
+                    m.volume
+                );
+            }
+        }
     }
 }
 

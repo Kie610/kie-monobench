@@ -7,6 +7,7 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+joining_through_all_never_reaches_behind_the_profile = "truck の回(始まりの面が台の面と同じ平面で接するブーリアンに失敗する。失敗は理由つきの誤りになる)"
 a_thin_closed_void_in_a_small_block_far_from_the_origin_is_exact_or_refused = "truck の回(シェルに対応していない)"
 shell_of_a_part_with_a_neck_thinner_than_two_walls_is_exact_or_refused = "truck の回(シェルに対応していない)"
 shell_of_a_plate_with_a_cone_boss_as_tall_as_the_wall_is_sane_or_refused = "truck の回(シェルに対応していない)"
