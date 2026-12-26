@@ -17,13 +17,13 @@
   (1.0.0 のブーリアンは、これが無いと解放済みのメモリに書き込む)
 - 許諾: 写しそのものは元と同じ Apache License 2.0(変えた所はファイルの先頭と `smlibpy patch` の注記)。smlibpy は MIT(`smlibpy-patches/LICENSE`)
 - 直した中身の説明: `smlibpy-patches/README-upstream.md`(smlibpy の原文)
-- このリポジトリで足した直し(印 `kie-monobench patch`、ファイルの先頭に説明): `SmProtoTopology.cpp` の `GlueCoincidentBrepVertices` は、重なった 2 つの頂点を結ぶ辺のうち先の辺で相手の頂点を消した(縮めた・つないだ)後は、残りの辺でその頂点をもう一度つながない。つなぐと消えた頂点を読み、時々落ちる(縦の辺を壁より少し大きく丸めた箱の上を開けるシェル)。確かめ方は `kmb-solid` の試験 `shell_round_a_fillet_as_thick_as_the_wall_keeps_the_wall` を `--exact … --nocapture` で 1 つずつ何十回か流し、落ちないこと(valgrind やアドレスの検査つきでは落ちる道を通らないので使えない)。smlibpy の版を上げる時はこの印の所も移す
+- このリポジトリで足した直し(印 `kie-monobench patch`、ファイルの先頭に説明): `SmProtoTopology.cpp` の `GlueCoincidentBrepVertices` は、重なった 2 つの頂点を結ぶ辺のうち先の辺で相手の頂点を消した(縮めた・つないだ)後は、残りの辺でその頂点をもう一度つながない。つなぐと消えた頂点を読み、時々落ちる(縦の辺を壁より少し大きく丸めた箱の上を開けるシェル)。確かめ方は `kmb-solid` の試験 `shell_round_a_fillet_as_thick_as_the_wall_keeps_the_wall` を `--exact … --nocapture` で 1 つずつ何十回か流し、落ちないこと(valgrind やアドレスの検査つきでは落ちる道を通らないので使えない)。`CombineProtoEdge` は辺をまとめる時に、重なりの相手の表をまとめた先の辺へ付け替え、`SplitIntersectingProtoEdges` は渡された辺を消したらそこで止まる。元は消えた辺が表に残り、解放済みの辺を読んで落ちる。ほとんど直線の弧を回した面のオフセットで起きる。確かめ方は `kmb-solid` の試験 `revolving_and_offsetting_a_nearly_straight_arc_is_exact`。smlibpy の版を上げる時はこの印の所も移す
 
 ## smlib-patches/(このリポジトリで直した SMLib)
 
 - 出どころ: usd-brep 1.0.0(commit c9c5979)の `source/SMLib/src` のファイルを直した写し。ビルドでは同じ名前の元のファイルの代わりに、環境変数によらずいつも使う(`crates/smlib-sys/build.rs`)
 - 許諾: 元と同じ Apache License 2.0(`usd-brep/LICENSE`)。変えた所はファイルの先頭の説明と `kie-monobench patch` の印
-- `SmOffsetExecutive.cpp`: シェルで元の形に近すぎる面を消す時(`RemoveExcessFaces`)に、元の形と動かした面を結ぶ表から消した面を外す。外さないと、続く `PiecewiseMerge` が解放済みの面を読む。厚みが内接半径以上の閉じたシェル(10 の立方体を厚さ 5 で、など)で起き、Linux では読めてしまうので通るが、Windows では落ちる(0xc0000005)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `shell_thicker_than_the_inradius_is_refused` を流し、解放済みの読み込み(Invalid read)が出ないこと
+- `SmOffsetExecutive.cpp`: シェルで元の形に近すぎる面を消す時(`RemoveExcessFaces`)に、元の形と動かした面を結ぶ表から消した面を外す。外さないと、続く `PiecewiseMerge` が解放済みの面を読む。厚みが内接半径以上の閉じたシェル(10 の立方体を厚さ 5 で、など)で起き、Linux では読めてしまうので通るが、Windows では落ちる(0xc0000005)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `shell_thicker_than_the_inradius_is_refused` を流し、解放済みの読み込み(Invalid read)が出ないこと。もう 1 つ、動かした面を延ばす長さ(元は動かす距離の 5 倍)を、動かすと面どうしが離れる辺のうちいちばん鋭い物に合わせて増やす。元は鋭い角で折り返す丸い管のシェルで届かず、縁が離れたまま閉じた立体として返り、体積が違う。確かめ方は `kmb-solid` の試験 `shells_of_bent_sweeps_keep_the_wall`
 - `SmPrimitiveCreation.cpp`: 壁を傾けた押し出し(`CreateTaperExtrude`)で先のふたの面を作れなかった時に、どの辺の物にもなっていない曲線だけを消す。元は縁の曲線を全部消し、途中まで作った面の辺が持つ曲線を 2 度消していた。輪郭の細い所の壁が出会ったすぐ先の高さで起き、Linux でも落ちる(SIGSEGV)。確かめ方は valgrind で `kmb-kernel-smlib` の試験 `a_drafted_extrude_past_its_neck_says_where_it_closes` を流し、解放済みの読み書きが出ないこと
 - `SmTrimSrfCache.cpp`: 面を細かく分けた木を作る関数(`BuildTree`)が途中で失敗しても、作る間だけ使う部品を片付け、木からの指し先を元の面へ付け替える。元は失敗の道で飛ばしていたので、残った木を次の計算が使って空の指し先を読む。わずかに傾いて接する輪と筒の結合で落ちる。確かめ方は `kmb-kernel-smlib` の試験 `a_ring_and_a_slightly_tilted_tube_do_not_crash`
 - `SmMerge.cpp`: ブーリアンの仕上げ(`BooleanPostProcess`)で、初めに控えた辺・頂点のうち途中で消えた物を、立体が今持つ辺・頂点に入っているかで見分ける。元は消えた頂点の中身を読んで見分けていた。確かめ方は `kmb-kernel-smlib` の試験 `nearly_touching_cylinders_and_tubes_do_not_crash`

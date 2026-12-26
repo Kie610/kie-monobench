@@ -122,6 +122,7 @@ mod shell_tests;
 mod shell_wall_tests;
 mod surface_tests;
 mod sweep_loft_tests;
+mod swept_hard_tests;
 mod tests;
 mod text_outline_tests;
 mod text_tests;

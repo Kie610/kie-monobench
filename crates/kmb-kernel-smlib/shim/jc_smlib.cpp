@@ -885,6 +885,11 @@ int jc_patch_solid(const JcPatch* patches, size_t count, int64_t start_tag, int6
                       "端の線");
                 (end ? ends : starts).Add(c);
             }
+            if (p.caps & 4)
+            {
+                delete srf;
+                continue;
+            }
             SmTArray<SmFace*> faces;
             check(brep->CreateFacesFromSurface(srf, dom, SM_CT_G1, faces), "曲面の面");
             for (ULONG f = 0; f < faces.GetSize(); ++f)

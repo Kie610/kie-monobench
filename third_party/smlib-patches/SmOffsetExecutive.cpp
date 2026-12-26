@@ -5,6 +5,10 @@
 //   動かした面を結ぶ表(m_vFUToF・m_vEToF・m_vVToF・m_vBlendToFaces)からも外す。外さないと、
 //   続く PiecewiseMerge が表に残った解放済みの面から曲面を読む(厚みが形の内接半径以上の
 //   閉じたシェルで起きる。Windows では読み先が再利用されていて落ちる)。
+//   SmOffsetExecutive::GetCreateExtendedSurface は、動かした面を延ばす長さを、動かすと面どうしが
+//   離れる辺(内へ動かす時は凹んだ辺)のうちいちばん鋭い物に合わせる。動かした 2 枚の面が出会うまでに要る長さは 動かす距離 × tan(法線どうしの角 / 2)
+//   で、決まった 5 倍では鋭い角に届かない。届かないと、縁が離れたまま閉じた立体として返り、
+//   体積が違う(30° で折り返す丸い管のシェル)。
 // 元の表記はこの下に変えずに続く。
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -35,6 +39,53 @@
 
 
 //#define SM_VALIDATE_TOPOLOGY 1
+
+// kie-monobench patch: 動かした面を延ばす長さ(動かす距離の倍数)。DoExtendedOffset の間だけ、
+// 鋭い辺に合わせて大きくする。延ばしすぎると作れなくなる形があるので、要る時だけ元の 5 倍を超える。
+// 斜めに切れた面は短い側の延びが足りなくなるので、出会うまでの長さに 3 倍の余裕を取る。
+static const double s_dDefaultExtendFactor = 5.0 ;
+static const double s_dReachMargin         = 3.0 ;
+static thread_local double s_dExtendFactor = s_dDefaultExtendFactor ;
+
+// 面を動かすと両側が離れる辺で、出会うまで延ばす長さ(動かす距離に比べた倍数)の最大。
+// 反対側の辺(動かすと面どうしが重なる辺)は、切り詰めるだけで延ばさないので数えない
+static double sm_SharpestEdgeReach(const SmBrep * pBrep, SmBoolean bInset)
+{
+  const ULONG  lSampleCnt = 16 ;
+  const double dMaxReach  = 20.0 ; // 面がほぼ折り重なる辺(約 6° 以下)は、延ばしても出会う所が遠すぎる
+  double       dReach     = 0.0 ;
+  SmTArray<SmEdge*> sEdges ;
+  pBrep->GetEdges(sEdges) ;
+  for(ULONG ii=0;ii<sEdges.GetSize();ii++)
+    {
+      SmEdge *pEdge = sEdges[ii] ;
+      if(!pEdge->IsManifold() || pEdge->GetCurve() == NULL)
+        { continue ; }
+      SmExtent1d sIvl = pEdge->GetInterval() ;
+      for(ULONG jj=0;jj<=lSampleCnt;jj++)
+        {
+          double dAngle = 0.0 ;
+          double dParam = sIvl.GetMin() + (sIvl.GetMax() - sIvl.GetMin()) * double(jj) / double(lSampleCnt) ;
+          if(pEdge->CalcOuterAngle(dParam, dAngle) != SM_SUCCESS)
+            { continue ; }
+          // 外側の角は、出っ張った辺で π より大きく、凹んだ辺で小さい
+          double dHalf = (bInset ? SM_PI - dAngle : dAngle - SM_PI) * 0.5 ;
+          if(dHalf <= 0.0)
+            { continue ; }
+          double dThis = dHalf < SM_PI * 0.5 - 0.05 ? tan(dHalf) : dMaxReach ;
+          dReach = smos_Max(dReach, smos_Min(dThis, dMaxReach)) ;
+        }
+    }
+  return dReach ;
+}
+
+// 範囲を抜ける時に、延ばす長さの倍数を元へ戻す
+struct SmExtendFactorScope
+{
+  double m_dSaved ;
+  SmExtendFactorScope(double dFactor) : m_dSaved(s_dExtendFactor) { s_dExtendFactor = dFactor ; }
+  ~SmExtendFactorScope() { s_dExtendFactor = m_dSaved ; }
+} ;
 
 /*******************************************************************//**
 PURPOSE: Constructor for the SmOffsetExecutive.
@@ -1072,6 +1123,9 @@ SmStatus SmOffsetExecutive::DoExtendedOffset
   (SmBrep *& rpResult)                        // out: pointer to new result
 {
   NER(m_pOriginalBrep); // Must have one of these to get started
+
+  // kie-monobench patch: 鋭い辺でも、動かした面どうしが出会うまで延ばす
+  SmExtendFactorScope sExtendScope(smos_Max(s_dDefaultExtendFactor, s_dReachMargin * sm_SharpestEdgeReach(m_pOriginalBrep, m_bInset))) ;
 
   // allocate a temporary empty new m_pOffsetBrep to contain intermediate results
   m_pOffsetBrep = new (m_crContext) SmBrep();
@@ -2147,7 +2201,8 @@ SmStatus SmOffsetExecutive::GetCreateExtendedSurface
   NER(pBase);
 
   // Dist to extend
-  double dDistanceToExtend = m_rGeometryCreation.GetOffsetDistance() * 5.0;
+  // kie-monobench patch: 5.0 の代わりに、立体のいちばん鋭い辺に合わせた倍数
+  double dDistanceToExtend = m_rGeometryCreation.GetOffsetDistance() * s_dExtendFactor;
 
   // retrieve existing ExtendedSurface by Key if it exists
   SmSurface *pExtendedSurface = (SmSurface*)m_vSurfExtSurf.At(pBase);

@@ -7,6 +7,13 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+sweeps_round_sharp_corners_and_crossing_paths_are_exact_or_refused = "truck の回(スイープに対応していない)"
+sweeps_start_where_the_profile_is_however_the_path_is_drawn = "truck の回(スイープに対応していない)"
+lofts_join_sections_however_they_are_drawn_and_placed = "truck の回(ロフトに対応していない)"
+shells_of_bent_sweeps_keep_the_wall = "truck の回(スイープに対応していない)"
+shells_of_lofts_keep_the_wall_or_are_refused = "truck の回(ロフトに対応していない)"
+drafts_of_curved_and_filleted_faces_are_exact_or_refused = "truck の回(勾配に対応していない)"
+revolving_and_offsetting_a_nearly_straight_arc_is_exact = "truck の回(面のオフセットに対応していない)"
 joining_through_all_never_reaches_behind_the_profile = "truck の回(始まりの面が台の面と同じ平面で接するブーリアンに失敗する。失敗は理由つきの誤りになる)"
 a_thin_closed_void_in_a_small_block_far_from_the_origin_is_exact_or_refused = "truck の回(シェルに対応していない)"
 shell_of_a_part_with_a_neck_thinner_than_two_walls_is_exact_or_refused = "truck の回(シェルに対応していない)"

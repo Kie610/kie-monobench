@@ -327,6 +327,71 @@ impl Loop3 {
         k::scale(c, 1.0 / n as f64)
     }
 
+    /// 平面の上の線(点 `o`・長さ 1 の向き `d`)が輪郭の中を通る所(`d` の向きの範囲の並び)。
+    fn chords(&self, o: P3, d: P3) -> Vec<(f64, f64)> {
+        let side = k::cross(k::normalize(self.normal), d);
+        let pts: Vec<[f64; 2]> = self
+            .edges
+            .iter()
+            .flat_map(|e| {
+                let n = if matches!(e.geo, Geo::Line { .. }) {
+                    1
+                } else {
+                    64
+                };
+                (0..n).map(move |i| e.geo.at(f64::from(i) / f64::from(n)))
+            })
+            .map(|p| [k::dot(k::sub(p, o), d), k::dot(k::sub(p, o), side)])
+            .collect();
+        let mut at: Vec<f64> = (0..pts.len())
+            .map(|i| (pts[i], pts[(i + 1) % pts.len()]))
+            .filter(|(p, q)| (p[1] >= 0.0) != (q[1] >= 0.0))
+            .map(|(p, q)| p[0] + (q[0] - p[0]) * p[1] / (p[1] - q[1]))
+            .collect();
+        at.sort_by(f64::total_cmp);
+        at.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect()
+    }
+
+    /// 2 つの輪郭の中どうしが交わるか。縁や角だけで触れる物は交わらない。
+    fn runs_through(&self, other: &Loop3) -> bool {
+        let (na, nb) = (k::normalize(self.normal), k::normalize(other.normal));
+        let axis = k::cross(na, nb);
+        let s2 = k::dot(axis, axis);
+        if s2 < 1e-12 {
+            return false;
+        }
+        // 2 つの平面の交わりの線の上の点
+        let (a, b) = (self.edges[0].geo.at(0.0), other.edges[0].geo.at(0.0));
+        let (ha, hb) = (k::dot(na, a), k::dot(nb, b));
+        let o = k::scale(
+            k::add(
+                k::scale(k::cross(nb, axis), ha),
+                k::scale(k::cross(axis, na), hb),
+            ),
+            1.0 / s2,
+        );
+        let d = k::scale(axis, 1.0 / s2.sqrt());
+        // 縁が線に沿う輪郭を「中を通る」と見ないよう、線を両側へ少しずらしても中を通る所だけを見る
+        let gap = (self.total + other.total) * 1e-5;
+        let through = |l: &Loop3| -> [Vec<(f64, f64)>; 2] {
+            let side = k::scale(k::cross(k::normalize(l.normal), d), gap);
+            [side, k::scale(side, -1.0)].map(|m| l.chords(k::add(o, m), d))
+        };
+        let [a0, a1] = through(self);
+        let [b0, b1] = through(other);
+        a0.iter().any(|w| {
+            a1.iter().any(|x| {
+                b0.iter().any(|y| {
+                    b1.iter().any(|z| {
+                        let lo = w.0.max(x.0).max(y.0).max(z.0);
+                        let hi = w.1.min(x.1).min(y.1).min(z.1);
+                        hi - lo > gap
+                    })
+                })
+            })
+        })
+    }
+
     fn has_corner(&self) -> bool {
         self.corner.iter().any(|c| *c)
     }
@@ -344,13 +409,16 @@ fn arc_knots(spans: usize) -> Vec<f64> {
     v
 }
 
+/// [`Surface::caps`] の印: 端の面の縁だけを使い、面そのものは張らない(面積の無い面)。
+const EDGE_ONLY: i32 = 4;
+
 /// 曲面 1 枚(制御点は u ごとに v の並び)。
 pub struct Surface {
     pub degree_u: usize,
     pub knots_u: Vec<f64>,
     pub knots_v: Vec<f64>,
     pub rows: Vec<Vec<H>>,
-    /// 1: u の最小を始まりの端の面に、2: 最大を終わりの端の面に
+    /// 1: u の最小を始まりの端の面に、2: 最大を終わりの端の面に、4([`EDGE_ONLY`]): 面は張らない
     pub caps: i32,
     pub name: String,
 }
@@ -545,13 +613,45 @@ struct Aligned {
     bounds: Vec<Vec<f64>>,
 }
 
+/// 断面の輪郭をたどる向き(法線)をそろえる。つなぐ立体は、断面から次の断面の中心へ向かって
+/// 進むので、どの断面の法線も進む側を向くようにする(法線どうしの向きだけで比べると、直角より大きく
+/// 曲がる断面で裏返り、ねじれた形になる)。中心が隣の断面の平面に乗っていて進む側が決まらない時は、
+/// 法線どうしの向きで決める。
+fn orient(loops: &mut [Loop3]) {
+    for i in 1..loops.len() {
+        let (a, b) = (&loops[i - 1], &loops[i]);
+        let v = k::sub(b.centroid(), a.centroid());
+        let len = k::dot(v, v).sqrt();
+        let (pa, pb) = (k::dot(a.normal, v), k::dot(b.normal, v));
+        let against = if pa.abs().min(pb.abs()) > len * 1e-6 {
+            pa * pb < 0.0
+        } else {
+            k::dot(a.normal, b.normal) < 0.0
+        };
+        if against {
+            loops[i] = loops[i].reversed();
+        }
+    }
+}
+
+/// 向き `a` を向き `b` に重ねる、原点のまわりのいちばん小さい回転(向きは長さ 1)。
+fn turn_onto(a: P3, b: P3) -> Matrix4 {
+    let axis = k::cross(a, b);
+    let s = k::dot(axis, axis).sqrt();
+    if s < 1e-12 {
+        return k::IDENTITY;
+    }
+    k::rotation([0.0; 3], k::scale(axis, 1.0 / s), s.atan2(k::dot(a, b)))
+}
+
 /// 断面 `l` を、`reference`(始まり `ref_start`)にいちばん重なるように回したときの始まりの割合。
-/// 角がある断面は角から、角の無い断面(円など)は周を細かく刻んだ所から選ぶ。中心を引いてから
-/// 比べるので、大きさや位置の違いには左右されず、ねじれの量に上限は無い。
+/// 角がある断面は角から、角の無い断面(円など)は周を細かく刻んだ所から選ぶ。中心を引き、平面の
+/// 傾きの違いを戻してから比べるので、大きさ・位置・傾きの違いには左右されず、ねじれの量に上限は無い。
 fn best_start(l: &Loop3, reference: &Loop3, ref_start: f64) -> f64 {
     let m = 96;
     let cr = reference.centroid();
     let cl = l.centroid();
+    let level = turn_onto(k::normalize(l.normal), k::normalize(reference.normal));
     let refs: Vec<P3> = (0..m)
         .map(|i| k::sub(reference.at(ref_start + (i as f64 + 0.5) / m as f64), cr))
         .collect();
@@ -570,7 +670,8 @@ fn best_start(l: &Loop3, reference: &Loop3, ref_start: f64) -> f64 {
         refs.iter()
             .enumerate()
             .map(|(i, r)| {
-                let p = k::sub(l.at(t + (i as f64 + 0.5) / m as f64), cl);
+                let p =
+                    k::transform_point(&level, k::sub(l.at(t + (i as f64 + 0.5) / m as f64), cl));
                 let d = k::sub(p, *r);
                 k::dot(d, d)
             })
@@ -599,12 +700,7 @@ fn snap(l: &Loop3, s: f64) -> f64 {
 /// 断面をそろえる。`anchors[i]` があれば断面 i の始まりをそこにし(1 本目のガイドレール)、
 /// `seconds[i]` があれば、その所どうしも対応させる(2 本目のガイドレール)。
 fn align(mut loops: Vec<Loop3>, anchors: Option<&[f64]>, seconds: Option<&[f64]>) -> Aligned {
-    // 向きをそろえる(隣の断面と輪郭の向き(法線)が逆なら、たどる向きを逆にする)
-    for i in 1..loops.len() {
-        if k::dot(loops[i].normal, loops[i - 1].normal) < 0.0 {
-            loops[i] = loops[i].reversed();
-        }
-    }
+    orient(&mut loops);
     let n = loops.len();
     let starts: Vec<f64> = match anchors {
         Some(a) => a.to_vec(),
@@ -957,6 +1053,17 @@ fn loft_with_point(
             ));
         }
     }
+    for i in 1..loops.len() {
+        if point.is_some_and(|(index, _)| index == i || index + 1 == i) {
+            continue;
+        }
+        if loops[i - 1].runs_through(&loops[i]) {
+            return Err(format!(
+                "断面 {i} と断面 {} が交わっています。続けて並べる断面は、離すか端だけで触れるように置いてください(交わる断面をつなぐと、形が自分と重なります)",
+                i + 1
+            ));
+        }
+    }
     let rails: Vec<Rail> = rails
         .iter()
         .enumerate()
@@ -967,11 +1074,7 @@ fn loft_with_point(
         align(loops, None, None)
     } else {
         let mut ls = loops;
-        for i in 1..ls.len() {
-            if k::dot(ls[i].normal, ls[i - 1].normal) < 0.0 {
-                ls[i] = ls[i].reversed();
-            }
-        }
+        orient(&mut ls);
         let pick = |r: &Rail| -> Vec<f64> {
             let mut picks: Vec<f64> = ls
                 .iter()
@@ -1018,6 +1121,11 @@ fn loft_with_point(
         }
         let first = usize::from(point.is_some_and(|(i, _)| i == 0));
         let name = piece(&al, first, b, spans).1.to_string();
+        // 続く断面が同じ線を共有する所は面積の無い面になるので、端の面の縁だけを使う
+        let still = curves.windows(2).all(|w| {
+            let mut pairs = w[0].iter().zip(&w[1]);
+            pairs.all(|(p, q)| dist(euclid(*p), euclid(*q)) < 1e-9)
+        });
         let (degree, knots, rows) = skin_rows(&curves, &params);
         out.push(Surface {
             degree_u: degree,
@@ -1028,7 +1136,7 @@ fn loft_with_point(
                 Some((0, _)) => 2,
                 Some(_) => 1,
                 None => 3,
-            },
+            } | if still { EDGE_ONLY } else { 0 },
             name: format!("{tag}:side:{name}"),
         });
     }
@@ -1492,10 +1600,10 @@ pub fn sweep(
     let n = k::normalize(plane.normal());
     let on_plane = |p: P3| k::dot(k::sub(p, plane.origin), n).abs() < 1e-4;
     if closed {
-        // 輪郭の平面の上にある頂点から始める
+        // 輪郭の平面の上にある頂点から始める(呼ぶ側が、輪郭に近い所から始まる並びにして渡す)
         let i = (0..edges.len())
             .find(|&i| on_plane(edges[i].geo.at(0.0)))
-            .ok_or("閉じた経路の頂点の 1 つを、輪郭の平面の上に置いてください")?;
+            .ok_or("閉じた経路が輪郭の平面を横切っていません(輪郭の平面を横切る位置に経路を置いてください)")?;
         edges.rotate_left(i);
     } else if !on_plane(edges[0].geo.at(0.0)) {
         if on_plane(edges[edges.len() - 1].geo.at(1.0)) {

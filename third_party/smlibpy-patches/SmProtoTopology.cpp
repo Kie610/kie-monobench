@@ -17,6 +17,12 @@
 //   tolerance and one long, squeezing the short one deletes the Vertex and the long one then
 //   handed it to SmBrep::GlueVertices: a call through freed memory that crashed now and then
 //   (inner shell of a box with a rounded vertical edge just larger than the wall).
+//   SmProtoEdge::CombineProtoEdge moves the absorbed ProtoEdge's overlap links to the ProtoEdge that
+//   stays. The absorbed one is deleted right after, and the ProtoEdges overlapping it still listed it:
+//   GetOverlappingPEGroup read freed memory and crashed (offset of a face revolved from an arc that
+//   is almost straight, radius 1e6 mm).
+//   SmProtoTopologyManager::SplitIntersectingProtoEdges stops when the ProtoEdge it was given is the
+//   one it deleted; the next solution would split the freed ProtoEdge.
 // The original notices follow unchanged.
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -3326,7 +3332,22 @@ void SmProtoEdge::CombineProtoEdge( SmProtoEdge *pOtherPE )
 
   pOtherPE->m_pProtoTopoMgr = this->m_pProtoTopoMgr; // Presumably the same anyway...
 
-  m_sOverlappingPEs.Append( pOtherPE->m_sOverlappingPEs) ;
+  // kie-monobench patch: overlap links are two-way. The caller deletes pOtherPE, so every ProtoEdge
+  // that lists it must list 'this' instead.
+  ULONG lOverlapIdx ;
+  for(ii=0;ii<pOtherPE->m_sOverlappingPEs.GetSize();ii++)
+  {
+      SmProtoEdge *pOverlapPE = pOtherPE->m_sOverlappingPEs[ii] ;
+      while(pOverlapPE->m_sOverlappingPEs.FindElement( pOtherPE, lOverlapIdx) )
+        { pOverlapPE->m_sOverlappingPEs.RemoveAt( lOverlapIdx) ; }
+
+      if(pOverlapPE != this )
+        {
+          pOverlapPE->m_sOverlappingPEs.AddUnique( this) ;
+          m_sOverlappingPEs.AddUnique( pOverlapPE) ;
+        }
+  }
+  pOtherPE->m_sOverlappingPEs.ReSet() ;
 
   SmProtoVertex *pThisStartPV  = this->GetStartProtoVertex();
   SmProtoVertex *pOtherStartPV = pOtherPE->GetStartProtoVertex();
@@ -6884,7 +6905,11 @@ SmBoolean bDebugMe3=FALSE;
           pPE1ToCombine->CombineProtoEdge( pPE2ToCombine) ;
 
           this->RemoveProtoEdge( pPE2ToCombine) ;
+          // kie-monobench patch: the remaining solutions would split pPE2 after it was deleted.
+          SmBoolean bDeletedPE2 = (pPE2ToCombine == pPE2) ;
           delete pPE2ToCombine; pPE2ToCombine=NULL;
+          if(bDeletedPE2)
+            { break ; }
 
         } // end Range solution branch.
 
