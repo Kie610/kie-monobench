@@ -242,8 +242,11 @@ impl Sketch {
 
     /// ポリゴンの拘束 `id` の辺の数を `n`(3〜64)にする。最初の辺とその両端は残し(付けた拘束や
     /// 寸法も残る)、ほかの辺を作り直す。頂点は今の外接円の上に、最初の辺と同じ回り方で並べる。
-    /// 拘束の番号は変わらない。直せなければ偽。
+    /// 拘束の番号は変わらない。直せなければ偽(角を丸めた・落とした物も、[`Sketch::polygon_cut`])。
     pub fn set_polygon_sides(&mut self, id: ConstraintId, n: usize) -> bool {
+        if self.polygon_cut(id) {
+            return false;
+        }
         let Some(at) = self.constraints.iter().position(|c| c.id == id) else {
             return false;
         };
@@ -291,6 +294,43 @@ impl Sketch {
         let at = at.min(self.constraints.len());
         self.constraints.insert(at, kept);
         true
+    }
+
+    /// ポリゴンの拘束 `id` の角を丸めたか落としたか。輪郭は縮めた辺が作り、拘束は元の角から角までの
+    /// 補助線を結んでいる([`Sketch::span_lengths`])ので、辺を作り直すと輪郭が残って重なる。
+    pub fn polygon_cut(&self, id: ConstraintId) -> bool {
+        let Some(K::Polygon { sides, .. }) = self
+            .constraints
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| &c.kind)
+        else {
+            return false;
+        };
+        let ends = |line: EntityId, wanted: bool| match self.entity(line) {
+            Some(Entity::Line {
+                a, b, construction, ..
+            }) if *construction == wanted => Some([*a, *b]),
+            _ => None,
+        };
+        sides.iter().filter_map(|l| ends(*l, true)).any(|span| {
+            let [Some(p), Some(q)] = span.map(|e| self.pos(e)) else {
+                return false;
+            };
+            let along = sub(q, p);
+            // 元の角が、辺と同じ直線の上の輪郭の線に載っている
+            self.constraints.iter().any(|c| match c.kind {
+                K::PointOnLine { point, line } if span.contains(&point) => ends(line, false)
+                    .is_some_and(|cut| {
+                        cut.iter().all(|e| {
+                            self.pos(*e).is_some_and(|r| {
+                                cross(along, sub(r, p)).abs() < 1e-6 * dot(along, along).max(1.0)
+                            })
+                        })
+                    }),
+                _ => false,
+            })
+        })
     }
 
     /// 辺 `side` を持つポリゴンの拘束。
@@ -553,9 +593,13 @@ impl Sketch {
         to
     }
 
-    /// 線分 `line` の長さの寸法を、今の両端の点の距離の寸法に替える。角を丸める・落とすために端を
-    /// 縮める直前に呼び、寸法が元の角から角までを測り続けるようにする(縮めた線の長さを測ると、
-    /// 決めた外形がその分だけ伸びる)。番号・式・参照寸法の印・札の位置はそのまま残す。
+    /// 線分 `line` の長さを決めている物を、今の両端の点の間を測る形に替える。角を丸める・落とすために
+    /// 端を縮める直前に呼び、元の角から角までを決め続けるようにする(縮めた線の長さを使うと、決めた
+    /// 外形がその分だけ伸び縮みする)。番号・式・参照寸法の印・札の位置はそのまま残す。
+    ///
+    /// - 長さの寸法は、両端の点の距離の寸法にする。
+    /// - 「等しい」とポリゴンは線分どうしを結ぶので、元の角から角までの補助線を引いて付け替える。
+    ///   補助線の端は角の点なので、同じ辺のもう一方の角を後から丸めても引き直さない。
     pub(crate) fn span_lengths(&mut self, line: EntityId) {
         let Some(Entity::Line { a, b, .. }) = self.entity(line).cloned() else {
             return;
@@ -569,6 +613,28 @@ impl Sketch {
                     b,
                     value: value.clone(),
                 };
+            }
+        }
+        let matched = |k: &K| match k {
+            K::Equal { a, b } => *a == line || *b == line,
+            K::Polygon { sides, .. } => sides.contains(&line),
+            _ => false,
+        };
+        if !self.constraints.iter().any(|c| matched(&c.kind)) {
+            return;
+        }
+        let span = self.add_line(a, b);
+        self.set_construction(span, true);
+        for c in self.constraints.iter_mut().filter(|c| matched(&c.kind)) {
+            let ids: Vec<&mut EntityId> = match &mut c.kind {
+                K::Equal { a, b } => vec![a, b],
+                K::Polygon { sides, .. } => sides.iter_mut().collect(),
+                _ => continue,
+            };
+            for id in ids {
+                if *id == line {
+                    *id = span;
+                }
             }
         }
     }

@@ -8,6 +8,7 @@ use kmb_core::{
     Action, Arg, Context, EvalCtx, EvalError, Extension, Feature, FeatureId, Field, Gesture,
     Handle, HandleChoice, InputRef, Outcome, Outputs, Payload, Place, Registry, Value, Wires,
 };
+use kmb_interchange::split::{SPLIT_OUTPUT, SplitCurves};
 use kmb_interchange::{SEGMENTS_OUTPUT, Segments};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -302,10 +303,10 @@ impl Feature for SurfacePatch {
         let mut inputs = Vec::new();
         for reference in &self.boundary {
             let needed = match reference {
-                BoundaryRef::Region(r) => vec![output(
-                    r.profile,
-                    if r.key.is_some() { "faces" } else { "profile" },
-                )],
+                BoundaryRef::Region(r) if r.key.is_some() => {
+                    kmb_cad::region_pick::inputs(r.profile).to_vec()
+                }
+                BoundaryRef::Region(r) => vec![output(r.profile, "profile")],
                 BoundaryRef::Wire(r) => {
                     if r.wire.is_some() {
                         return Err(invalid(
@@ -427,10 +428,13 @@ impl SurfacePatch {
                 kmb_core::Profile::from_value(&read(first.profile, "profile")?)
                     .ok_or_else(|| invalid("閉じた輪郭のあるスケッチを選んでください"))?
             } else {
-                kmb_core::ProfileFaces::from_value(&read(first.profile, "faces")?)
-                    .ok_or_else(|| invalid("領域を選べるスケッチではありません"))?
-                    .profile(&keys)
-                    .map_err(invalid)?
+                let faces = kmb_core::ProfileFaces::from_value(&read(first.profile, "faces")?)
+                    .ok_or_else(|| invalid("領域を選べるスケッチではありません"))?;
+                let split = read(first.profile, SPLIT_OUTPUT)
+                    .ok()
+                    .and_then(|v| SplitCurves::from_value(&v))
+                    .unwrap_or_default();
+                kmb_cad::region_pick::profile(&faces, &split, &keys).map_err(invalid)?
             };
             validate_profile(&profile)?;
             Ok(Resolved::Profile(profile))
@@ -740,13 +744,16 @@ mod tests {
             ),
         ] {
             let patch: SurfacePatch = serde_json::from_value(json!({"boundary":[data]})).unwrap();
-            let expected = if slot == "lines" {
-                vec![
+            let expected = match slot {
+                "lines" => vec![
                     output(FeatureId(2), "lines"),
                     output(FeatureId(2), SEGMENTS_OUTPUT),
-                ]
-            } else {
-                vec![output(FeatureId(2), slot)]
+                ],
+                "faces" => vec![
+                    output(FeatureId(2), "faces"),
+                    output(FeatureId(2), SPLIT_OUTPUT),
+                ],
+                _ => vec![output(FeatureId(2), slot)],
             };
             assert_eq!(patch.inputs().unwrap(), expected);
             assert_eq!(

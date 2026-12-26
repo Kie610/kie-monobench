@@ -30,6 +30,7 @@ pub mod gear_face;
 pub mod hole;
 pub mod ink;
 pub mod motion;
+pub mod region_name;
 pub mod role;
 pub mod segment;
 pub mod split;

@@ -1,0 +1,266 @@
+//! 選んだ領域の名前から、スケッチの線を変えた後の同じ領域を選ぶ(押し出し・回転・スイープ・ロフト・
+//! 巻き付け・面を張るが使う)。
+//!
+//! 領域の名前は囲む線の区間の名前を並べた物(`e5+e6.1+e7`)。区間の番号は線の交わりの順で付くので、
+//! 選んだ領域を横切る線を足したり、囲む線を破断で分けたりすると、名前がそのままでは見つからなくなる。
+//! その時は名前に出てくる線(分けた片は分ける前の線として数える)だけで囲まれた所を探す。足した線で
+//! 分かれた領域は、選んだ線以外の線をまたいでつないで 1 つに戻し、その縁の線が元の名前の線とちょうど
+//! 同じ組の物を選び直す(分かれた領域を全部選ぶので形は変わらない)。
+//!
+//! 同じ線に囲まれた領域が 2 つ以上あると、寸法を変えた時に番号が入れ替わって、名前が隣の領域を指す
+//! ことがある。名前に側の印([`kmb_interchange::region_name`])があれば、線のどちらの側かで選ぶ。
+//!
+//! 見つからない時と、候補が 2 つ以上あって決まらない時は、別の領域に付け替えずに誤りにする。
+
+use kmb_core::{EvalCtx, EvalError, FeatureId, InputRef, Profile, ProfileFace, ProfileFaces};
+use kmb_interchange::region_name::{
+    Sides, body_of, edge_sides, line_of, mark_of, pieces_of, sides_by, sides_of,
+};
+use kmb_interchange::split::{SPLIT_OUTPUT, SplitCurves};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 領域を選ぶ機能がスケッチ `sketch` から読む出力(輪郭のほかに読む物)。
+pub fn inputs(sketch: FeatureId) -> [InputRef; 2] {
+    [
+        crate::output(sketch, "faces"),
+        crate::output(sketch, SPLIT_OUTPUT),
+    ]
+}
+
+/// 選んだ領域 `keys` を合わせた輪郭。
+pub fn picked(ctx: &EvalCtx<'_>, sketch: FeatureId, keys: &[String]) -> Result<Profile, EvalError> {
+    let faces = ProfileFaces::from_value(ctx.output(sketch, "faces")?).ok_or_else(|| {
+        EvalError::InvalidData(format!("{sketch} は領域を選べるスケッチではありません"))
+    })?;
+    let split = ctx
+        .output(sketch, SPLIT_OUTPUT)
+        .ok()
+        .and_then(<SplitCurves as kmb_core::Payload>::from_value)
+        .unwrap_or_default();
+    profile(&faces, &split, keys).map_err(EvalError::InvalidData)
+}
+
+/// 領域 `faces` から、選んだ領域 `keys` を合わせた輪郭を作る。番号の入れ替わった領域は、区間の名前を
+/// 選んだ時の番号に戻す(押し出した後の面の名前が変わらず、面や辺を選んだ後の機能も付いて来る)。
+pub fn profile(
+    faces: &ProfileFaces,
+    split: &SplitCurves,
+    keys: &[String],
+) -> Result<Profile, String> {
+    let mut names = Vec::new();
+    let mut renames: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for key in keys {
+        for name in resolve_one(faces, split, key)? {
+            // 印の無い名前は、番号が変わったまま使ってきた文書の物なので、面の名前を変えない
+            if mark_of(key).is_some() && !names.contains(&name) {
+                let map = renamed_pieces(key, &name);
+                if !map.is_empty() {
+                    renames.insert(name.clone(), map);
+                }
+            }
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    if renames.is_empty() || !distinct_after(&names, &renames) {
+        return faces.profile(&names);
+    }
+    let mut faces = faces.clone();
+    for f in &mut faces.faces {
+        let Some(map) = renames.get(&f.key) else {
+            continue;
+        };
+        for l in std::iter::once(&mut f.region.outer).chain(&mut f.region.holes) {
+            for e in &mut l.edges {
+                if let Some(old) = map.get(&e.name) {
+                    e.name.clone_from(old);
+                }
+            }
+        }
+    }
+    faces.profile(&names)
+}
+
+/// 領域の名前 `keys` を、今の領域 `faces` の名前に直す。
+pub fn resolve(
+    faces: &ProfileFaces,
+    split: &SplitCurves,
+    keys: &[String],
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for key in keys {
+        for k in resolve_one(faces, split, key)? {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 名前 `key` と本体の同じ領域。
+fn same_name<'a>(faces: &'a ProfileFaces, key: &str) -> Option<&'a ProfileFace> {
+    faces.faces.iter().find(|f| body_of(&f.key) == body_of(key))
+}
+
+fn undecided(key: &str) -> String {
+    format!(
+        "選んだ領域 {key} を囲んでいた線が囲む所が、線を変えた後は 2 つ以上あって決まりません(選び直してください)"
+    )
+}
+
+fn resolve_one(
+    faces: &ProfileFaces,
+    split: &SplitCurves,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let exact = same_name(faces, key);
+    let Some((sides, count)) = mark_of(key) else {
+        return match exact {
+            Some(f) => Ok(vec![f.key.clone()]),
+            None => refind_one(faces, split, key, None),
+        };
+    };
+    // 同じ線に同じ側から囲まれた領域
+    let alike: Vec<&ProfileFace> = faces
+        .faces
+        .iter()
+        .filter(|f| sides_of(&f.region) == sides)
+        .collect();
+    match (alike.as_slice(), exact) {
+        ([], _) => refind_one(faces, split, key, Some(&sides)),
+        ([one], _) if count == 1 => Ok(vec![one.key.clone()]),
+        // 同じ側に 2 つ以上ある物は番号で見分ける。数が変わると番号が詰まるので決められない
+        (list, Some(f)) if list.len() == count && list.iter().any(|a| a.key == f.key) => {
+            Ok(vec![f.key.clone()])
+        }
+        _ => Err(undecided(key)),
+    }
+}
+
+/// 番号の入れ替わった領域の、区間の今の名前から選んだ時の名前への対応(同じ線の区間が前も今も
+/// 1 つずつの物だけ)。
+fn renamed_pieces(old: &str, new: &str) -> BTreeMap<String, String> {
+    fn single(name: &str) -> BTreeMap<&str, Option<&str>> {
+        let mut out = BTreeMap::new();
+        for p in pieces_of(name) {
+            out.entry(line_of(p))
+                .and_modify(|v| *v = None)
+                .or_insert(Some(p));
+        }
+        out
+    }
+    let (old, new) = (single(old), single(new));
+    if !old.keys().eq(new.keys()) {
+        return BTreeMap::new();
+    }
+    old.into_iter()
+        .filter_map(|(line, was)| {
+            let (was, now) = (was?, new[line]?);
+            (was != now).then(|| (now.to_string(), was.to_string()))
+        })
+        .collect()
+}
+
+/// 名前を戻した後も、選んだ領域 `names` の別々の区間が同じ名前にならないか。
+fn distinct_after(names: &[String], renames: &BTreeMap<String, BTreeMap<String, String>>) -> bool {
+    let mut now: BTreeMap<&str, &str> = BTreeMap::new();
+    names.iter().all(|n| {
+        pieces_of(n).all(|p| {
+            let to = renames
+                .get(n)
+                .and_then(|m| m.get(p))
+                .map_or(p, String::as_str);
+            *now.entry(to).or_insert(p) == p
+        })
+    })
+}
+
+fn refind_one(
+    faces: &ProfileFaces,
+    split: &SplitCurves,
+    key: &str,
+    sides: Option<&Sides>,
+) -> Result<Vec<String>, String> {
+    let lost =
+        || format!("選んだ領域 {key} がスケッチにありません(線を変えた時は選び直してください)");
+    let origin = |piece: &str| split.origin(line_of(piece)).to_string();
+    let wanted: BTreeSet<String> = pieces_of(key).map(origin).collect();
+    let wanted_sides = sides.map(|s| sides_by(s.iter().map(|(l, s)| (l.as_str(), *s)), origin));
+    // 領域ごとの縁の区間の名前と側
+    let edges: Vec<Vec<_>> = faces
+        .faces
+        .iter()
+        .map(|f| edge_sides(&f.region).collect())
+        .collect();
+    // 区間ごとに、それを縁に持つ領域
+    let mut owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, names) in edges.iter().enumerate() {
+        for (n, _) in names {
+            owners.entry(n).or_default().push(i);
+        }
+    }
+    // 選んだ線以外の区間をまたいで領域をつなぐ。その区間の片側が外(領域が 1 つ)なら、つないだ
+    // まとまりは外へ開いていて、選んだ線だけでは囲まれていない
+    let n = faces.faces.len();
+    let mut group: Vec<usize> = (0..n).collect();
+    fn root(g: &mut [usize], mut i: usize) -> usize {
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    let mut open = vec![false; n];
+    for (name, at) in &owners {
+        if wanted.contains(&origin(name)) {
+            continue;
+        }
+        if at.len() < 2 {
+            open[at[0]] = true;
+        }
+        for w in at.windows(2) {
+            let (a, b) = (root(&mut group, w[0]), root(&mut group, w[1]));
+            group[a] = b;
+        }
+    }
+    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let r = root(&mut group, i);
+        members.entry(r).or_default().push(i);
+    }
+    let old: BTreeSet<&str> = pieces_of(key).collect();
+    // (元の名前と同じ区間の数, まとまりの領域)
+    let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
+    for list in members.values() {
+        if list.iter().any(|&i| open[i]) {
+            continue;
+        }
+        // まとまりの縁: まとまりの中で 1 つの領域だけが持つ区間
+        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+        for &i in list {
+            for (name, _) in &edges[i] {
+                *count.entry(name).or_default() += 1;
+            }
+        }
+        let rim: Vec<_> = list
+            .iter()
+            .flat_map(|&i| &edges[i])
+            .copied()
+            .filter(|(name, _)| count[name] == 1)
+            .collect();
+        let now = sides_by(rim.iter().copied(), origin);
+        if now.keys().eq(wanted.iter()) && wanted_sides.as_ref().is_none_or(|w| *w == now) {
+            let same = rim.iter().filter(|(p, _)| old.contains(p)).count();
+            found.push((same, list.clone()));
+        }
+    }
+    // 候補が 2 つ以上なら、元の名前と同じ区間を一番多く持つ物が 1 つだけの時に選ぶ
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    match found.as_slice() {
+        [] => Err(lost()),
+        [(a, _), (b, _), ..] if a == b => Err(undecided(key)),
+        [(_, list), ..] => Ok(list.iter().map(|&i| faces.faces[i].key.clone()).collect()),
+    }
+}

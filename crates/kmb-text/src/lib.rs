@@ -169,6 +169,10 @@ pub struct Text {
     /// 高さの基準(輪郭のフォントの時。1 本線はいつも大文字の高さ)
     #[serde(default, skip_serializing_if = "is_default")]
     pub basis: HeightBasis,
+    /// 輪郭の区間の名前を字ごとに付ける。文字を打ち替えても、同じ字の面と辺の名前は変わらず、消えた字の
+    /// 名前はほかの字に移らない。前に作った文書(この印が無い)は、輪の並びの順の番号のまま読む
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub letter_names: bool,
 }
 
 impl Default for Text {
@@ -196,6 +200,7 @@ impl Default for Text {
             stroke: None,
             outline: None,
             basis: HeightBasis::default(),
+            letter_names: true,
         }
     }
 }
@@ -373,6 +378,24 @@ pub struct Laid {
     pub missing: usize,
     pub warnings: Vec<String>,
     pub rings: Vec<Vec<(Segment, bool)>>,
+    /// `rings` の輪ごとの、輪の属する字の名前([`letter_names`])と字の中の番号
+    pub ring_letters: Vec<(String, usize)>,
+    /// 1 本線の字の、`segments` の線ごとの字の名前(輪郭のフォントなら空)
+    pub stroke_letters: Vec<String>,
+}
+
+/// 文字列 `text` の字ごとの名前: 文字コードと、同じ字のうち何番目か(`u56de_0`)。前の字を足しても
+/// 消しても、残った字の名前は変わらない。面の名前に使うので、英数字と `_` だけにする。
+fn letter_names(text: &str) -> Vec<String> {
+    let mut seen: std::collections::HashMap<char, usize> = Default::default();
+    text.chars()
+        .map(|ch| {
+            let n = seen.entry(ch).or_default();
+            let name = format!("u{:x}_{n}", u32::from(ch));
+            *n += 1;
+            name
+        })
+        .collect()
 }
 
 /// 線分 1 本(始点と終点)。
@@ -381,6 +404,8 @@ type Stroke = ([f64; 2], [f64; 2]);
 /// 揃えた 1 文字: 行の基準線の上での字の中心の x、その行の基準線の y、字の線
 /// (どれも揃えの点を原点にした、回す前の座標)。
 struct Placed {
+    /// 字の名前([`letter_names`])
+    letter: String,
     cx: f64,
     base: f64,
     strokes: Vec<Stroke>,
@@ -406,6 +431,7 @@ fn shape(text: &str, style: &Style, outline: Option<&OutlineFont>) -> Shaped {
     let kx = k * style.width;
     let line_gap = CAP * 1.6 * k;
     let mut missing = 0;
+    let mut letters = letter_names(text).into_iter();
     // 行ごとに、基準線の左端を原点にした字と行の幅
     let mut lines: Vec<(Vec<Placed>, f64)> = Vec::new();
     for (row, src) in text.split('\n').enumerate() {
@@ -414,6 +440,7 @@ fn shape(text: &str, style: &Style, outline: Option<&OutlineFont>) -> Shaped {
         let mut pen = 0.0;
         let mut right: f64 = 0.0;
         for ch in src.chars() {
+            let letter = letters.next().unwrap_or_default();
             let (code, absent) = code_of(ch);
             if absent {
                 missing += 1;
@@ -435,6 +462,7 @@ fn shape(text: &str, style: &Style, outline: Option<&OutlineFont>) -> Shaped {
             right = pen + (g.right - g.left) as f64 * kx;
             if !strokes.is_empty() {
                 placed.push(Placed {
+                    letter,
                     cx: (pen + right) / 2.0,
                     base,
                     strokes,
@@ -443,6 +471,8 @@ fn shape(text: &str, style: &Style, outline: Option<&OutlineFont>) -> Shaped {
             }
             pen = right + style.spacing;
         }
+        // 改行の分
+        letters.next();
         lines.push((placed, right));
     }
     let rows = lines.len().max(1) as f64;
@@ -461,13 +491,18 @@ fn shape_outline(text: &str, style: &Style, f: &OutlineFont) -> Shaped {
         1.2 * f.units_per_em
     } * k;
     let mut missing = 0;
+    let mut letters = letter_names(text).into_iter();
     let mut lines: Vec<(Vec<Placed>, f64)> = Vec::new();
     for (row, src) in text.split('\n').enumerate() {
         let base = -(row as f64) * line_gap;
         let mut placed = Vec::new();
         let mut pen = 0.0;
         let mut right: f64 = 0.0;
-        for ch in src.chars().filter(|c| *c != '\r') {
+        for ch in src.chars() {
+            let letter = letters.next().unwrap_or_default();
+            if ch == '\r' {
+                continue;
+            }
             let g = f.glyph(ch);
             if g.is_none() {
                 missing += 1;
@@ -487,6 +522,7 @@ fn shape_outline(text: &str, style: &Style, f: &OutlineFont) -> Shaped {
                 .collect();
             if !rings.is_empty() {
                 placed.push(Placed {
+                    letter,
                     cx: (pen + right) / 2.0,
                     base,
                     strokes: Vec::new(),
@@ -495,6 +531,8 @@ fn shape_outline(text: &str, style: &Style, f: &OutlineFont) -> Shaped {
             }
             pen = right + style.spacing;
         }
+        // 改行の分
+        letters.next();
         lines.push((placed, right));
     }
     let rows = lines.len().max(1) as f64;
@@ -631,7 +669,25 @@ pub fn lay_out_with(
         missing: sh.missing,
         warnings: Vec::new(),
         rings,
+        ring_letters: ring_letters(&sh.glyphs),
+        stroke_letters: stroke_letters(&sh.glyphs),
     }
+}
+
+/// 字の輪ごとの、字の名前と字の中の番号。
+fn ring_letters(glyphs: &[Placed]) -> Vec<(String, usize)> {
+    glyphs
+        .iter()
+        .flat_map(|g| (0..g.rings.len()).map(|k| (g.letter.clone(), k)))
+        .collect()
+}
+
+/// 1 本線の字の線ごとの、字の名前。
+fn stroke_letters(glyphs: &[Placed]) -> Vec<String> {
+    glyphs
+        .iter()
+        .flat_map(|g| g.strokes.iter().map(|_| g.letter.clone()))
+        .collect()
 }
 
 /// 文字列を線にする。`origin` は 1 文字目の左下(基準線の上)、`h` は大文字の高さ。
@@ -888,7 +944,8 @@ impl Feature for Text {
         // 押し出しで彫る・浮かせるための閉じた領域。輪郭のフォントは字の輪から、1 本線は線を
         // 太らせて作る
         let regions = if self.outline.is_some() {
-            glyph::regions(laid.rings.clone())
+            let letters = self.letter_names.then_some(laid.ring_letters.as_slice());
+            glyph::regions(laid.rings.clone(), letters)
         } else {
             let stroke = match &self.stroke {
                 Some(src) if !src.trim().is_empty() => length(ctx, src, "線の太さ")?,
@@ -899,7 +956,11 @@ impl Feature for Text {
                     "線の太さは 0 より大きくしてください".into(),
                 ));
             }
-            thicken(&laid.segments, stroke)
+            let mut regions = thicken(&laid.segments, stroke);
+            if self.letter_names {
+                name_by_letter(&mut regions, &laid.segments, &laid.stroke_letters);
+            }
+            regions
         };
         let profile = kmb_core::Profile { plane, regions };
         let mut out: Outputs = [
@@ -965,6 +1026,36 @@ impl Feature for Text {
             }
         }
         Ok(changed.then(|| serde_json::to_value(&c).expect("JSON にできる")))
+    }
+}
+
+/// 太らせた字 `regions` の縁の区間の名前を、中に線の始点のある字の名前で付け直す。字どうしがつながって
+/// 1 つの領域になっていれば、つながった字の全部の名前を並べる。
+fn name_by_letter(regions: &mut [kmb_core::Region], segments: &[Segment], letters: &[String]) {
+    let mut used: std::collections::HashMap<String, usize> = Default::default();
+    for r in regions {
+        let outline = r.outer.polyline();
+        let mut inside: Vec<&str> = Vec::new();
+        for (s, l) in segments.iter().zip(letters) {
+            if !inside.contains(&l.as_str())
+                && kmb_core::kernel::point_in_polygon(s.start_point(), &outline)
+            {
+                inside.push(l);
+            }
+        }
+        let owner = inside.join("_");
+        let n = used.entry(owner.clone()).or_default();
+        for l in std::iter::once(&mut r.outer).chain(&mut r.holes) {
+            for (i, e) in l.edges.iter_mut().enumerate() {
+                let i = e
+                    .name
+                    .rsplit('.')
+                    .next()
+                    .map_or(i.to_string(), String::from);
+                e.name = format!("t{owner}_{n}.{i}");
+            }
+            *n += 1;
+        }
     }
 }
 
@@ -1110,7 +1201,7 @@ pub fn register(reg: &mut Registry) {
                     .help("押し出しで彫る・浮かせる時の太さ。空なら大文字の高さの 12%")
                     .only("outline.family", "", ""),
             )
-            .template(serde_json::json!({"text": "TEXT", "height": "5 mm"})),
+            .template(serde_json::json!({"text": "TEXT", "height": "5 mm", "letter_names": true})),
         |d| {
             let t: Text = serde_json::from_value(d.clone())
                 .map_err(|e| EvalError::InvalidData(e.to_string()))?;

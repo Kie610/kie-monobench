@@ -1704,23 +1704,67 @@ pub fn reads_now(
 /// 見えているボディ `bodies`(最後の機能の ID)の名前: 付けた名前か、なければ「ボディN」。
 /// N は文書でボディを作った機能([`body_roots`])のうち何番目か(ブラウザのボディの番号と同じ)。
 /// 後でほかのボディに結合して見えなくなったボディも数えるので、ほかのボディを結合で使っても
-/// 番号は変わらない。並びは `bodies` の順。
+/// 番号は変わらない。付けた名前と重なる番号は使わず、いちばん大きい番号の次にする。並びは `bodies` の順。
 pub fn body_labels(data: &DocumentData, registry: &Registry, bodies: &[FeatureId]) -> Vec<String> {
     let table = crate::BodyTable::build(data, registry);
     let roots: Vec<FeatureId> = bodies
         .iter()
         .map(|b| root_in(&table, data, registry, *b))
         .collect();
-    let all = body_roots(&table, data, registry, &roots);
+    let labels = labels_in(&table, data, registry, &roots);
     roots
         .iter()
-        .map(|r| {
-            data.body_names.get(r).cloned().unwrap_or_else(|| {
-                let n = all.iter().position(|a| a == r).map_or(0, |i| i + 1);
-                format!("ボディ{n}")
-            })
-        })
+        .map(|r| labels.get(r).cloned().unwrap_or_else(|| "ボディ0".into()))
         .collect()
+}
+
+/// 文書のボディの全部の名前(鍵はボディを最初に作った機能。[`body_labels`] と同じ決め方)。`extra` は、
+/// ソリッドの区分でない機能が作ったボディ。文書を変える前と後で比べ、付けていない名前が変わるボディを
+/// 見つけるのに使う。
+pub fn root_labels(
+    data: &DocumentData,
+    registry: &Registry,
+    extra: &[FeatureId],
+) -> std::collections::BTreeMap<FeatureId, String> {
+    let table = crate::BodyTable::build(data, registry);
+    let extra: Vec<FeatureId> = extra
+        .iter()
+        .filter(|id| data.feature(**id).is_some())
+        .map(|id| root_in(&table, data, registry, *id))
+        .collect();
+    labels_in(&table, data, registry, &extra)
+}
+
+fn labels_in(
+    table: &crate::BodyTable,
+    data: &DocumentData,
+    registry: &Registry,
+    extra: &[FeatureId],
+) -> std::collections::BTreeMap<FeatureId, String> {
+    let roots = body_roots(table, data, registry, extra);
+    // 付けた名前のうち「ボディN」の形の物の N
+    let mut used: std::collections::BTreeSet<usize> = roots
+        .iter()
+        .filter_map(|r| data.body_names.get(r)?.strip_prefix("ボディ")?.parse().ok())
+        .collect();
+    let mut late = Vec::new();
+    let mut out = std::collections::BTreeMap::new();
+    for (i, root) in roots.into_iter().enumerate() {
+        if let Some(name) = data.body_names.get(&root) {
+            out.insert(root, name.clone());
+        } else if used.insert(i + 1) {
+            out.insert(root, format!("ボディ{}", i + 1));
+        } else {
+            late.push(root);
+        }
+    }
+    let next = used.last().map_or(1, |n| n.saturating_add(1));
+    out.extend(
+        late.into_iter()
+            .enumerate()
+            .map(|(k, root)| (root, format!("ボディ{}", next.saturating_add(k)))),
+    );
+    out
 }
 
 /// 文書でボディを作った機能(ボディの名前の鍵)のすべて、タイムラインの順: ソリッドの機能のうち

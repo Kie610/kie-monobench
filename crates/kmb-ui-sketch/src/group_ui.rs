@@ -98,16 +98,22 @@ pub(crate) fn polygon_panel(
         return None;
     };
     let mut n = sides.len();
+    let cut = sketch.polygon_cut(id);
     ui.strong(format!("ポリゴン({id})"));
     let r = ui
         .horizontal(|ui| {
             let l = ui.label("辺の数");
-            ui.add(egui::DragValue::new(&mut n).range(3..=64))
+            ui.add_enabled(!cut, egui::DragValue::new(&mut n).range(3..=64))
                 .labelled_by(l.id)
         })
         .inner;
+    let note = if cut {
+        "角を丸めたか落としたポリゴンの辺の数は変えられません(角を元に戻してから変えてください)"
+    } else {
+        "最初の辺と、それに付けた寸法・拘束は残し、ほかの辺を作り直します"
+    };
     ui.label(
-        egui::RichText::new("最初の辺と、それに付けた寸法・拘束は残し、ほかの辺を作り直します")
+        egui::RichText::new(note)
             .size(kmb_ui::theme::fs(11.0))
             .weak(),
     );
