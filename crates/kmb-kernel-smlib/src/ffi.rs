@@ -365,6 +365,15 @@ unsafe extern "C" {
     fn jc_face_area(brep: *const JcBrep, face: usize, out: *mut f64) -> i32;
     fn jc_face_normal(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
     fn jc_face_distance(brep: *const JcBrep, face: usize, p: *const f64, out: *mut f64) -> i32;
+    fn jc_face_gaps(
+        brep: *const JcBrep,
+        faces: *const usize,
+        count_faces: usize,
+        points: *const f64,
+        count_points: usize,
+        within: f64,
+        gaps: *mut f64,
+    ) -> i32;
     fn jc_face_closest(
         brep: *const JcBrep,
         face: usize,
@@ -867,6 +876,30 @@ impl Brep {
         // SAFETY: 3 要素の配列を読み、出力へ書くだけ
         status(unsafe { jc_face_distance(self.0, face, p.as_ptr(), &mut d) })?;
         Ok(d)
+    }
+
+    /// 点ごとの、面 `faces`(面の添字)のうちいちばん近い面までの距離。どの面も `within` 以上離れて
+    /// いれば `within`。
+    pub fn face_gaps(
+        &self,
+        faces: &[usize],
+        points: &[[f64; 3]],
+        within: f64,
+    ) -> Result<Vec<f64>, String> {
+        let mut gaps = vec![0.0; points.len()];
+        // SAFETY: faces と points は長さを渡した配列、gaps は点の数だけの書き込み先
+        status(unsafe {
+            jc_face_gaps(
+                self.0,
+                faces.as_ptr(),
+                faces.len(),
+                points.as_flattened().as_ptr(),
+                points.len(),
+                within,
+                gaps.as_mut_ptr(),
+            )
+        })?;
+        Ok(gaps)
     }
 
     /// 面 `face` の境目の中で、点 `p` にいちばん近い点と距離。

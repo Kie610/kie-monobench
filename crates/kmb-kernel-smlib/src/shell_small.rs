@@ -186,21 +186,13 @@ impl SmlibKernel {
             .brep
             .faces(ffi::FACE_INNER_POINT)
             .map_err(failed("面の列挙"))?;
-        for (f, _) in faces
+        let points: Vec<P3> = faces
             .iter()
             .zip(&r.names)
             .filter(|(_, n)| n.starts_with(&inner))
-        {
-            for i in (0..src.names.len()).filter(|&i| !open.contains(&src.names[i])) {
-                let gap = src
-                    .brep
-                    .face_distance(i, f.point)
-                    .map_err(failed("面までの距離"))?;
-                if gap < t * (1.0 - 1e-3) {
-                    return Err(give_up(format!("壁が {gap} mm しか残りません")));
-                }
-            }
-        }
+            .map(|(f, _)| f.point)
+            .collect();
+        check_wall(src, open, &points, t)?;
         log::debug!("内側でつぶれる丸めや台を除いて、中の空所を作った");
         Ok(out)
     }

@@ -1716,6 +1716,35 @@ int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double*
     });
 }
 
+int jc_face_gaps(const JcBrep* brep, const size_t* faces, size_t count_faces, const double* points,
+                 size_t count_points, double within, double* gaps)
+{
+    return guarded([&] {
+        const SmTArray<SmFace*> all = faces_of(B(brep));
+        std::fill(gaps, gaps + count_points, within);
+        for (size_t f = 0; f < count_faces; ++f)
+        {
+            if (faces[f] >= all.GetSize())
+                throw Failure{"面の番号が範囲の外です"};
+            SmFace* face = all[ULONG(faces[f])];
+            SmPoint3d lo, hi;
+            check(SmApiFaceBoundingBox(face, FALSE, lo, hi), "面の外形の箱");
+            for (size_t i = 0; i < count_points; ++i)
+            {
+                const SmPoint3d p(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]);
+                const double g = gaps[i];
+                if (p.x < lo.x - g || p.x > hi.x + g || p.y < lo.y - g || p.y > hi.y + g || p.z < lo.z - g ||
+                    p.z > hi.z + g)
+                    continue;
+                SmPoint3d cp;
+                double d = 0;
+                check(SmApiFaceClosestPoint(face, p, cp, d), "面までの距離");
+                gaps[i] = std::min(g, d);
+            }
+        }
+    });
+}
+
 static bool face_normal_at(SmFace* f, const SmPoint3d& p, SmVector3d& n);
 
 int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double out[3], double* dist)

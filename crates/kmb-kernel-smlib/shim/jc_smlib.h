@@ -215,6 +215,10 @@ int jc_face_area(const JcBrep* brep, size_t face, double* out);
 /* 面 face(jc_faces の添字)の、点 p にいちばん近い所での外向きの法線と、p までの距離。 */
 int jc_face_normal(const JcBrep* brep, size_t face, const double p[3], double out[3]);
 int jc_face_distance(const JcBrep* brep, size_t face, const double p[3], double* out);
+/* 点 points[i](count_points 個、x・y・z の並び)ごとに、面 faces のうちいちばん近い面までの距離を gaps[i] へ
+ * 書く。どの面も within 以上離れていれば within を書く(外形の箱で先に落とすので、面が多くても速い)。 */
+int jc_face_gaps(const JcBrep* brep, const size_t* faces, size_t count_faces, const double* points,
+                 size_t count_points, double within, double* gaps);
 /* 面 face の境目の中で、点 p にいちばん近い点と距離。 */
 int jc_face_closest(const JcBrep* brep, size_t face, const double p[3], double out[3], double* dist);
 /* 点 at にいちばん近い辺の番号(形の辺の一覧の順。jc_edge_closest に渡す)。 */
