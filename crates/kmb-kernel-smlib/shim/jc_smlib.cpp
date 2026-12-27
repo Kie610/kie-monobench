@@ -1216,16 +1216,41 @@ int jc_brep_copy(const JcBrep* brep, JcBrep** out)
 
 void jc_brep_free(JcBrep* brep) { delete B(brep); }
 
+// どの面も、片側が中身でもう片側が外か(立体の表面だけでできているか)。
+static bool bounds_solids_only(const SmBrep* brep)
+{
+    const SmTArray<SmFace*> faces = faces_of(brep);
+    for (ULONG i = 0; i < faces.GetSize(); ++i)
+    {
+        const SmFaceuse* up = faces[i]->GetUpwardFaceuse();
+        if (!up || !up->GetMate() ||
+            !up->GetShell()->GetRegion()->IsVoid() == !up->GetMate()->GetShell()->GetRegion()->IsVoid())
+            return false;
+    }
+    return true;
+}
+
 int jc_boolean(JcBrep* target, JcBrep* tool, int32_t op)
 {
     BrepPtr owned_tool(B(tool));
     return guarded([&] {
+        const bool solids = bounds_solids_only(B(target)) && bounds_solids_only(owned_tool.get());
         const SmBooleanOperationType t = op == 0 ? SM_BO_UNION : op == 1 ? SM_BO_DIFFERENCE : SM_BO_INTERSECTION;
         SmBrep* r = nullptr;
         const SmApiStatus st = SmApiBoolean(B(target), owned_tool.get(), t, r);
         if (st == SM_SUCCESS)
             owned_tool.release(); // 成功したら SMLib が消している
+        // 交わりを作る途中か、third_party/smlib-patches/SmMerge.cpp の確かめで、交わりの線が足りないと
+        // 分かった時に返る
+        if (st == SM_ERR_BAD_INTERSECTIONS)
+            throw Failure{"2 つの形の交わりの線がつながりません。ほぼ接している所があれば、片方を 0.01 mm "
+                          "ほどずらすか、傾きをそろえてください"};
         check(st, "ブーリアン");
+        // 立体どうしの結果は、立体の表面だけでできている。両側とも外の面が残ると、その面が囲むはずの
+        // 立体が体積に入らない(軽く触れるだけの 2 つを足すと、片方が中身の無い形になる)
+        if (solids && !bounds_solids_only(r))
+            throw Failure{"結果に中身の無い面が残ります。ほぼ接している所があれば、片方を 0.01 mm ほど"
+                          "ずらすか、傾きをそろえてください"};
     });
 }
 

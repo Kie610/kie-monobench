@@ -4,6 +4,10 @@
 //   SmMerge::BooleanPostProcess は、ブーリアンの初めに控えた辺と頂点を最後に調べ、要らない物を消す。
 //   控えには途中で消えた物が残り得る。元は消えた頂点の中身を読んで見分けていたので、解放済みの
 //   メモリを読み、時々落ちる。中身は読まず、立体が今持つ辺・頂点に入っているかだけで見分ける。
+//   SmMerge::ManifoldBoolean は、交わりの線で囲まれた面の一続きを、線 1 本の所だけで「相手の中か外か」に
+//   決め、一続きの全部を残すか消す。交わりの線が閉じていないと、中の面と外の面が一続きになり、立体が
+//   丸ごと残るか消えるかした形を成功として返す。残す面と消す面を決めた後で、決め方が場所によって
+//   食い違わないかを確かめ、食い違えば SM_ERR_BAD_INTERSECTIONS で止める(sm_KeepListsAreWrong)。
 // 元の表記はこの下に変えずに続く。
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -2377,6 +2381,140 @@ static SmShell * sm_EdgeBordersSolid( SmEdge *pE )
 
 } // end sm_EdgeBordersSolid
 
+// kie-monobench patch: 残す面と消す面の決め方が、面のほかの場所でも成り立つかを確かめる。
+namespace {
+// 残す面は、和では相手の外、交わりでは相手の中。差では、元の側が相手の外、引く側が相手の中。
+inline SmBoolean sm_KeepWhenOutside(SmBooleanOperationType eOperation, SmBoolean bOther)
+{
+  return (eOperation == SM_BO_UNION || (eOperation == SM_BO_DIFFERENCE && !bOther)) ? TRUE : FALSE ;
+}
+
+typedef std::unordered_set<const SmObject*> sm_ObjectSet ;
+
+template<class T> static sm_ObjectSet sm_MakeSet(const SmTArray<T*> & crObjs)
+{
+  sm_ObjectSet sSet ;
+  for(ULONG ii=0;ii<crObjs.GetSize();ii++) { sSet.insert(crObjs[ii]) ; }
+  return sSet ;
+}
+
+// 交わりの線のどれかで、線に付く面の「相手の中か外か」が、残すか消すかと合わない。
+// 線のすぐ脇だけを見るので安い。ごく薄い重なりでは正しい時にも合わないことがある(疑いの印に使う)
+static SmBoolean sm_AnySectorDisagrees
+ (const SmTArray<SmEdge*> & crEdges,        // in : 調べる側の、交わりの線の辺
+  const SmTArray<SmEdge*> & crOtherEdges,   // in : 相手の側の同じ辺
+  const sm_ObjectSet      & crKeepFaces,    // in : 調べる側の残す面
+  SmBoolean                 bKeepOutside)   // in : TRUE = 相手の外の面を残す
+{
+  SmTArray<SmEdgeuse*> sEdgeuses ;
+  for(ULONG ii=0;ii<crEdges.GetSize();ii++)
+    {
+      crEdges[ii]->GetEdgeuses(sEdgeuses) ;
+      for(ULONG jj=0;jj<sEdgeuses.GetSize();jj+=2)
+        {
+          SmEdgeuse *pEU = sEdgeuses[jj] ;
+          if(pEU->IsShellEdgeuse()) { continue ; }
+
+          SmEdgeuse *pFoundEU = NULL ;
+          SmFaceuse *pFoundFU = NULL ;
+          if(   crOtherEdges[ii]->FindRadialSector(pEU, NULL, SM_OT_SAME, pFoundEU, pFoundFU) != SM_SUCCESS
+             || pFoundFU != NULL     // 相手の面と重なる面は、中でも外でもない
+             || pFoundEU == NULL)
+            { continue ; }
+
+          const SmBoolean bOutside = pFoundEU->GetShell()->GetRegion()->IsVoid() ;
+          const SmBoolean bKept    = crKeepFaces.count(pEU->GetFace()) ? TRUE : FALSE ;
+          if(bKept != (bOutside ? bKeepOutside : !bKeepOutside)) { return TRUE ; }
+        }
+    }
+  return FALSE ;
+}
+
+// 面の中の点か、交わりの線でない縁の点のどれかで、相手の中か外かが、残すか消すかと合わない。
+// 相手の表面から dNearTol3d より近い点は、どちらとも決められないので見ない
+static SmBoolean sm_AnyPointDisagrees
+ (const SmBrep            * cpBrep,         // in : 調べる側
+  SmBrep                  * pOther,         // in : 相手
+  const SmTArray<SmEdge*> & crCommonEdges,  // in : 調べる側の、交わりの線の辺
+  const sm_ObjectSet      & crKeepFaces,    // in : 調べる側の残す面
+  SmBoolean                 bKeepOutside,   // in : TRUE = 相手の外の面を残す
+  double                    dNearTol3d)
+{
+  SmTemporaryChangeValue<SmBoolean> sChange(pOther->m_bEditingEnabled, FALSE) ;
+  const sm_ObjectSet sCommonEdges = sm_MakeSet(crCommonEdges) ;
+
+  SmTArray<SmFace*> sFaces ;
+  cpBrep->GetFaces(sFaces) ;
+  for(ULONG ii=0;ii<sFaces.GetSize();ii++)
+    {
+      SmTArray<SmPoint3d> sPnts ;
+      SmPoint3d sPnt ;
+      if(sFaces[ii]->CalculateAnInternalPoint(sPnt) == SM_SUCCESS) { sPnts.Add(sPnt) ; }
+
+      SmTArray<SmEdge*> sEdges ;
+      sFaces[ii]->GetEdges(sEdges) ;
+      for(ULONG jj=0;jj<sEdges.GetSize();jj++)
+        {
+          SmEdge *pEdge = sEdges[jj] ;
+          if(   !sCommonEdges.count(pEdge)
+             && pEdge->GetCurve()->EvaluatePoint(pEdge->GetInterval().Evaluate(0.45678), sPnt) == SM_SUCCESS)
+            { sPnts.Add(sPnt) ; }
+        }
+
+      const SmBoolean bKept = crKeepFaces.count(sFaces[ii]) ? TRUE : FALSE ;
+      for(ULONG jj=0;jj<sPnts.GetSize();jj++)
+        {
+          SmPointClassification sPointClass(dNearTol3d, pOther->GetContext()) ;
+          if(   pOther->Point3DClassify(sPnts[jj], dNearTol3d, TRUE, sPointClass) != SM_SUCCESS
+             || sPointClass.GetPointClass() != SM_PC_REGION)
+            { continue ; }
+          const SmRegion *pRegion = SM_CAST_PTR(SmRegion, sPointClass.GetObject()) ;
+          if(pRegion == NULL) { continue ; }
+          if(bKept != (pRegion->IsVoid() ? bKeepOutside : !bKeepOutside)) { return TRUE ; }
+        }
+    }
+  return FALSE ;
+}
+} // namespace
+
+/*******************************************************************//**
+PURPOSE (kie-monobench patch): Check that the keep/delete decision, which is
+   made once per connected set of faces, holds at the other places of the set.
+
+NOTES:
+   Called after every face is on a keep or a delete list and before either
+   Brep is changed.  The cheap test (open intersection loops, or a face beside
+   an intersection edge on the wrong side) only raises a suspicion.  Points of
+   the faces are classified, which costs some ray fires, only then.
+***********************************************************************/
+static SmBoolean sm_KeepListsAreWrong
+ (const SmTopologyIntersector & crTI,
+  SmBooleanOperationType        eOperation,
+  SmBoolean                     bLoopsClosed,
+  const SmTArray<SmFace*>     & crKeepFaces,
+  const SmTArray<SmFace*>     & crKeepOFaces)
+{
+  SmTArray<SmEdge*> sEdges, sOEdges ;
+  crTI.GetCommonEdges(sEdges, sOEdges) ;
+  if(sEdges.GetSize() == 0) { return FALSE ; }   // 交わらない(どの一続きも、点で中か外かを決めている)
+
+  const sm_ObjectSet sKeep  = sm_MakeSet(crKeepFaces) ;
+  const sm_ObjectSet sKeepO = sm_MakeSet(crKeepOFaces) ;
+  const SmBoolean bOutside  = sm_KeepWhenOutside(eOperation, FALSE) ;
+  const SmBoolean bOutsideO = sm_KeepWhenOutside(eOperation, TRUE) ;
+
+  if(   bLoopsClosed
+     && !sm_AnySectorDisagrees(sEdges,  sOEdges, sKeep,  bOutside)
+     && !sm_AnySectorDisagrees(sOEdges, sEdges,  sKeepO, bOutsideO))
+    { return FALSE ; }
+
+  // 立体の許す誤差(1e-6 mm ほど)より大きく離れた点だけで決める
+  const double dNearTol3d = 1.0e-4 ;
+  return (   sm_AnyPointDisagrees(crTI.GetPrimaryBrep(),  crTI.GetOtherBrep(), sEdges,  sKeep,  bOutside,  dNearTol3d)
+          || sm_AnyPointDisagrees(crTI.GetOtherBrep(), crTI.GetPrimaryBrep(),  sOEdges, sKeepO, bOutsideO, dNearTol3d)) ? TRUE : FALSE ;
+
+} // end sm_KeepListsAreWrong
+
 /*******************************************************************//**
 PURPOSE: Class for transforming Brep(s) back to near the origin,
    to reduce numerical noise for Breps that are far from the origin.
@@ -4104,6 +4242,13 @@ static ULONG lDebugCount = 0 ;
             { SE_MSG(SM_ERR,_T("confused keep_list or del_list detected and corrected - continuing")) ; }
 
         } // end scope: keepList and delList review and correct section
+
+      // kie-monobench patch: 一続きの面をまとめて決めた結果が、面のほかの場所と合わなければ止める
+      if(   (   eOperation == SM_BO_UNION
+             || eOperation == SM_BO_DIFFERENCE
+             || eOperation == SM_BO_INTERSECTION)
+         && sm_KeepListsAreWrong(m_vTI, eOperation, m_bIntersectionLoopClosed, sKeepFaces, sKeepOFaces))
+        { SER(SM_ERR_BAD_INTERSECTIONS) ; }
 
       // If we are classifying faces, use attributes to label each face.
       // Exit gracefully with input objects intact but with modified topology.
