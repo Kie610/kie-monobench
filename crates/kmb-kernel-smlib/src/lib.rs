@@ -23,6 +23,7 @@ mod iges_in;
 mod jets;
 mod names;
 mod query;
+mod shell_small;
 mod skin;
 mod step_in;
 mod surface;
@@ -139,6 +140,15 @@ impl Store {
         self.edges.arc_passes += 1;
         self.edges.lists.entry(h.0).or_default().arcs = Some(v.clone());
         Ok(v)
+    }
+
+    /// 途中の形 `h` を、控えごと捨てる(SMLib の錠を持って呼ぶ)。
+    fn forget(&mut self, h: ShapeHandle) {
+        self.shapes.remove(&h.0);
+        self.faces.remove(&h.0);
+        self.volumes.remove(&h.0);
+        self.masses.remove(&h.0);
+        self.edges.lists.remove(&h.0);
     }
 
     /// 名前をタグとして形状に書き込み、しまう。
@@ -508,6 +518,40 @@ impl SmlibKernel {
             found.len()
         );
         self.lock().put(brep, names).map_err(|e| e.to_string())
+    }
+
+    /// どの面も厚みの分だけ動かして作るシェル。動かした面を作れない所や、面どうしが入れ替わる所が
+    /// あれば失敗にする。
+    fn offset_shell(
+        &self,
+        shape: ShapeHandle,
+        open: &[String],
+        thickness: f64,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let _g = ffi::lock()?;
+        let mut s = self.lock();
+        let (result, src_faces, src_names) = {
+            let src = s.get(shape)?;
+            let idx =
+                open.iter()
+                    .map(|n| {
+                        src.names.iter().position(|m| m == n).ok_or_else(|| {
+                            KernelError::Failed(format!("開ける面 {n} がありません"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+            let r = src
+                .brep
+                .shell(&idx, -thickness)
+                .map_err(|m| KernelError::Failed(format!("シェルを作れませんでした。{m}")))?;
+            check_shell(&src.brep, &r, thickness, idx.is_empty())?;
+            let f = src.brep.faces(0).map_err(failed("面の列挙"))?;
+            (r, f, src.names.clone())
+        };
+        let faces = result.faces(0).map_err(failed("面の列挙"))?;
+        let names = shell_names(&s, &faces, &src_faces, &src_names, tag);
+        s.put(result, names)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -1572,29 +1616,20 @@ impl Kernel for SmlibKernel {
                 "網のボディはシェルに使えません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        let _g = ffi::lock()?;
-        let mut s = self.lock();
-        let (result, src_faces, src_names) = {
-            let src = s.get(shape)?;
-            let idx =
-                open.iter()
-                    .map(|n| {
-                        src.names.iter().position(|m| m == n).ok_or_else(|| {
-                            KernelError::Failed(format!("開ける面 {n} がありません"))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-            let r = src
-                .brep
-                .shell(&idx, -thickness)
-                .map_err(|m| KernelError::Failed(format!("シェルを作れませんでした。{m}")))?;
-            check_shell(&src.brep, &r, thickness, idx.is_empty())?;
-            let f = src.brep.faces(0).map_err(failed("面の列挙"))?;
-            (r, f, src.names.clone())
-        };
-        let faces = result.faces(0).map_err(failed("面の列挙"))?;
-        let names = shell_names(&s, &faces, &src_faces, &src_names, tag);
-        s.put(result, names)
+        match self.offset_shell(shape, open, thickness, tag) {
+            // 内側でつぶれる丸めや細い台があるだけなら、そこを除いて中の空所を作れる
+            Err(KernelError::Failed(m)) if thickness > 0.0 => self
+                .shell_past_small_parts(shape, open, thickness, tag)
+                .map_err(|e| match e {
+                    // 錠が空かずに止まった時は、呼び出し側がやり直せるようにそのまま返す
+                    KernelError::Busy => e,
+                    _ => {
+                        log::debug!("つぶれる所を除いたシェルも作れませんでした: {e}");
+                        KernelError::Failed(m)
+                    }
+                }),
+            r => r,
+        }
     }
 
     fn offset_faces(

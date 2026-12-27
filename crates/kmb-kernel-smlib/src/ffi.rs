@@ -342,6 +342,13 @@ unsafe extern "C" {
         count: usize,
         out: *mut *mut JcBrep,
     ) -> i32;
+    fn jc_remove_boss(
+        brep: *const JcBrep,
+        faces: *const usize,
+        count: usize,
+        base: usize,
+        out: *mut *mut JcBrep,
+    ) -> i32;
     fn jc_shell_with(
         brep: *const JcBrep,
         open: *const usize,
@@ -782,6 +789,15 @@ impl Brep {
         let mut out = std::ptr::null_mut();
         // SAFETY: self.0 は生きている形状、open は open.len() 個の添字
         let code = unsafe { jc_shell(self.0, open.as_ptr(), open.len(), offset, &mut out) };
+        take(code, out)
+    }
+
+    /// 面 `base` の内側の縁だけで外とつながる面の一続き `faces`(面の添字)を消し、縁を塞いだ形
+    /// (元は変えない)。
+    pub fn remove_boss(&self, faces: &[usize], base: usize) -> Result<Brep, String> {
+        let mut out = std::ptr::null_mut();
+        // SAFETY: self.0 は生きている形状、faces は faces.len() 個の添字
+        let code = unsafe { jc_remove_boss(self.0, faces.as_ptr(), faces.len(), base, &mut out) };
         take(code, out)
     }
 

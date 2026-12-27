@@ -58,3 +58,7 @@
 # 2026-12-24 自由曲線のオフセットが元に付いて来るようになり、「付いて来ません」の知らせを消したので、知らせを確かめていた 2 件を直して名前を変えた
 "kmb-ui-sketch a_refused_curve_changes_nothing_and_a_made_curve_says_it_will_not_follow" = "2026-12-24 a_refused_curve_changes_nothing_and_a_made_curve_follows_the_source へ名前を変えた(付いて来ることを確かめる)"
 "kmb-ui-sketch both_sides_report_the_side_that_was_not_made_and_the_loose_curve" = "2026-12-24 both_sides_report_the_side_that_was_not_made へ名前を変えた(付いて来ない知らせが無くなった)"
+
+# 2026-12-27 壁以下の半径の丸めと、壁の 2 倍以下の細い台もシェルにできるようになり、止まってもよい形が無くなったので名前を変えた
+"kmb-solid shell_of_a_box_with_a_block_boss_is_exact_or_refused" = "2026-12-27 shell_of_a_box_with_a_block_boss_keeps_the_wall へ名前を変えた(細い台も必ず計算どおりになることを確かめる)"
+"kmb-solid shell_of_a_rounded_box_is_exact_or_refused" = "2026-12-27 shell_of_a_rounded_box_keeps_the_wall へ名前を変えた(壁以下の丸めも必ず計算どおりになることを確かめる)"
