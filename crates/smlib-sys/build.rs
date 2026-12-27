@@ -73,8 +73,8 @@ fn main() {
             sources.push(p);
         }
     };
-    // このリポジトリで直した写し(third_party/smlib-patches)は、いつも当てる。どれも解放済みの
-    // メモリを読み書きする不具合の直しで、外すと Windows で落ちる
+    // このリポジトリで直した写し(third_party/smlib-patches)は、いつも当てる。外すと、解放済みの
+    // メモリを読み書きして落ちる、計算が終わらない、違う体積の立体を返す、のどれかが起きる
     apply(&third_party.join("smlib-patches"));
     let patch_dir = env::var_os("SMLIB_PATCH_DIR")
         .map(|d| d.to_string_lossy().into_owned())
