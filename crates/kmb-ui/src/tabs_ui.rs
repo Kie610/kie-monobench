@@ -270,21 +270,15 @@ impl Workspace {
     }
 
     /// タブ `i` を閉じる。未保存なら保存するかを聞き、やめたら偽。最後のタブを閉じると、
-    /// 無題の文書と開始画面になる。AI が作業している途中なら閉じずに、閉じるかを札で聞いて偽を
-    /// 返す(答えは [`Self::answer_ai_close`])。AI の頼みは前のタブの文書に当たるので、どのタブを
-    /// 閉じても前のタブが替わり、途中の作業が別の文書へ流れるため、閉じるタブによらず聞く。
+    /// 無題の文書と開始画面になる。そのタブの計算や書き出しの途中か、AI が作業している途中なら、
+    /// 閉じずに札で聞いて偽を返す(答えは [`Self::answer_close`])。
     pub fn close_tab(&mut self, i: usize) -> bool {
-        if i >= self.win.doc_tabs.len() {
-            return false;
-        }
-        if self.ai_working() {
-            let name = self
-                .tab_titles()
-                .get(i)
-                .map(|t| t.0.clone())
-                .unwrap_or_default();
-            log::info!("AI が作業中なので、{name} を閉じる前に聞く");
-            self.live.close_ask = Some(self.win.doc_tabs[i].uid);
+        self.close_tab_after_asking(i, false)
+    }
+
+    /// [`Self::close_tab`] と同じ。`task_ok` なら、計算や書き出しの途中かは聞かない(答えてある)。
+    pub(crate) fn close_tab_after_asking(&mut self, i: usize, task_ok: bool) -> bool {
+        if i >= self.win.doc_tabs.len() || self.ask_before_closing_tab(i, task_ok) {
             return false;
         }
         self.switch_tab(i);
@@ -299,40 +293,6 @@ impl Workspace {
             self.check_recent();
         }
         self.win.message = Some(format!("{name} を閉じました"));
-        true
-    }
-
-    /// AI の作業中に閉じようとしたタブへの答え。`close` なら AI の途中の作業をやめて閉じる
-    /// (未保存の確かめはいつもどおり)。やめたら何もしない。閉じたら真。
-    pub fn answer_ai_close(&mut self, close: bool) -> bool {
-        let Some(uid) = self.live.close_ask.take() else {
-            return false;
-        };
-        if !close {
-            self.win.message = Some(self.win.t("frame-ai-close-kept"));
-            return false;
-        }
-        let Some(i) = self.win.doc_tabs.iter().position(|t| t.uid == uid) else {
-            return false;
-        };
-        self.stop_ai_work(&self.win.t("frame-ai-close-stopped"));
-        self.close_tab(i)
-    }
-
-    /// 窓を閉じてよいか: 未保存のタブを順に開いて、1 つずつ聞く。
-    pub fn confirm_close(&mut self) -> bool {
-        for i in 0..self.win.doc_tabs.len() {
-            let modified = match &self.win.doc_tabs[i].parked {
-                Some(w) => w.modified,
-                None => self.cur.modified,
-            };
-            if modified {
-                self.switch_tab(i);
-                if !self.confirm_discard() {
-                    return false;
-                }
-            }
-        }
         true
     }
 

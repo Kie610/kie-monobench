@@ -254,7 +254,6 @@ impl Workspace {
         let taken = self.view_overlays(ui, rect, shape);
         self.isolation_banner(ui, rect);
         self.elsewhere_banner(ui, rect);
-        self.ai_close_banner(ui, rect);
         self.moved_ui(ui, rect);
         self.fixed_note_ui(ui, rect);
         let legend = overlay

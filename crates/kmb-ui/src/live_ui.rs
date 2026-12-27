@@ -50,8 +50,6 @@ pub(crate) struct LiveLink {
     open_port: Option<(Listener, mpsc::Receiver<Request>)>,
     /// 開く頼みの口を立てられなかった(立て直さない。ログに残す)
     open_failed: bool,
-    /// AI の作業中に閉じようとしたタブ(通し番号)。閉じるかを札で聞いている間だけ持つ
-    pub(crate) close_ask: Option<u64>,
 }
 
 /// 「接続中」と見なす長さ(要求ごとにつなぐので、最後の要求からの時間で見る)。
@@ -187,57 +185,6 @@ impl Workspace {
         }
         self.live.pending.clear();
         log::info!("AI の途中の作業をやめた: {why}");
-    }
-
-    /// AI の作業中にタブを閉じようとした時の札(3D のビューの上。画面は止めない)。
-    pub(crate) fn ai_close_banner(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let Some(uid) = self.live.close_ask else {
-            return;
-        };
-        let name = self
-            .win
-            .doc_tabs
-            .iter()
-            .position(|t| t.uid == uid)
-            .and_then(|i| self.tab_titles().get(i).map(|t| t.0.clone()));
-        let Some(name) = name else {
-            // 閉じようとしたタブがもう無い
-            self.live.close_ask = None;
-            return;
-        };
-        let l = self.win.look;
-        let text = self
-            .win
-            .t_with("frame-ai-close-ask", &[("name", name.as_str().into())]);
-        let (yes, no) = (
-            self.win.t("frame-ai-close-yes"),
-            self.win.t("frame-ai-close-no"),
-        );
-        let (mut close, mut keep) = (false, false);
-        // ほかで書き換えられた札と重ねない
-        let below = if self.cur.elsewhere { 44.0 } else { 8.0 };
-        egui::Area::new(egui::Id::new("ai_close_banner"))
-            .fixed_pos(egui::pos2(rect.center().x - 210.0, rect.top() + below))
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(crate::theme::mix(l.pal.panel, l.pal.warn, 0.12))
-                    .stroke(egui::Stroke::new(1.0, l.pal.warn))
-                    .corner_radius(crate::theme::corner(6.0))
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(text).color(l.pal.ink));
-                            close = ui.button(yes).clicked();
-                            keep = ui.button(no).clicked();
-                        });
-                    });
-            });
-        if close {
-            self.answer_ai_close(true);
-        } else if keep {
-            self.answer_ai_close(false);
-        }
     }
 
     /// 毎フレーム: 設定に合わせて待ち受けを立てる・止める。届いた要求を処理する。

@@ -10,6 +10,7 @@ pub mod app_icon;
 mod appearance_ui;
 #[doc(hidden)]
 pub mod board;
+mod close_ask;
 mod cmdline;
 mod commands_ui;
 pub mod complete;
@@ -289,6 +290,8 @@ impl Workspace {
                 registry,
                 message: None,
                 message_tone: Tone::Info,
+                close_ask: None,
+                close_tasks_ok: false,
                 kept_settings: Default::default(),
                 extensions,
                 background,
@@ -846,9 +849,11 @@ impl Workspace {
                 .frame(bar(look.pal.chrome2, 12))
                 .show(ui, |ui| self.start_status(ui));
             let page = egui::Frame::new().fill(look.pal.chrome);
+            let page_rect = ui.available_rect_before_wrap();
             egui::CentralPanel::default()
                 .frame(page)
                 .show(ui, |ui| self.home_ui(ui));
+            self.close_banner(&ctx, page_rect);
             self.window_edges(ui);
             return;
         }
@@ -869,6 +874,7 @@ impl Workspace {
                 // 文書のタブごとに分ける
                 ui.push_id(("doc_tab", self.tab_uid()), |ui| self.dock_ui(ui));
             });
+        self.close_banner(&ctx, self.win.view_rect);
         self.window_edges(ui);
         self.show_keycast(&ctx);
         self.settle_auto_open();
@@ -937,6 +943,8 @@ mod screen_fixes_tests;
 mod appearance_tests;
 #[cfg(test)]
 mod busy_kernel_tests;
+#[cfg(test)]
+mod close_tests;
 #[cfg(test)]
 mod cmdline_tests;
 #[cfg(test)]

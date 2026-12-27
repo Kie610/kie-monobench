@@ -613,13 +613,13 @@ fn closing_a_tab_while_claude_is_working_asks_first() {
     // 閉じずに聞く。やめれば何も変わらない
     assert!(!ws.close_tab(1), "AI の作業中は黙って閉じない");
     assert_eq!(ws.win.doc_tabs.len(), 2);
-    assert!(ws.live.close_ask.is_some());
-    assert!(!ws.answer_ai_close(false));
+    assert!(ws.asking_to_close());
+    assert!(!ws.answer_close(false));
     assert_eq!(ws.win.doc_tabs.len(), 2);
     assert!(ws.ai_working(), "やめたら AI の作業は続く");
     // 閉じると答えると、AI の作業をやめて閉じる
     assert!(!ws.close_tab(1));
-    assert!(ws.answer_ai_close(true));
+    assert!(ws.answer_close(true));
     assert_eq!(ws.win.doc_tabs.len(), 1);
     assert!(!ws.ai_working());
     assert!(!ws.script_running(), "台本の残りは流さない");

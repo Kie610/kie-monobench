@@ -336,3 +336,40 @@ fn write_scene_look_stills() {
         std::fs::write(format!("{dir}/{name}.png"), png).unwrap();
     }
 }
+
+/// 確かめること: 動画のコマを描いている間に中止を頼まれたら、ファイルを書かずに中止と知らせる
+/// (タブを閉じた後や「中止」の後で、書き上がったファイルが現れない)。
+#[test]
+fn a_cancelled_video_writes_no_file() {
+    let dir = std::env::temp_dir().join(format!("kmb-video-cancel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, format) in [
+        ("v.gif", VideoFormat::Gif),
+        ("v.png", VideoFormat::PngSequence),
+    ] {
+        let ctl = std::sync::Arc::new(kmb_core::JobControl::new());
+        let asked = ctl.clone();
+        let out = video_outcome(
+            Some(&dir.join(name)),
+            format,
+            10,
+            "試しの動画",
+            move || {
+                asked.cancel();
+                Ok(vec![Rgba {
+                    width: 2,
+                    height: 2,
+                    pixels: vec![255; 16],
+                }])
+            },
+        );
+        let Ok(Outcome::Job(job)) = out else {
+            panic!("別のスレッドの仕事になる");
+        };
+        let r = job(&ctl);
+        assert!(!r.ok, "{}", r.text);
+        assert!(r.text.contains("中止しました"), "{}", r.text);
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "何も書かない");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
