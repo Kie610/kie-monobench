@@ -24,24 +24,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.108
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/smlib-cache
+          key: diag-smlib-g-${{ hashFiles('third_party/smlib-patches/**', 'crates/smlib-sys/build.rs') }}
       - name: 組み立て
+        env:
+          CXXFLAGS: -g
+          SMLIB_CACHE_DIR: ${{ runner.temp }}/smlib-cache
         run: cargo test --no-run -p kmb-kernel-smlib --test shell_small
       - name: 流す
-        run: |
-          mkdir -p out; T=$(ls target/debug/deps/shell_small-* | grep -v '\.d$'); cp $T out/shell_small
-          cp $(find target -name libsmlib.a | head -1) out/
-          N=thin_bosses_stay_solid_and_wide_ones_do_not
-          for i in $(seq 1 20); do $T --exact $N --nocapture > out/o.$i 2>&1; echo "素の回 $i rc=$?"; done || true
-          cargo nextest run -p kmb-kernel-smlib --test shell_small thin_bosses 2>&1 | tail -15
-          for i in 1 2 3; do MALLOC_PERTURB_=$((i*60)) $T --exact $N --nocapture > /dev/null 2>&1; echo "perturb rc=$?"; done || true
-          for i in $(seq 1 6); do
-            gdb -q -batch -ex 'set disable-randomization off' -ex run -ex 'bt 40' -ex 'info registers' -ex 'x/12i $pc-24' \
-              --args $T --exact $N --nocapture > out/gdb.$i 2>&1 || true
-          done
-          grep -A30 SIGSEGV out/gdb.* | head -150 || true
-        shell: bash {0}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: diag
-          path: out/
+        run: bash diag/run.sh
