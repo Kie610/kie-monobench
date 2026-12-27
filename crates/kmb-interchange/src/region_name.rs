@@ -1,11 +1,14 @@
-//! スケッチの領域の名前。囲む線の区間の名前を並べた物(`e1.0+e2.1`)で、同じ線に囲まれた領域がほかにも
-//! ある時だけ、線ごとにどちらの側にあるかの印を後ろに付ける(`e1.0+e2.1@lr`)。
+//! スケッチの領域の名前。囲む線の区間の名前を並べた物(`e1.0+e2.1`)で、同じ線が反対側の領域も囲める
+//! 時は、線ごとにどちらの側にあるかの印を後ろに付ける(`e1.0+e2.1@lr`)。印を付けるのは、同じ線に
+//! 囲まれた領域がほかにもある時と、曲線か穴のある領域。曲線と穴の縁は、寸法を変えると同じ線の組で
+//! 反対側を囲むことがある(円の外を選んだ後に円が外形より大きくなると、円の中を囲む)。まっすぐな線だけの
+//! 穴の無い領域と、1 本の線で閉じた領域には付けない。
 //!
 //! 区間の番号は線の交わりの順で付き、円では角度 0 から数える。円を横線で上下に分けて横線を中心の
 //! 反対側へ動かすと、番号が上下で入れ替わり、名前だけでは反対側の領域を指す。線の向きから見た側は
 //! 寸法を変えても入れ替わらないので、印があれば番号が変わっても同じ領域を選べる。
 
-use kmb_core::Region;
+use kmb_core::{ProfileEdge, Region, Segment};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 名前の本体と、側の印の境。
@@ -123,7 +126,14 @@ pub fn mark_of(name: &str) -> Option<(Sides, usize)> {
     Some((sides, count))
 }
 
-/// 印の無い名前と領域の並び `faces` の名前。同じ線の組に囲まれた領域が 2 つ以上あれば印を付ける。
+/// 線の組が同じまま、反対側の領域を囲むことがある形か(曲線か穴があり、2 本以上の線に囲まれる)。
+fn may_turn_over(name: &str, region: &Region) -> bool {
+    let curved = |e: &ProfileEdge| e.curve.is_some() || !matches!(e.segment, Segment::Line { .. });
+    lines_of(name).len() > 1 && (!region.holes.is_empty() || region.outer.edges.iter().any(curved))
+}
+
+/// 印の無い名前と領域の並び `faces` の名前。同じ線の組に囲まれた領域が 2 つ以上あるか、同じ線の組で
+/// 反対側の領域を囲むことがあれば、印を付ける。
 pub fn names_with_sides(faces: &[(&str, &Region)]) -> Vec<String> {
     let lines: Vec<BTreeSet<&str>> = faces
         .iter()
@@ -134,7 +144,8 @@ pub fn names_with_sides(faces: &[(&str, &Region)]) -> Vec<String> {
         groups.entry(l).or_default().push(i);
     }
     let mut out: Vec<String> = faces.iter().map(|(n, _)| n.to_string()).collect();
-    for list in groups.values().filter(|l| l.len() > 1) {
+    let needs = |l: &&Vec<usize>| l.len() > 1 || may_turn_over(faces[l[0]].0, faces[l[0]].1);
+    for list in groups.values().filter(needs) {
         let sides: Vec<Sides> = list.iter().map(|&i| sides_of(faces[i].1)).collect();
         for (at, &i) in list.iter().enumerate() {
             let name = faces[i].0;
@@ -158,7 +169,7 @@ pub fn names_with_sides(faces: &[(&str, &Region)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kmb_core::{ProfileEdge, ProfileLoop, Segment};
+    use kmb_core::ProfileLoop;
 
     fn region(edges: &[(&str, bool)]) -> Region {
         let segment = Segment::Line {

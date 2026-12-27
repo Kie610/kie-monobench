@@ -34,6 +34,7 @@ mod free_offset;
 mod freeform;
 mod geom;
 mod groups;
+mod hold;
 mod import;
 mod joints;
 mod label;
@@ -708,6 +709,8 @@ mod held_length_tests;
 mod id_range_tests;
 #[cfg(test)]
 mod io_tests;
+#[cfg(test)]
+mod keep_direction_tests;
 #[cfg(test)]
 mod keep_drawn_tests;
 #[cfg(test)]
