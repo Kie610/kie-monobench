@@ -149,6 +149,9 @@ int jc_shell_with(const JcBrep* brep, const size_t* open, size_t open_count, dou
 /* 丸めの面の削除: brep は変えずに、丸めの面 faces(jc_faces の添字)を消して両側の面を延ばし、
  * 鋭い辺に戻した形を *out に作る(SMLib の SmBrep::DeleteFilletFace。丸めでない面は断る)。 */
 int jc_delete_fillet_faces(const JcBrep* brep, const size_t* faces, size_t count, JcBrep** out);
+/* 面 base の内側の縁(穴の縁)だけで外とつながる面の一続き faces を消し、その縁を base から外して塞いだ形
+   (元は変えない)。台を根元の面から外すのに使う。 */
+int jc_remove_boss(const JcBrep* brep, const size_t* faces, size_t count, size_t base, JcBrep** out);
 
 /* 曲面の網から閉じた立体を作る(スイープ・ロフト)。曲面は NURBS で、制御点は u ごとに v の並び
  * (points[(iu * count_v + iv) * 4 + 0..3] が x, y, z, 重み)、ノットは端を含む全部

@@ -1460,6 +1460,85 @@ int jc_shell_with(const JcBrep* brep, const size_t* open, size_t open_count, dou
     });
 }
 
+int jc_remove_boss(const JcBrep* brep, const size_t* faces, size_t count, size_t base, JcBrep** out)
+{
+    *out = nullptr;
+    return guarded([&] {
+        SmBrep* c = nullptr;
+        check(SmApiBrepCopy(B(brep), c), "形状の複製");
+        BrepPtr copy(c);
+        const SmTArray<SmFace*> all = faces_of(c);
+        SmTArray<SmFace*> gone;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (faces[i] >= all.GetSize() || faces[i] == base)
+                throw Failure{"消す面の番号が範囲の外です"};
+            gone.Add(all[ULONG(faces[i])]);
+        }
+        if (base >= all.GetSize())
+            throw Failure{"根元の面の番号が範囲の外です"};
+        SmFace* root = all[ULONG(base)];
+        const SmLongAttribute* tag = static_cast<const SmLongAttribute*>(root->FindAttribute(kTagAttribute));
+
+        // 根元の面だけを写し、台とつながる内側の縁を外す
+        SmTArray<SmFace*> one;
+        one.Add(root);
+        const SmContext& ctx = *c->GetContext();
+        BrepPtr patch(new (ctx) SmBrep());
+        patch->SetTolerance(c->GetTolerance());
+        patch->m_bEditingEnabled = TRUE;
+        SmTArray<SmFace*> copied;
+        check(c->CopyFaces(one, patch.get(), &copied, FALSE), "根元の面の複製");
+        if (copied.GetSize() != 1)
+            throw Failure{"根元の面を写せません"};
+        SmFace* lid = copied[0];
+        SmTArray<SmLoop*> from, to;
+        root->GetLoops(from);
+        lid->GetLoops(to);
+        if (from.GetSize() != to.GetSize())
+            throw Failure{"根元の面の縁を写せません"};
+        for (ULONG i = 0; i < from.GetSize(); ++i)
+        {
+            SmTArray<SmEdge*> rim;
+            from[i]->GetEdges(rim);
+            ULONG shared = 0, ignore = 0;
+            for (ULONG j = 0; j < rim.GetSize(); ++j)
+            {
+                SmTArray<SmFace*> two;
+                rim[j]->GetFaces(two);
+                for (ULONG k = 0; k < two.GetSize(); ++k)
+                    if (gone.FindElement(two[k], ignore))
+                    {
+                        ++shared;
+                        break;
+                    }
+            }
+            if (shared == 0)
+                continue;
+            if (shared != rim.GetSize() || from[i]->IsOuterLoop() || to[i]->IsOuterLoop())
+                throw Failure{"台が根元の面の内側の縁だけでつながっていません"};
+            check(lid->DeleteInnerLoop(to[i]), "台の縁の削除");
+        }
+        if (tag && !lid->FindAttribute(kTagAttribute))
+            lid->AddAttribute(new (ctx) SmLongAttribute(kTagAttribute, tag->GetValue(), SM_AB_COPY));
+
+        // 台と根元の面を外した所へ、写した面をはめて縫う(閉じた時に中と外の領域が分かれる)
+        gone.Add(root);
+        {
+            SmTemporaryChangeValue<SmBoolean> edit(c->m_bEditingEnabled, TRUE);
+            check(c->RemoveFaces(gone), "台の面の削除");
+            check(c->MergeBrep(*patch), "根元の面の追加");
+        }
+        SmBoolean solid = FALSE;
+        ULONG stitched = 0;
+        double vertex_gap = 0, edge_gap = 0;
+        check(SmApiStitchIntoSolid(c, solid, stitched, vertex_gap, edge_gap), "面のつなぎ直し");
+        if (!solid)
+            throw Failure{"台を外した形が閉じません"};
+        *out = J(copy.release());
+    });
+}
+
 int jc_delete_fillet_faces(const JcBrep* brep, const size_t* faces, size_t count, JcBrep** out)
 {
     *out = nullptr;
