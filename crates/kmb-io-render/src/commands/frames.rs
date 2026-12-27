@@ -16,6 +16,7 @@ pub fn encode_video(
 
 /// 動画を書き出す操作の結果。`make` がコマを描く。画面(保存先 `file` あり)は別のスレッドで描いて
 /// 選んだファイルへ書き、CLI・MCP(保存先なし)はその場で描いて中身を返す。`what` は知らせる名前。
+/// 中止を頼まれたら、コマを描き終えた所か符号にし終えた所でやめ、ファイルは書かない。
 pub fn video_outcome(
     file: Option<&Path>,
     format: VideoFormat,
@@ -23,11 +24,22 @@ pub fn video_outcome(
     what: &'static str,
     make: impl FnOnce() -> Result<Vec<Rgba>, String> + Send + 'static,
 ) -> Result<Outcome, kmb_core::Problem> {
-    let run = move || -> Result<(Files, Value), String> {
+    let run = move |ctl: Option<&kmb_core::JobControl>| -> Result<(Files, Value), String> {
+        let go_on = || match ctl {
+            Some(c) if c.cancelled() => {
+                log::info!("{what}の書き出しを中止した");
+                Err(format!(
+                    "{what}の書き出しを中止しました(ファイルは書いていません)"
+                ))
+            }
+            _ => Ok(()),
+        };
         let t = std::time::Instant::now();
         let frames = make()?;
+        go_on()?;
         let drawn = t.elapsed().as_secs_f64();
         let (files, codec) = encode_video(format, &frames, fps)?;
+        go_on()?;
         let (w, h) = frames.first().map_or((0, 0), |f| (f.width, f.height));
         let info = json!({
             "frames": frames.len(), "fps": fps, "width": w, "height": h,
@@ -49,7 +61,7 @@ pub fn video_outcome(
         Some(path) => {
             let path = path.to_path_buf();
             Ok(Outcome::Job(Box::new(
-                move |_: &kmb_core::JobControl| match run()
+                move |ctl: &kmb_core::JobControl| match run(Some(ctl))
                     .and_then(|(files, info)| write_out(&path, &files, seq).map(|n| (n, info)))
                 {
                     Ok((n, info)) => kmb_core::JobReport {
@@ -81,7 +93,7 @@ pub fn video_outcome(
             )))
         }
         None => {
-            let (files, info) = run()?;
+            let (files, info) = run(None)?;
             if seq {
                 Ok(Outcome::Files { files, info })
             } else {

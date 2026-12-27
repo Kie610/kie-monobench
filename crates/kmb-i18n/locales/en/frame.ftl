@@ -72,6 +72,16 @@ frame-ai-close-yes = Close
 frame-ai-close-no = Cancel
 frame-ai-close-kept = Kept the tab open
 frame-ai-close-stopped = The tab was closed, so the AI's unfinished work was stopped
+# $names: quoted names of the documents that are still calculating or exporting
+frame-close-task-ask-tab = { $names } is still calculating or exporting. Closing discards the unfinished result
+frame-close-task-ask-window = Still calculating or exporting: { $names }. Closing the window discards the unfinished results
+frame-close-task-yes = Stop and Close
+frame-close-task-no = Keep Open
+frame-close-task-name = "{ $name }"
+# Placed between document names
+frame-close-task-join = {", "}
+frame-close-window-kept = Kept the window open
+frame-close-task-ended = Finished calculating or exporting: { $names }. Kept everything open
 frame-tab-new = New Tab
 frame-tab-new-tip = Open a new design in another tab (Ctrl+N)
 

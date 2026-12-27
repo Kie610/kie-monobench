@@ -1005,16 +1005,16 @@ impl Workspace {
             self.task_done(job(&ctl));
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
         let repaint = self.win.repaint.clone();
-        let c = ctl.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(job(&c));
-            if let Some(ctx) = repaint {
-                ctx.request_repaint();
-            }
-        });
-        self.cur.task = Some(rx);
+        self.cur.task = Some(crate::doc_state::RunningTask::start(
+            job,
+            ctl.clone(),
+            Box::new(move || {
+                if let Some(ctx) = &repaint {
+                    ctx.request_repaint();
+                }
+            }),
+        ));
         self.cur.task_ctl = Some(ctl);
         self.cur.task_since = Some(std::time::Instant::now());
         self.win.message = Some("計算中…".into());
@@ -1067,8 +1067,10 @@ impl Workspace {
 
     /// 別のスレッドの仕事が終わっていれば結果を出す。毎フレーム呼ぶ。
     pub(crate) fn poll_task(&mut self) {
-        let Some(rx) = &self.cur.task else { return };
-        match rx.try_recv() {
+        let Some(task) = &self.cur.task else {
+            return;
+        };
+        match task.rx.try_recv() {
             Ok(r) => {
                 self.cur.task = None;
                 self.task_done(r);
@@ -1085,8 +1087,8 @@ impl Workspace {
 
     /// 走っている仕事が終わるまで待つ(テスト用)。
     pub fn wait_task(&mut self) {
-        if let Some(rx) = self.cur.task.take() {
-            match rx.recv() {
+        if let Some(task) = self.cur.task.take() {
+            match task.rx.recv() {
                 Ok(r) => self.task_done(r),
                 Err(_) => self.win.fail("計算が途中で止まりました"),
             }

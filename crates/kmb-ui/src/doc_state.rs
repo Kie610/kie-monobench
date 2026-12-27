@@ -9,6 +9,8 @@ use crate::*;
 use kmb_core::{Document, FeatureId, ParamId};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
@@ -43,7 +45,7 @@ pub(crate) struct DocState {
     /// 裏の再計算が(やり直しも続けて)走り始めた時刻。下の帯に経った秒数を出す
     pub(crate) busy_since: Option<Instant>,
     /// 別のスレッドで走っている時間のかかる操作(シミュレーションなど。終わると結果の文を送る)
-    pub(crate) task: Option<Receiver<kmb_core::JobReport>>,
+    pub(crate) task: Option<RunningTask>,
     /// 走っている時間のかかる操作の進み具合と中止の受け渡し
     pub(crate) task_ctl: Option<std::sync::Arc<kmb_core::JobControl>>,
     /// 時間のかかる操作が走り始めた時刻(下の帯に経った秒数を出す)
@@ -412,6 +414,47 @@ impl DocState {
     /// この文書の次の自動保存までの長さ(書く物が無ければ `None`)。
     pub(crate) fn autosave_wait(&self, now: std::time::SystemTime) -> Option<std::time::Duration> {
         self.autosave.as_ref()?.wait(now, self.modified)
+    }
+}
+
+/// 別のスレッドで走っている、時間のかかる操作。
+pub(crate) struct RunningTask {
+    /// 結果を受け取る口
+    pub(crate) rx: Receiver<kmb_core::JobReport>,
+    /// 終わったか(結果を送った後に立つ。しまってあるタブの結果は、前に出すまで受け取らない)
+    ended: Arc<AtomicBool>,
+}
+
+impl RunningTask {
+    /// `job` を別のスレッドで始める。終わったら(途中で落ちた時も)`wake` を呼ぶ。
+    pub(crate) fn start(
+        job: kmb_core::Job,
+        ctl: Arc<kmb_core::JobControl>,
+        wake: Box<dyn Fn() + Send>,
+    ) -> RunningTask {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = TaskEnd(ended.clone(), wake);
+        std::thread::spawn(move || {
+            let _end = end;
+            let _ = tx.send(job(&ctl));
+        });
+        RunningTask { rx, ended }
+    }
+
+    /// 仕事が終わったか(結果はまだ受け取っていない)。
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+}
+
+/// 仕事のスレッドが終わる時に印を立て、画面に知らせる。
+struct TaskEnd(Arc<AtomicBool>, Box<dyn Fn() + Send>);
+
+impl Drop for TaskEnd {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+        (self.1)();
     }
 }
 

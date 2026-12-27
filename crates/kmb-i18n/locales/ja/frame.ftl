@@ -66,6 +66,16 @@ frame-ai-close-yes = 閉じる
 frame-ai-close-no = やめる
 frame-ai-close-kept = タブを閉じるのをやめました
 frame-ai-close-stopped = タブを閉じたので、AI の途中の作業をやめました
+# $names: 計算や書き出しの途中の文書の名前(かぎで囲んで並べた物)
+frame-close-task-ask-tab = { $names }は計算や書き出しの途中です。閉じると途中の結果は残りません
+frame-close-task-ask-window = { $names }は計算や書き出しの途中です。ウィンドウを閉じると途中の結果は残りません
+frame-close-task-yes = 途中でやめて閉じる
+frame-close-task-no = 閉じずに続ける
+frame-close-task-name = 「{ $name }」
+# 文書の名前の間に入れる字
+frame-close-task-join = {""}
+frame-close-window-kept = ウィンドウを閉じるのをやめました
+frame-close-task-ended = { $names }の計算や書き出しが終わったので、閉じずに残しました
 frame-tab-new = 新しいタブ
 frame-tab-new-tip = 新規デザインを別のタブで開く(Ctrl+N)
 

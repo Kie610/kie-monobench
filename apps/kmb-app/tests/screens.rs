@@ -709,6 +709,71 @@ fn write_elsewhere_screens() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// 確かめること: 静止画を描いている途中でタブ・窓を閉じようとすると、ビューの上に札(途中でやめて閉じる・
+/// 閉じずに続ける)が出る。窓の札は、途中のタブを全部名前で言う。最後の写真は中止してから閉じた画面。
+#[test]
+#[ignore = "道具: JC_SCREENS_OUT に描いている途中で閉じる前の札の写真を書く"]
+fn write_close_while_rendering_screens() {
+    let Ok(dir) = std::env::var("JC_SCREENS_OUT") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = std::env::temp_dir().join(format!("kmb-close-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    // 途中で止められるだけ回す数を多くした静止画を、今のタブで描き始める
+    let render = |ws: &mut Workspace, name: &str| {
+        assert!(ws.change_settings(
+            "render.scene",
+            &serde_json::json!({"width": 800, "height": 500, "passes": 4096}),
+        ));
+        ws.save();
+        ws.wait_saving();
+        ws.run_action_with("render.still", Some(tmp.join(name)));
+        assert!(ws.is_running());
+    };
+    for (theme, brightness) in [
+        ("dark", kmb_ui::layout::Brightness::Dark),
+        ("light", kmb_ui::layout::Brightness::Light),
+    ] {
+        let files = ["羽根車", "軸受の台"].map(|n| {
+            let f = tmp.join(format!("{n}.{}", kmb_core::DOCUMENT_EXTENSION));
+            kmb_session::save(&f, &kmb_samples::reference_document()).unwrap();
+            f
+        });
+        let mut ws = Workspace::open(
+            kmb_session::load(&files[0]).unwrap(),
+            Some(files[0].clone()),
+            true,
+            kmb_bundle::modules(),
+        )
+        .with_kernel_factory(std::sync::Arc::new(kmb_bundle::kernel));
+        ws.layout_mut().brightness = brightness;
+        ws.wait();
+        let mut s = Screen::sized(ws, Some([1280.0, 800.0]));
+        render(s.h.state_mut(), "1.png");
+        s.settle();
+        s.write(&dir, &format!("close-{theme}-0-running"));
+        assert!(!s.h.state_mut().close_tab(0));
+        s.settle();
+        s.write(&dir, &format!("close-{theme}-1-tab"));
+        s.h.state_mut().answer_close(false);
+        assert!(s.h.state_mut().open_in_tab(&files[1]));
+        s.h.state_mut().wait();
+        render(s.h.state_mut(), "2.png");
+        assert!(!s.h.state_mut().confirm_close());
+        s.settle();
+        s.write(&dir, &format!("close-{theme}-2-window"));
+        s.h.state_mut().answer_close(false);
+        for _ in 0..2 {
+            s.h.state_mut().cancel_task();
+            assert!(s.h.state_mut().close_tab(0) || s.h.state_mut().answer_close(true));
+        }
+        s.settle();
+        s.write(&dir, &format!("close-{theme}-3-closed"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// 確かめること: 円の外から円の上へ線分を引く時、接する所の近くでは接点へ寄せて「接線+円周上」の
 /// 札を出す(前は円周の上の近い所に「円周上」だけ)。
 #[test]
