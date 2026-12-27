@@ -1196,61 +1196,6 @@ fn nested_circles(sketch: &Sketch, b: &Builder, x0: &[f64], traits: &mut Vec<Tra
     }
 }
 
-/// 寸法の値を変えた時に据える変数の重み。保存された位置で残差が 0 でない寸法(値が変わった
-/// 寸法)ごとに、測る要素のうち先に作った方(番号の小さい方)の点(線分は始点、円・円弧・楕円は
-/// 中心。弧長の寸法は中心と始点で、終点が円周に沿って動く)の変数を動きにくくする。値の変わった寸法が無ければ `None`(今までどおりに解く)。
-fn changed_dimension_weights(sketch: &Sketch, sys: &System) -> Option<Vec<f64>> {
-    let kinds: HashMap<ConstraintId, &ConstraintKind> = sketch
-        .constraints
-        .iter()
-        .filter(|c| c.kind.value().is_some())
-        .map(|c| (c.id, &c.kind))
-        .collect();
-    let mut memo = Memo::default();
-    let mut changed = BTreeSet::new();
-    for (tag, r) in &sys.equations {
-        if let Some(id) = tag
-            && kinds.contains_key(id)
-            && r.eval_with(&sys.x0, &mut memo).abs() > TOLERANCE
-        {
-            changed.insert(*id);
-        }
-    }
-    if changed.is_empty() {
-        return None;
-    }
-    let anchor = |id: EntityId| -> Option<EntityId> {
-        match sketch.entity(id)? {
-            Entity::Point { id, .. } => Some(*id),
-            Entity::Line { a, .. } => Some(*a),
-            Entity::Circle { center, .. }
-            | Entity::Arc { center, .. }
-            | Entity::Ellipse { center, .. } => Some(*center),
-            Entity::Spline { points, .. } => points.first().copied(),
-            Entity::Conic { start, .. } => Some(*start),
-        }
-    };
-    let mut weight = vec![1.0; sys.x0.len()];
-    let mut held = false;
-    for id in changed {
-        let first = crate::edit::refs(kinds[&id])
-            .into_iter()
-            .filter(|e| sketch.entity(*e).is_some())
-            .min();
-        let start = match kinds[&id] {
-            ConstraintKind::ArcLength { arc, .. } => sketch.entity(*arc).and_then(Entity::ends),
-            _ => None,
-        };
-        let held_points = first.and_then(anchor).into_iter().chain(start.map(|e| e.0));
-        for p in held_points.filter_map(|p| sys.points.get(&p)) {
-            weight[p.0] = HELD_WEIGHT;
-            weight[p.0 + 1] = HELD_WEIGHT;
-            held = true;
-        }
-    }
-    held.then_some(weight)
-}
-
 /// 今の円の 1 周に収まらない弧長の寸法は、開き角を保って半径を広げた所から解き始める
 /// (そのまま解くと開き角が 1 周まで開いてしまい、そこから半径だけを広げる向きが見つからない)。
 fn widen_long_arcs(sys: &mut System) {
@@ -1543,20 +1488,7 @@ fn solve_as_drawn(
 ) -> Result<Solution, SketchError> {
     let mut sys = build(sketch, values)?;
     widen_long_arcs(&mut sys);
-    let (x, iterations) = match changed_dimension_weights(sketch, &sys) {
-        Some(weight) => {
-            let (mut x, iterations) = solve_values_weighted(&sys, &weight);
-            // 据えた変数の、重みで測り直した丸めの誤差(1e-30 mm ほど)は保存された値へ戻す。
-            // 固定した点が 0 からわずかにずれると、形状カーネルが同じ平面の判定でつまずく
-            for (v, w) in weight.iter().enumerate() {
-                if *w < 1.0 && (x[v] - sys.x0[v]).abs() <= 1e-12 * sys.x0[v].abs().max(1.0) {
-                    x[v] = sys.x0[v];
-                }
-            }
-            (x, iterations)
-        }
-        None => solve_values(&sys),
-    };
+    let (x, iterations) = crate::hold::solve_keeping_drawn(sketch, &sys);
     Ok(finish(sketch, &sys, x, iterations))
 }
 

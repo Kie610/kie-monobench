@@ -222,6 +222,60 @@ fn speed_many_lines() {
     }
 }
 
+/// 4 つの角を丸めた長方形 `k` 個を並べる。`dims` なら左下の角と幅と高さを決める。
+/// 返すのは寸法の値と、1 つ目の丸めの半径の寸法。
+fn rounded(k: usize, dims: bool) -> (Sketch, HashMap<ConstraintId, f64>, ConstraintId) {
+    let mut s = Sketch::default();
+    let mut first = None;
+    for i in 0..k {
+        let x = 30.0 * i as f64;
+        let l = s
+            .add_rectangle((None, [x, 0.0]), (None, [x + 20.0, 12.0]))
+            .expect("長方形");
+        let corners = l.map(|l| s.entity(l).and_then(Entity::ends).expect("線分").0);
+        if dims {
+            s.add_constraint(ConstraintKind::Fix { point: corners[0] });
+            for (line, value) in [(l[0], "20 mm"), (l[1], "12 mm")] {
+                s.add_constraint(ConstraintKind::Length {
+                    line,
+                    value: value.into(),
+                });
+            }
+        }
+        for c in corners {
+            let arc = s.fillet_corner(c, 2.0, "2 mm").expect("丸められる");
+            first.get_or_insert(arc);
+        }
+    }
+    let id = s
+        .constraints
+        .iter()
+        .find(|c| matches!(c.kind, ConstraintKind::Radius { circle, .. } if Some(circle) == first))
+        .expect("半径の寸法")
+        .id;
+    let values = crate::dimension_values(&s, &|_| None).expect("寸法の値");
+    (s, values, id)
+}
+
+#[test]
+#[ignore = "速さを測る道具(--release で手で流す)"]
+fn speed_fillet_radius() {
+    for k in [4, 13, 25] {
+        for dims in [false, true] {
+            let (s, mut v, id) = rounded(k, dims);
+            // 11 mm は隣の丸めまで届くので、線を据えたままでは解けない
+            for r in [3.0, 11.0] {
+                v.insert(id, r);
+                let (t, sol) = best(3, || solve(&s, &v).expect("解く"));
+                eprintln!(
+                    "角を丸めた長方形 {k} 個(寸法 {dims})の半径を 1 つ {r} mm にする: {t:.1} ms・{}",
+                    status_name(&sol.status)
+                );
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "速さを測る道具(--release で手で流す)"]
 fn speed_large_pattern() {

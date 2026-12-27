@@ -1214,6 +1214,23 @@ pub fn solve_values_driven(
     }
 }
 
+/// `sys` の式に、据える所の式 `extra` と、それだけが使う変数の初めの値 `aux`(`sys` の変数の後ろに
+/// 並べる)を足して解く。`weight` は足した変数まで並べる(0 の変数は動かさない)。据えたままでは式を
+/// 満たせない時と、形の性質が変わる時は `None`(呼ぶ側がほかの据え方で解く)。
+pub fn solve_values_holding(
+    sys: &System,
+    extra: Vec<Residual>,
+    aux: &[f64],
+    weight: &[f64],
+) -> Option<(Vec<f64>, usize)> {
+    let mut eqs = sys.equations.clone();
+    eqs.extend(extra.into_iter().map(|r| (None, r)));
+    let x0: Vec<f64> = sys.x0.iter().chain(aux).copied().collect();
+    let (mut x, iterations, kept) = values_following(&eqs, &sys.traits, &x0, Some(weight));
+    x.truncate(sys.x0.len());
+    kept.then_some((x, iterations))
+}
+
 fn values_following(
     eqs: &[(Option<ConstraintId>, Residual)],
     traits: &[Trait],

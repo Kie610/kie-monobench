@@ -1,6 +1,7 @@
 //! ブーリアンが途中で失敗した後に同じ手順で作った形が、失敗の前と変わらないこと。
 //! カーネルの中の状態(文脈)はプロセスに 1 つで使い回すので、失敗の道で戻し忘れた印が残ると、
-//! 後の形の作り方が変わる。わずかに傾いて接する組の結合が、カーネルごと落ちないことも確かめる。
+//! 後の形の作り方が変わる。わずかに傾いて接する組の結合が、カーネルごと落ちないことと、違う体積の
+//! 立体を成功として返さないことも確かめる。
 use kmb_contract::kernel::rect_loop;
 use kmb_core::kernel::*;
 
@@ -265,4 +266,135 @@ fn an_edge_squeezed_on_one_side_only_does_not_crash() {
             cylinder(k, tilted(o, 1e-5), 5.0, "b")
         },
     );
+}
+
+/// 確かめること: 3 つの演算のどれも、式で出した体積の立体か誤りを返す。`common` は 2 つの形の重なりの
+/// 体積。立体と誤りのどちらになるかは版や環境で変わりうるので見ない。
+fn right_or_refused(
+    a: impl Fn(&SmlibKernel) -> ShapeHandle,
+    b: impl Fn(&SmlibKernel) -> ShapeHandle,
+    common: f64,
+) {
+    let k = SmlibKernel::new();
+    let (a, b) = (a(&k), b(&k));
+    let (va, vb) = (k.volume(a).unwrap(), k.volume(b).unwrap());
+    let mut wrong = Vec::new();
+    for (op, want) in [
+        (BooleanOp::Union, va + vb - common),
+        (BooleanOp::Subtract, va - common),
+        (BooleanOp::Intersect, common),
+    ] {
+        match k.boolean(op, a, b) {
+            Ok(h) => {
+                let got = k.volume(h).unwrap();
+                if (got - want).abs() > 0.1 {
+                    wrong.push(format!("{op:?} の体積 {got}(正しくは {want})"));
+                }
+            }
+            Err(e) => eprintln!("{op:?}: {e}"),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// 交わりの線が閉じない組。線の片側で決めた「中か外か」を、続きの面の全部に当てはめてはいけない。
+/// 箱と、箱に軽く触れるだけの円柱、箱の角を軸が通る円柱。
+#[test]
+fn an_open_intersection_does_not_keep_or_drop_a_whole_solid() {
+    right_or_refused(
+        |k| {
+            let o = [
+                -8.642847193584147e-9,
+                -9.99999990243529,
+                -9.099559674987702e-8,
+            ];
+            cube(k, tilted(o, 0.0), "a")
+        },
+        |k| cylinder(k, tilted([10.0, 5.0, 10.0], 0.05), 5.0, "b"),
+        0.0,
+    );
+    right_or_refused(
+        |k| cube(k, tilted([5.0, -10.0, 10.0], 0.0), "a"),
+        |k| {
+            let o = [5.000000052935895, -2.3131926974053705e-8, 4.999999907511368];
+            cylinder(k, tilted(o, 1e-5), 5.0, "b")
+        },
+        // 円柱の 4 分の 1 が、高さ 5 だけ箱に入る
+        std::f64::consts::PI * 25.0 / 4.0 * 5.0,
+    );
+}
+
+/// 交わりの線は閉じても、線の両側で決め方が食い違う組(箱の縁に軽く触れる円柱)。
+#[test]
+fn faces_beside_a_closed_intersection_agree_with_each_other() {
+    right_or_refused(
+        |k| cylinder(k, tilted([5.0, 10.0, 15.0], 0.0), 5.0, "a"),
+        |k| {
+            let o = [9.999999958913492, -1.885727611244501e-8, 15.000000072115135];
+            cube(k, tilted(o, 0.0), "b")
+        },
+        0.0,
+    );
+}
+
+/// 縁だけが触れる 2 つの箱、筒と箱。足した片方が、両側とも外の面だけになって体積から抜けてはいけない。
+#[test]
+fn a_union_of_solids_touching_at_an_edge_keeps_both() {
+    right_or_refused(
+        |k| {
+            let o = [15.000000725647165, 4.54720409165384e-7, 5.0000005379119195];
+            cube(k, tilted(o, 0.0), "a")
+        },
+        |k| {
+            let o = [9.999998193673154, -9.999995441732224, 5.0000035347601];
+            cube(k, tilted(o, 1e-5), "b")
+        },
+        0.0,
+    );
+    right_or_refused(
+        |k| {
+            let o = [5.000004951295912, 9.999996599821847, 15.000004988949671];
+            tube(k, tilted(o, 1e-5), "a")
+        },
+        |k| cube(k, tilted([15.0, 0.0, 5.0], 0.0), "b"),
+        0.0,
+    );
+}
+
+/// 確かめを足しても、傾きや接し方が普通の組は正しい体積で作れる: 面どうしが重なる箱、箱を抜ける円柱、
+/// 箱の側面に内から接する円柱。
+#[test]
+fn plain_and_touching_pairs_are_still_made() {
+    let k = SmlibKernel::new();
+    let a = cube(&k, Plane::XY, "a");
+    let quarter = std::f64::consts::PI * 9.0 / 4.0 * 10.0;
+    for (b, common) in [
+        (cube(&k, tilted([10.0, 0.0, 0.0], 0.0), "b"), 0.0),
+        (cube(&k, tilted([5.0, 5.0, 0.0], 0.0), "b"), 250.0),
+        (
+            cylinder(&k, tilted([5.0, 5.0, 0.0], 0.0), 3.0, "b"),
+            quarter * 4.0,
+        ),
+        (
+            cylinder(&k, tilted([10.0, 10.0, 0.0], 0.0), 3.0, "b"),
+            quarter,
+        ),
+        (
+            cylinder(&k, tilted([7.0, 5.0, 2.0], 0.0), 3.0, "b"),
+            quarter * 3.2,
+        ),
+    ] {
+        let (va, vb) = (1000.0, k.volume(b).unwrap());
+        for (op, want) in [
+            (BooleanOp::Union, va + vb - common),
+            (BooleanOp::Subtract, va - common),
+            (BooleanOp::Intersect, common),
+        ] {
+            let got = k.volume(k.boolean(op, a, b).unwrap()).unwrap();
+            assert!(
+                (got - want).abs() < 1e-2,
+                "{op:?} の体積 {got}(正しくは {want})"
+            );
+        }
+    }
 }

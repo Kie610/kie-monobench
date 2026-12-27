@@ -437,6 +437,12 @@ impl ProfileFaces {
             picked.push(&f.region);
         }
         let regions = merge_regions(&picked);
+        let twice = |points: &[P2]| -> Vec<P2> {
+            let same = |a: &P2, b: &P2| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
+            let again =
+                |(i, a): (usize, &P2)| points[i + 1..].iter().any(|b| same(a, b)).then_some(*a);
+            points.iter().enumerate().filter_map(again).collect()
+        };
         // 輪郭の角が 2 度出るのは、領域どうしが点で接する所(1 つの立体にならない)
         let corners: Vec<P2> = regions
             .iter()
@@ -444,16 +450,19 @@ impl ProfileFaces {
             .flat_map(|l| &l.edges)
             .map(|e| e.from_point())
             .collect();
-        for (i, a) in corners.iter().enumerate() {
-            if corners[i + 1..]
-                .iter()
-                .any(|b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6)
-            {
-                return Err(format!(
-                    "選んだ領域が点 ({:.2}, {:.2}) で接していて、1 つの形になりません。間の領域も選ぶか、分けて押し出してください",
-                    a[0], a[1]
-                ));
-            }
+        // 穴が外周に点で接する所も 1 つの立体にならない。区間をつなぎ直すと接する点が角でなくなるので、
+        // つなぐ前の縁が 2 度通る点のうち、外周の上にある物を見る(穴どうしが接するのはよい)
+        let rim: Vec<P2> = rim(&picked).iter().map(|e| e.from_point()).collect();
+        let on_outer = |p: &P2| {
+            let mut outer = regions.iter().flat_map(|r| &r.outer.edges);
+            outer.any(|e| e.segment.distance(*p) < 1e-6)
+        };
+        let pinched = twice(&rim).into_iter().filter(on_outer);
+        if let Some(a) = twice(&corners).into_iter().chain(pinched).next() {
+            return Err(format!(
+                "選んだ領域が点 ({:.2}, {:.2}) で接していて、1 つの形になりません。間の領域も選ぶか、分けて押し出してください",
+                a[0], a[1]
+            ));
         }
         Ok(Profile {
             plane: self.plane,
@@ -634,9 +643,8 @@ fn fuse_pieces(mut l: ProfileLoop) -> ProfileLoop {
     l
 }
 
-/// 領域を合わせる。2 つの領域が共有する区間(同じ名前で向きが逆)は境なので消し、残りの区間を
-/// つないで輪郭にする。反時計回りの輪郭を外周、時計回りを穴とし、穴はいちばん小さな外周に入れる。
-pub fn merge_regions(regions: &[&Region]) -> Vec<Region> {
+/// 領域を合わせた縁の区間(2 つの領域が共有する、境の区間を除いた物)。
+fn rim<'a>(regions: &[&'a Region]) -> Vec<&'a ProfileEdge> {
     let all: Vec<&ProfileEdge> = regions
         .iter()
         .flat_map(|r| std::iter::once(&r.outer).chain(&r.holes))
@@ -646,10 +654,15 @@ pub fn merge_regions(regions: &[&Region]) -> Vec<Region> {
     for e in &all {
         *count.entry(e.name.as_str()).or_default() += 1;
     }
-    let edges: Vec<&ProfileEdge> = all
-        .into_iter()
+    all.into_iter()
         .filter(|e| count[e.name.as_str()] == 1)
-        .collect();
+        .collect()
+}
+
+/// 領域を合わせる。2 つの領域が共有する区間(同じ名前で向きが逆)は境なので消し、残りの区間を
+/// つないで輪郭にする。反時計回りの輪郭を外周、時計回りを穴とし、穴はいちばん小さな外周に入れる。
+pub fn merge_regions(regions: &[&Region]) -> Vec<Region> {
+    let edges = rim(regions);
     // 端点でつなぐ(始点が前の終点に近い区間)
     let close = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
     let mut used = vec![false; edges.len()];
