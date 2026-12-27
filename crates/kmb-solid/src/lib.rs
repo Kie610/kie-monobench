@@ -115,6 +115,8 @@ mod pattern_axis_point_tests;
 mod pattern_tests;
 mod pattern_thread_tests;
 mod point_loft_tests;
+#[cfg(test)]
+mod region_resize_tests;
 mod segment_tests;
 mod shell_boss_tests;
 mod shell_narrow_tests;
