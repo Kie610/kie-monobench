@@ -1060,22 +1060,28 @@ pub fn unreached(
     before: ShapeHandle,
     after: ShapeHandle,
 ) -> Option<kmb_core::WarningMessage> {
-    if !matches!(op, Operation::Join | Operation::Cut) {
-        return None;
-    }
-    let (va, vb) = (kernel.volume(before).ok()?, kernel.volume(after).ok()?);
-    let (ba, bb) = (kernel.bounds(before).ok()?, kernel.bounds(after).ok()?);
+    (matches!(op, Operation::Join | Operation::Cut) && unchanged(kernel, before, after)).then(|| {
+        kmb_core::WarningMessage {
+            id: UNREACHED_WARNING.into(),
+            args: Default::default(),
+            fallback: "切り取り・結合が対象のボディに届いていないので、形は変わりません。位置か大きさを見直してください".into(),
+        }
+    })
+}
+
+/// 形が変わっていないか([`unreached`] と同じ比べ方)。測れなければ変わったとみなす。
+pub fn unchanged(kernel: &dyn kmb_core::Kernel, before: ShapeHandle, after: ShapeHandle) -> bool {
+    let measure = |s| Some((kernel.volume(s).ok()?, kernel.bounds(s).ok()?));
+    let (Some((va, ba)), Some((vb, bb))) = (measure(before), measure(after)) else {
+        return false;
+    };
     // 体積は相対 1e-7(1000 mm³ で 0.0001 mm³)、箱は 1e-6 mm まで同じなら変わらないとみる
     let same_volume = (va - vb).abs() <= 1e-7 * va.abs().max(1.0);
     let same_box = [ba.0, ba.1]
         .iter()
         .zip([bb.0, bb.1].iter())
         .all(|(p, q)| (0..3).all(|i| (p[i] - q[i]).abs() <= 1e-6));
-    (same_volume && same_box).then(|| kmb_core::WarningMessage {
-        id: UNREACHED_WARNING.into(),
-        args: Default::default(),
-        fallback: "切り取り・結合が対象のボディに届いていないので、形は変わりません。位置か大きさを見直してください".into(),
-    })
+    same_volume && same_box
 }
 
 /// 結合した道具が対象のボディに付かず、離れた塊のまま同じボディに入ったか(結合の前 `before` より

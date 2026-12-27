@@ -1398,7 +1398,7 @@ fn a_pattern_can_be_mirrored_and_the_default_plane_is_the_body_center() {
 
 /// 押し出しを足す(テスト用の短い書き方)。
 #[allow(clippy::too_many_arguments)]
-fn extrude_with(
+pub(crate) fn extrude_with(
     b: &mut DocBuilder,
     name: &str,
     profile: kmb_core::FeatureId,
@@ -1713,31 +1713,31 @@ fn extrude_arrows_point_where_the_shape_grows() {
             };
             assert!(ok, "{what}: {tips:?} 正しくは {want:?}");
         }
-        // 結合: 貫かない側は、打った長さだけ台の面から出て、打っていなければ台の面のまま
+        // 結合: 貫かない側は、打った長さだけ台の面から出る。「すべて」の側は台の面のまま
         // (同じ平面で接する形は truck が苦手なので SMLib だけ)
         if k.is_truck() {
             continue;
         }
         let m = final_mass(&mut make(Operation::Join).0, &k);
         let typed = |side: f64| {
-            let tip = want.iter().find(|w| **w * side > 0.0).copied();
-            at + tip.unwrap_or(0.0)
+            let tip = want.iter().find(|w| **w * side > 0.0 && w.is_finite());
+            at + tip.unwrap_or(&0.0)
         };
         let (lo, hi) = (typed(-1.0).min(0.0), typed(1.0).max(10.0));
         assert!(
-            lo.is_infinite() || close(m.min[2], lo, 1e-6),
+            close(m.min[2], lo, 1e-6),
             "{what}: 下の端 {} 正しくは {lo}",
             m.min[2]
         );
         assert!(
-            hi.is_infinite() || close(m.max[2], hi, 1e-6),
+            close(m.max[2], hi, 1e-6),
             "{what}: 上の端 {} 正しくは {hi}",
             m.max[2]
         );
     }
 }
 
-/// 「すべて」で結合・交差しても、輪郭の後ろへは形が出ない。輪郭が台の面の中・台の縁をまたぐ所・
+/// 「すべて」で結合・交差しても、輪郭の後ろへも台の先の面の外へも形が出ない。輪郭が台の面の中・台の縁をまたぐ所・
 /// 台の中の高さのどこにあっても、始まりの面が台の面と重なる形をカーネルが作れる。
 #[test]
 fn joining_through_all_never_reaches_behind_the_profile() {
@@ -1789,11 +1789,9 @@ fn joining_through_all_never_reaches_behind_the_profile() {
                 let m = final_mass(&mut b.finish("後ろへ出ない"), &k);
                 let up = direction == Direction::Normal;
                 let depth = if up { 10.0 - at } else { at };
-                // 押し出す先は、台の先の面を少し越える
-                let past = if up { m.max[2] - 10.0 } else { -m.min[2] };
                 let (volume, behind) = if operation == Operation::Join {
                     (
-                        4000.0 + 5.0 * over * depth + 25.0 * past,
+                        4000.0 + 5.0 * over * depth,
                         if up { m.min[2] } else { m.max[2] - 10.0 },
                     )
                 } else {

@@ -84,6 +84,8 @@ feature-solid-import-iges-tip = IGES の面と立体を読み込む。閉じな�
 
 feature-tool-clearance-warning = 工具が届かない所が { $count } か所あります。入る工具径の目安は { $diameter } mm 以下です。小さい工具で取残し加工をしてください
 feature-boolean-unreached-warning = 切り取り・結合が対象のボディに届いていないので、形は変わりません。位置か大きさを見直してください
+# $names: 道具のボディの名前を「・」でつないだ物
+feature-boolean-tools-unreached-warning = 道具のボディ「{ $names }」は、対象のボディに届いていません。位置か大きさを見直してください
 
 feature-mech-cam = カム
 feature-mech-cam-tip = 変位の線図からカムと従節の輪郭を作り、別のボディへ押し出す
