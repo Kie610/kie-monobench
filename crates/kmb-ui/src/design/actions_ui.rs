@@ -1005,10 +1005,15 @@ impl Workspace {
             self.task_done(job(&ctl));
             return;
         }
+        let repaint = self.win.repaint.clone();
         self.cur.task = Some(crate::doc_state::RunningTask::start(
             job,
             ctl.clone(),
-            self.win.repaint.clone(),
+            Box::new(move || {
+                if let Some(ctx) = &repaint {
+                    ctx.request_repaint();
+                }
+            }),
         ));
         self.cur.task_ctl = Some(ctl);
         self.cur.task_since = Some(std::time::Instant::now());

@@ -426,15 +426,15 @@ pub(crate) struct RunningTask {
 }
 
 impl RunningTask {
-    /// `job` を別のスレッドで始める。終わったら(途中で落ちた時も)`repaint` の画面を描き直させる。
+    /// `job` を別のスレッドで始める。終わったら(途中で落ちた時も)`wake` を呼ぶ。
     pub(crate) fn start(
         job: kmb_core::Job,
         ctl: Arc<kmb_core::JobControl>,
-        repaint: Option<egui::Context>,
+        wake: Box<dyn Fn() + Send>,
     ) -> RunningTask {
         let (tx, rx) = std::sync::mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));
-        let end = TaskEnd(ended.clone(), repaint);
+        let end = TaskEnd(ended.clone(), wake);
         std::thread::spawn(move || {
             let _end = end;
             let _ = tx.send(job(&ctl));
@@ -448,15 +448,13 @@ impl RunningTask {
     }
 }
 
-/// 仕事のスレッドが終わる時に印を立て、画面を描き直させる。
-struct TaskEnd(Arc<AtomicBool>, Option<egui::Context>);
+/// 仕事のスレッドが終わる時に印を立て、画面に知らせる。
+struct TaskEnd(Arc<AtomicBool>, Box<dyn Fn() + Send>);
 
 impl Drop for TaskEnd {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
-        if let Some(ctx) = &self.1 {
-            ctx.request_repaint();
-        }
+        (self.1)();
     }
 }
 
