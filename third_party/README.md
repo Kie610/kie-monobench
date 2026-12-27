@@ -32,6 +32,7 @@
 - `SmTopologyIntersector.cpp`: 近い頂点をまとめて辺が縮んで消えた時(`FixGaps`)、片方の立体だけで消えた辺も、2 つの立体の辺を結ぶ表から外す。元は両方で消えた時だけ外すので、残った組から解放済みの辺を読んで落ちる。確かめ方は `kmb-kernel-smlib` の試験 `an_edge_squeezed_on_one_side_only_does_not_crash`
 - `SmSurface.cpp`: 面の 4 本の縁の曲線を作る関数(`CreateNaturalUVTrimCurves`)が途中で失敗した時、返す表も空にする。元は作った曲線を消しても表に残すので、失敗を見ずに使う呼び出し側(`SmPlane::CoincidenceCheck` など)が消えた曲線を読み、もう一度消して落ちる。壁の 2 倍より細い台の載った箱のシェルで、つぶれた面の縁を作れない時に起きる。確かめ方は `kmb-solid` の試験 `shell_of_a_box_with_a_thin_boss_does_not_crash`
 - 上の写しの試験は、メモリの置かれ方で落ちるかが変わる。valgrind の下では道筋が変わって出ないことがあるので、直しを外した時と入れた時で同じ試験を 20 回ずつ流して比べる
+- `SmExtent1d.cpp`: 周期のある区間へ値を戻す時(`PeriodicWrap`)、周期の 1000 倍を超えて離れた値は割り算の余りで 1 度に戻す。元は周期を 1 つずつ足し引きするので、何十億周期も離れた値で 1 回に数十秒かかり、それを何度も呼んで計算が終わらない。ほぼ平行に触れる曲線の交点を解く時に、次の候補がそこまで飛ぶ。確かめ方は `kmb-kernel-smlib` の試験 `nearly_touching_pairs_finish_when_a_step_lands_far_away` が 1 秒ほどで終わること(直しを外すと何分たっても終わらない)
 - 外す時: 上流が同じ直しを入れた版に上げたら、写しを消す
 
 ## truck-shapeops/(truck のブーリアン)
