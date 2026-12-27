@@ -83,6 +83,8 @@ feature-solid-import-iges-tip = Read IGES surfaces and solids, retaining open sh
 
 feature-tool-clearance-warning = The tool cannot reach { $count } regions. An estimated fitting tool diameter is { $diameter } mm or less. Use a smaller tool for rest machining.
 feature-boolean-unreached-warning = The cut or join does not reach the target body, so the shape does not change. Check the position or size.
+# $names: names of the tool bodies, joined with "・"
+feature-boolean-tools-unreached-warning = These tool bodies do not reach the target body: { $names }. Check their position or size.
 
 feature-mech-cam = Cam
 feature-mech-cam-tip = Build cam and follower profiles from a displacement diagram and extrude them as separate bodies

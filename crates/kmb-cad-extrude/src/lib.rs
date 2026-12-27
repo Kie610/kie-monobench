@@ -292,7 +292,7 @@ impl Extrude {
             Extent::ToFace => self.range_to_face(ctx, profile)?,
             Extent::All => {
                 let s = front_all.insert(self.span(ctx, profile, "範囲")?);
-                ((0.0, s.hi.max(0.0) + s.margin), None)
+                ((0.0, s.ahead()), None)
             }
         };
         let mut back_all = None;
@@ -300,7 +300,7 @@ impl Extrude {
             BackExtent::Distance => -self.back_distance(ctx)?,
             BackExtent::All => {
                 let s = back_all.insert(self.span(ctx, profile, "裏側の範囲")?);
-                s.lo.min(0.0) - s.margin
+                s.behind()
             }
         };
         let mut reach = Reach::new((from.min(back), to), stop);
@@ -312,34 +312,35 @@ impl Extrude {
         if let Some(s) = back_all.filter(|_| reach.to == 0.0) {
             reach.to = s.spare_ahead();
         }
+        if reach.to <= reach.from {
+            return Err(nothing_ahead());
+        }
         Ok(reach)
     }
 
-    /// 「すべて」の範囲: 対象のボディの外形の箱を法線へ映した区間を、向きの先まで(少し余して)。
+    /// 「すべて」の範囲: 輪郭の平面から、向きの先のボディの端まで(切り取りの時は少し余す)。
     fn range_all(
         &self,
         ctx: &EvalCtx<'_>,
         profile: &kmb_core::Profile,
     ) -> Result<Reach, EvalError> {
         let s = self.span(ctx, profile, "範囲")?;
-        let none = || EvalError::InvalidData("押し出す向きの先に対象のボディがありません".into());
         Ok(match self.direction {
             Direction::Normal if s.hi > s.eps => Reach {
                 from: s.spare_behind(),
-                ..Reach::new((0.0, s.hi + s.margin), None)
+                ..Reach::new((0.0, s.ahead()), None)
             },
             Direction::Reverse if s.lo < -s.eps => Reach {
                 to: s.spare_ahead(),
-                ..Reach::new((s.lo - s.margin, 0.0), None)
+                ..Reach::new((s.behind(), 0.0), None)
             },
-            Direction::Normal | Direction::Reverse => return Err(none()),
-            Direction::Symmetric | Direction::TwoSides => {
-                Reach::new((s.lo.min(0.0) - s.margin, s.hi.max(0.0) + s.margin), None)
-            }
+            Direction::Normal | Direction::Reverse => return Err(nothing_ahead()),
+            Direction::Symmetric | Direction::TwoSides => Reach::new((s.behind(), s.ahead()), None),
         })
     }
 
-    /// 対象のボディを輪郭の平面の法線へ映した区間と、その余しと誤差の幅。
+    /// 対象のボディを輪郭の平面の法線へ映した区間と、その余しと誤差の幅。切り取りでない時の
+    /// 区間の端は、網でなく形そのものの端にする([`reach_out`])。
     /// `what` は「すべて」を選んだ欄の名前(誤りの文に使う)。
     fn span(
         &self,
@@ -360,14 +361,21 @@ impl Extrude {
         let o = profile.plane.origin;
         let along = |c: [f64; 3]| (0..3).map(|k| (c[k] - o[k]) * n[k]).sum::<f64>();
         let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
+        // 網の頂点のうち、裏と表のいちばん先の点
+        let mut tips = [None; 2];
         // 網の頂点を法線に映す(外形の箱は truck で 1 mm 以上の余白が付くことがあり、平面の後ろに
         // ボディがあると見誤る)。網が作れなければ外形の箱の角で
         match ctx.kernel().mesh(body, 0.1) {
             Ok(m) if !m.positions.is_empty() => {
                 for p in &m.positions {
-                    let s = along(p.map(f64::from));
-                    a = a.min(s);
-                    b = b.max(s);
+                    let p = p.map(f64::from);
+                    let s = along(p);
+                    if s < a {
+                        (a, tips[0]) = (s, Some(p));
+                    }
+                    if s > b {
+                        (b, tips[1]) = (s, Some(p));
+                    }
                 }
             }
             _ => {
@@ -383,33 +391,89 @@ impl Extrude {
                 }
             }
         }
-        let margin = 1.0 + (b - a).abs() * 0.01;
+        let spare = if self.operation == Operation::Cut {
+            1.0 + (b - a).abs() * 0.01
+        } else {
+            a = tips[0].map_or(a, |p| reach_out(ctx.kernel(), body, p, n, o, -1.0));
+            b = tips[1].map_or(b, |p| reach_out(ctx.kernel(), body, p, n, o, 1.0));
+            // 輪郭の平面に載る端は、ちょうど 0 にする(丸めの分だけの薄い形を作らない)
+            for end in [&mut a, &mut b] {
+                if end.abs() <= 1e-6 {
+                    *end = 0.0;
+                }
+            }
+            0.0
+        };
         Ok(Span {
             lo: a,
             hi: b,
-            margin,
-            spare: if self.operation == Operation::Cut {
-                margin
-            } else {
-                0.0
-            },
+            spare,
             // 網や外形の箱の誤差があるので、平面に接するだけのボディは「先にない」とみなす
             eps: 1e-3 * (b - a).abs().max(1.0),
         })
     }
 }
 
-/// 対象のボディを輪郭の平面の法線へ映した区間 `lo`〜`hi`、先へ余す長さ、接するだけとみなす幅。
+/// 形の、向き `n * side` のいちばん先までの距離(平面の原点 `o` から `n` の向き、符号つき)。網の
+/// いちばん先の頂点 `tip` から、はるか先に置いた点にいちばん近い所を形の上で探すのを繰り返して詰める
+/// (100 倍遠くから見るので、1 回で横のずれが 1/100 ほどになる)。
+///
+/// 網の頂点は単精度で、曲がった端では網が形の内側を通る。終わりの面が形の端とわずか(1e-6 mm 以下)に
+/// ずれると、ほとんど重なる面どうしのブーリアンになって SMLib が失敗する(ちょうどなら通る)。
+/// いちばん近い点を求められないカーネルでは、網の頂点のまま。
+fn reach_out(
+    kernel: &dyn kmb_core::Kernel,
+    body: ShapeHandle,
+    tip: [f64; 3],
+    n: [f64; 3],
+    o: [f64; 3],
+    side: f64,
+) -> f64 {
+    let along = |c: [f64; 3]| (0..3).map(|k| (c[k] - o[k]) * n[k]).sum::<f64>();
+    let size = kernel.bounds(body).map_or(1.0, |(lo, hi)| {
+        (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max)
+    });
+    let mut p = tip;
+    for _ in 0..8 {
+        let far = [0, 1, 2].map(|k| p[k] + n[k] * side * size * 100.0);
+        let Ok(c) = kernel.closest_point(body, &kmb_core::kernel::ShapePart::Body, far) else {
+            break;
+        };
+        let gain = (along(c.point) - along(p)).abs();
+        p = c.point;
+        if gain <= 1e-12 * size {
+            break;
+        }
+    }
+    along(p)
+}
+
+/// 「すべて」で押し出す先に、伸びる所が無い時の誤り。
+fn nothing_ahead() -> EvalError {
+    EvalError::InvalidData("押し出す向きの先に対象のボディがありません".into())
+}
+
+/// 対象のボディを輪郭の平面の法線へ映した区間 `lo`〜`hi`、端の外へ余す長さ、接するだけとみなす幅。
 struct Span {
     lo: f64,
     hi: f64,
-    margin: f64,
-    /// 輪郭の後ろへ余す長さ。切り取りの時だけで、結合と交差では 0(余した分が形に残るため)
+    /// 確実に貫くために、ボディの端の先と輪郭の後ろへ余す長さ。切り取りの時だけで、結合と交差では
+    /// 0(余した分が形に残るため)
     spare: f64,
     eps: f64,
 }
 
 impl Span {
+    /// 表へ押し出す時の終わり(0 以上)。
+    fn ahead(&self) -> f64 {
+        self.hi.max(0.0) + self.spare
+    }
+
+    /// 裏へ押し出す時の終わり(0 以下)。
+    fn behind(&self) -> f64 {
+        self.lo.min(0.0) - self.spare
+    }
+
     /// 表へ押し出す時に、裏へ余す所(0 以下)。平面の後ろにボディが無い時(面の上のスケッチ)だけ
     /// 余す。始まりの面がボディの面と重なるとカーネルによってはブーリアンに失敗するため(truck で
     /// 実測)。後ろにもボディがある時は、後ろの材料まで削らないように余さない。
