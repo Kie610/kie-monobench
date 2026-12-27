@@ -1099,3 +1099,16 @@ pub fn test_doing_boolean() -> bool {
     // SAFETY: 引数は無く、プロセスに 1 つの文脈の印を読むだけ
     unsafe { jc_test_doing_boolean() != 0 }
 }
+
+/// 縁が 1 本の円だけの面 2 枚をその円でつなぎ、つないだ辺を消す。残った立体の中で、頂点と結び付いて
+/// いない縁と、縁と結び付いていない頂点の数を返す。
+#[cfg(test)]
+pub fn test_delete_shared_edge(a: &Brep, b: &Brep) -> Result<i32, String> {
+    unsafe extern "C" {
+        fn jc_test_delete_shared_edge(a: *const JcBrep, b: *const JcBrep, stray: *mut i32) -> i32;
+    }
+    let mut stray = 0;
+    // SAFETY: 2 枚の面は写して使うだけで、数は書き込み可能な場所へ返す
+    status(unsafe { jc_test_delete_shared_edge(a.raw(), b.raw(), &mut stray) })?;
+    Ok(stray)
+}

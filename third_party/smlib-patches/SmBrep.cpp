@@ -7,6 +7,9 @@
 //   SmBrep::DeleteFace は、面を消して離れた頂点の数を数え、残っていれば殻(Shell)を分ける。
 //   元は 1 点だけになった頂点を 2 重に引くので、離れた塊が同じ数だけあると分け忘れる。
 //   離れた 2 つが同じ殻を持ち、片方を消すと殻も消えて、残った面が解放済みの殻を指して落ちる。
+//   SmBrep::DeleteEdge は、1 本の輪の辺だけでつながった 2 枚の面をその辺を消して 1 枚にする時、頂点を
+//   残す面の縁へ付ける。元は縁の向き(外側か内側か)だけで付け先を選ぶので、両方が外側の縁だと、
+//   頂点の片側が消す面の縁に付き、残した面の縁も消えた辺を指して落ちる。
 // 元の表記はこの下に変えずに続く。
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -6317,7 +6320,16 @@ SmBoolean bDebugMe488 = FALSE;
           pVU->m_tVertexuseType = SmLoopuse_TYPE;
 
           // Turn vertex into loop vertices.
-          if(   bSingleClosedLoopIsolated
+          // kie-monobench patch: 辺の両側がどちらも外側の縁の時(1 本の輪の辺だけでつながった 2 枚の面)は、
+          // 向きでは残る縁が決まらない。面をまとめて残る方の縁と、その裏側へ頂点を付ける。
+          // 消す方の縁に付けると、頂点が解放済みの縁を指したまま残る
+          if( bSingleClosedLoopIsolated && bMergeFace )
+            {
+              pVU->m_pSorLUorEU       = pSurvLU;
+              pSurvLU->m_tLoopuseType = SmVertexuse_TYPE;
+              pSurvLU->m_pEUorVU      = pVU;
+            }
+          else if(   bSingleClosedLoopIsolated
                && pLU->GetOrientation() == SM_OT_SAME // Outer Loop
              )
             {
@@ -6342,7 +6354,14 @@ SmBoolean bDebugMe488 = FALSE;
           SmVertexuse *pVURadMate      = pEURadMate->GetVertexuse(); NER(pVURadMate);
           pVURadMate->m_tVertexuseType = SmLoopuse_TYPE;
 
-          if(  bSingleClosedLoopIsolated
+          if( bSingleClosedLoopIsolated && bMergeFace ) // kie-monobench patch
+            {
+              SmLoopuse *pSurvLUMate      = pSurvLU->GetOtherLoopuse();
+              pVURadMate->m_pSorLUorEU    = pSurvLUMate;
+              pSurvLUMate->m_tLoopuseType = SmVertexuse_TYPE;
+              pSurvLUMate->m_pEUorVU      = pVURadMate;
+            }
+          else if(  bSingleClosedLoopIsolated
               && pLURadMate->GetOrientation() == SM_OT_SAME
              )
             {

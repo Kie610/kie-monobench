@@ -23,6 +23,10 @@
 //   is almost straight, radius 1e6 mm).
 //   SmProtoTopologyManager::SplitIntersectingProtoEdges stops when the ProtoEdge it was given is the
 //   one it deleted; the next solution would split the freed ProtoEdge.
+//   SmEdgeDefinition::Imprint keeps the curves that a new Edge has already taken when a later step
+//   fails. MakeEdgeInFace() can fail after it has put the Edge into the Brep; the curves were then
+//   deleted under that Edge, and GlueCoincidentBrepVertices or the Edge's destructor read them
+//   (inner shell of a box with a thin boss stacked on a wide one).
 // The original notices follow unchanged.
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -1454,6 +1458,17 @@ static int iDebugMe=0;
 
   SmStatus eStat;
 
+  // kie-monobench patch: a Curve belongs to the new Edge as soon as MakeEdgeInFace() hands it over,
+  // also when MakeEdgeInFace() fails later on and leaves that Edge in the Brep. The hand-over shows
+  // as a changed owner of the 3d Curve; the UV Curve goes along with it. Curves an Edge has taken are
+  // dropped from this EdgeDefinition before returning an error, because the caller then calls
+  // Destruct(), which would delete them under the Edge.
+  const auto sDropCurves = [this]( int iWhichBrep )
+  {
+      if(iWhichBrep == 1 ) { m_pXSectCurve3d = NULL; m_pXSectUVCurve1 = NULL; }
+      else                 { m_pXSectUVCurve2 = NULL; }
+  };
+
   if(eType1 == SM_PC_FACE )
   {
       SmTopology *pBrepTopo = GetSrcTopo(1);
@@ -1480,12 +1495,16 @@ static int iDebugMe2=0;
       double dThisTol = smos_Max( (double)pOldF1->GetTolerance(), this->m_dTol) ;
 
       // Note, input curves are consumed:
+      const SmObject *pOwnerBefore = m_pXSectCurve3d ? m_pXSectCurve3d->GetOwner() : NULL; // kie-monobench patch
       eStat = pBrep1->MakeEdgeInFace( pOldF1, pStartVtx1, pEndVtx1,
                   m_pXSectCurve3d, pTempUV, m_pXSectInterval, SM_OT_SAME, dThisTol,
                   pNewE1, pNewL1, pNewF1) ;
 
       if(eStat != SM_SUCCESS )
       {
+          // kie-monobench patch
+          if(m_pXSectCurve3d != NULL  &&  m_pXSectCurve3d->GetOwner() != pOwnerBefore )
+            { sDropCurves( 1) ; }
           this->Destruct(); // Get rid of our curves, which were not consumed.
           SER( eStat) ;
       }
@@ -1555,6 +1574,7 @@ static int iDebugMe2=0;
       double dThisTol = smos_Max( (double)pOldF2->GetTolerance(), this->m_dTol) ;
 
       SmBSplineCurve *pTempUV = SM_CAST_PTR( SmBSplineCurve, m_pXSectUVCurve2) ;
+      const SmObject *pOwnerBefore = pCopyCurve ? pCopyCurve->GetOwner() : NULL; // kie-monobench patch
       eStat = pBrep2->MakeEdgeInFace( pOldF2, pStartVtx2, pEndVtx2,
                   pCopyCurve, pTempUV, m_pXSectInterval, SM_OT_SAME, dThisTol,
                   pNewE2, pNewL2, pNewF2) ;
@@ -1569,7 +1589,12 @@ static int iDebugMe2=0;
           m_pXSectCurve3d = m_pXSectUVCurve1 = NULL;
 
           // We also have to delete the copy, which would have gone into Brep2.
-          delete pCopyCurve; pCopyCurve = NULL;
+          // kie-monobench patch: unless an Edge in Brep2 has already taken it.
+          if(pCopyCurve != NULL  &&  pCopyCurve->GetOwner() != pOwnerBefore )
+            { sDropCurves( 2) ; }
+          else
+            { delete pCopyCurve; }
+          pCopyCurve = NULL;
 
           SER( eStat) ;
       }
@@ -1583,7 +1608,13 @@ static int iDebugMe2=0;
       {
           SmTopology *pBrepTopology = GetSrcTopo(1);
           SmEdge *pOtherEdge = SM_CAST_PTR( SmEdge, pBrepTopology) ;
-          SER( this->GetProtoTopologyManager()->UpdateFaces( 2, pOldF2, pNewF2, pNewE2, pOtherEdge, this ));
+          eStat = this->GetProtoTopologyManager()->UpdateFaces( 2, pOldF2, pNewF2, pNewE2, pOtherEdge, this ) ;
+          if(eStat != SM_SUCCESS ) // kie-monobench patch: both Edges are in place and keep their curves
+          {
+              if(eType1 == SM_PC_FACE ) { sDropCurves( 1) ; }
+              sDropCurves( 2) ;
+              SER( eStat) ;
+          }
       }
 #ifdef SM_DEBUG_CODE
       SmBoolean bDebugMe = FALSE;
@@ -1607,7 +1638,13 @@ static int iDebugMe2=0;
   {
       SmTopology *pBrepTopo = GetSrcTopo(2);
       SmEdge *pOtherEdge = SM_CAST_PTR( SmEdge, pBrepTopo) ;
-      SER( this->GetProtoTopologyManager()->UpdateFaces( 1, pOldF1, pNewF1, pNewE1, pOtherEdge, this ));
+      eStat = this->GetProtoTopologyManager()->UpdateFaces( 1, pOldF1, pNewF1, pNewE1, pOtherEdge, this ) ;
+      if(eStat != SM_SUCCESS ) // kie-monobench patch: both Edges are in place and keep their curves
+      {
+          sDropCurves( 1) ;
+          if(eType2 == SM_PC_FACE ) { sDropCurves( 2) ; }
+          SER( eStat) ;
+      }
   }
 
 #ifdef SM_DEBUG_CODE
