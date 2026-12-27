@@ -59,9 +59,9 @@ fn on_box(
 }
 
 /// 箱の上に、四角い台(幅 × 奥 × 高さ)を載せる。壁の 2 倍(4)より広い台の中には、台から壁を除いた
-/// 空所ができる。ちょうど 2 倍と、それより細い台は中が詰まるので、詰まった台として作るか止まる。
+/// 空所ができる。ちょうど 2 倍と、それより細い台は、中の詰まった台のまま残る。
 #[test]
-fn shell_of_a_box_with_a_block_boss_is_exact_or_refused() {
+fn shell_of_a_box_with_a_block_boss_keeps_the_wall() {
     let k = TestKernel::new();
     if k.is_truck() {
         kmb_contract::skip!("truck はシェルに対応していない");
@@ -71,6 +71,9 @@ fn shell_of_a_box_with_a_block_boss_is_exact_or_refused() {
         [8.0, 8.0, 4.0],
         [4.0, 4.0, 4.0],
         [4.0, 8.0, 4.0],
+        [3.6, 3.6, 4.0],
+        [3.0, 3.0, 4.0],
+        [3.0, 12.0, 6.0],
     ] {
         for open in [true, false] {
             check(
@@ -83,7 +86,7 @@ fn shell_of_a_box_with_a_block_boss_is_exact_or_refused() {
                     })
                 },
                 open,
-                w <= 2.0 * T,
+                false,
                 &|z| 256.0 * (8.0 - z) + (w - 2.0 * T).max(0.0) * (d - 2.0 * T).max(0.0) * h,
             );
         }
@@ -110,7 +113,7 @@ fn shell_of_a_box_with_a_thin_boss_does_not_crash() {
                 })
             },
             true,
-            true,
+            false,
             &|z| 256.0 * (8.0 - z),
         );
     }
@@ -139,9 +142,9 @@ fn shell_of_a_box_with_a_round_boss_at_the_rim_is_exact_or_refused() {
 }
 
 /// 20×20×10 の箱の上の 4 つの縁か縦の 4 つの辺を、半径 1・2・3 で丸めてからシェルにする。壁より大きい
-/// 丸め(3)の内側は半径 1 の丸めになる。壁以下の丸めの内側は角のままで、計算どおりか止まる。
+/// 丸め(3)の内側は半径 1 の丸めになる。壁以下の丸めの内側は角のまま。
 #[test]
-fn shell_of_a_rounded_box_is_exact_or_refused() {
+fn shell_of_a_rounded_box_keeps_the_wall() {
     let k = TestKernel::new();
     if k.is_truck() {
         kmb_contract::skip!("truck はシェルに対応していない");
@@ -174,7 +177,7 @@ fn shell_of_a_rounded_box_is_exact_or_refused() {
                         )
                     },
                     open,
-                    r <= T,
+                    false,
                     &|z| {
                         let ri = (r - T).max(0.0);
                         if upper {
@@ -187,6 +190,39 @@ fn shell_of_a_rounded_box_is_exact_or_refused() {
                     },
                 );
             }
+        }
+    }
+}
+
+/// 20×20×10 の箱の上の 4 つの縁と縦の 4 つの辺を、壁と同じ半径(2)と小さい半径(1)でまとめて丸めてから
+/// シェルにする。角は球の面になり、内側は角のままの箱になる。
+#[test]
+fn shell_of_a_box_rounded_all_around_keeps_the_wall() {
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck はシェルに対応していない");
+    }
+    for r in [1.0, 2.0] {
+        for open in [true, false] {
+            check(
+                &format!("上と縦の丸め{r}"),
+                &k,
+                &|b| {
+                    let p = block(b, None, [0.0, 0.0], [20.0, 20.0], 0.0, 10.0);
+                    let side = |i: u32| format!("f{}:side:e{}", p.0, 5 + i % 4);
+                    let edges: Vec<_> = (0..4)
+                        .flat_map(|i| [[side(i), format!("f{}:end", p.0)], [side(i), side(i + 1)]])
+                        .collect();
+                    b.feature(
+                        FILLET,
+                        "丸め",
+                        json!({"target": p.0, "edges": edges, "radius": format!("{r} mm"), "method": "blend"}),
+                    )
+                },
+                open,
+                false,
+                &|z| 256.0 * (8.0 - z),
+            );
         }
     }
 }

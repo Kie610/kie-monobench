@@ -23,6 +23,7 @@ mod iges_in;
 mod jets;
 mod names;
 mod query;
+mod shell_small;
 mod skin;
 mod step_in;
 mod surface;
@@ -139,6 +140,15 @@ impl Store {
         self.edges.arc_passes += 1;
         self.edges.lists.entry(h.0).or_default().arcs = Some(v.clone());
         Ok(v)
+    }
+
+    /// 途中の形 `h` を、控えごと捨てる(SMLib の錠を持って呼ぶ)。
+    fn forget(&mut self, h: ShapeHandle) {
+        self.shapes.remove(&h.0);
+        self.faces.remove(&h.0);
+        self.volumes.remove(&h.0);
+        self.masses.remove(&h.0);
+        self.edges.lists.remove(&h.0);
     }
 
     /// 名前をタグとして形状に書き込み、しまう。
@@ -510,6 +520,59 @@ impl SmlibKernel {
         self.lock().put(brep, names).map_err(|e| e.to_string())
     }
 
+    /// どの面も厚みの分だけ動かして作るシェル。動かした面を作れない所や、面どうしが入れ替わる所が
+    /// あれば失敗にする。
+    fn offset_shell(
+        &self,
+        shape: ShapeHandle,
+        open: &[String],
+        thickness: f64,
+        tag: &str,
+    ) -> Result<ShapeHandle, KernelError> {
+        let _g = ffi::lock()?;
+        let mut s = self.lock();
+        let (result, src_faces, src_names) = {
+            let src = s.get(shape)?;
+            let idx =
+                open.iter()
+                    .map(|n| {
+                        src.names.iter().position(|m| m == n).ok_or_else(|| {
+                            KernelError::Failed(format!("開ける面 {n} がありません"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+            let r = src
+                .brep
+                .shell(&idx, -thickness)
+                .map_err(|m| KernelError::Failed(format!("シェルを作れませんでした。{m}")))?;
+            check_shell(&src.brep, &r, thickness, idx.is_empty())?;
+            // 動かした面は元の面のタグを受け継ぐ。元の面の上にある物は、分かれた外側の面
+            let mut moved = Vec::new();
+            for f in r.faces(ffi::FACE_INNER_POINT).map_err(failed("面の列挙"))? {
+                let from = (f.tag >= 0)
+                    .then(|| s.tag_names.get(f.tag as usize))
+                    .flatten()
+                    .and_then(|n| src.names.iter().position(|m| m == n));
+                let Some(from) = from.filter(|i| !idx.contains(i)) else {
+                    continue;
+                };
+                let d = src
+                    .brep
+                    .face_distance(from, f.point)
+                    .map_err(failed("面までの距離"))?;
+                if d > thickness.abs() / 2.0 {
+                    moved.push(f.point);
+                }
+            }
+            check_wall(src, open, &moved, thickness)?;
+            let f = src.brep.faces(0).map_err(failed("面の列挙"))?;
+            (r, f, src.names.clone())
+        };
+        let faces = result.faces(0).map_err(failed("面の列挙"))?;
+        let names = shell_names(&s, &faces, &src_faces, &src_names, tag);
+        s.put(result, names)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -547,6 +610,35 @@ fn check_shell(
     // 内側へ厚みを付けた殻は元より小さい。外側なら 0 より大きければよい
     if !v.is_finite() || v <= 1e-9 || (thickness > 0.0 && v >= v0) {
         return Err(bad());
+    }
+    Ok(())
+}
+
+/// 動かした面の上の点 `points` が、開けない元の面のどれからも壁の厚さだけ離れていること。
+///
+/// 壁の厚さの 2 倍以下の幅の所では、向かい合う面が動いた先で入れ替わる。SMLib はその裏返った面を
+/// 消し切れず、閉じた立体として返すことがまれにある(面をたどる順がメモリの番地で変わるため)。
+/// 立体の検査と体積の大小では見分けられないので、壁の厚さそのものを測る。
+fn check_wall(
+    src: &Shape,
+    open: &[String],
+    points: &[P3],
+    thickness: f64,
+) -> Result<(), KernelError> {
+    let t = thickness.abs();
+    let kept: Vec<usize> = (0..src.names.len())
+        .filter(|&i| !open.contains(&src.names[i]))
+        .collect();
+    let gaps = src
+        .brep
+        .face_gaps(&kept, points, t)
+        .map_err(failed("面までの距離"))?;
+    let gap = gaps.into_iter().fold(t, f64::min);
+    if gap < t * (1.0 - 1e-3) {
+        log::debug!("シェルの壁が {gap} mm しか残らない所がある(厚さ {t} mm)");
+        return Err(KernelError::Failed(
+            "厚みで内側の面同士が重なる所があります".into(),
+        ));
     }
     Ok(())
 }
@@ -1572,29 +1664,20 @@ impl Kernel for SmlibKernel {
                 "網のボディはシェルに使えません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        let _g = ffi::lock()?;
-        let mut s = self.lock();
-        let (result, src_faces, src_names) = {
-            let src = s.get(shape)?;
-            let idx =
-                open.iter()
-                    .map(|n| {
-                        src.names.iter().position(|m| m == n).ok_or_else(|| {
-                            KernelError::Failed(format!("開ける面 {n} がありません"))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-            let r = src
-                .brep
-                .shell(&idx, -thickness)
-                .map_err(|m| KernelError::Failed(format!("シェルを作れませんでした。{m}")))?;
-            check_shell(&src.brep, &r, thickness, idx.is_empty())?;
-            let f = src.brep.faces(0).map_err(failed("面の列挙"))?;
-            (r, f, src.names.clone())
-        };
-        let faces = result.faces(0).map_err(failed("面の列挙"))?;
-        let names = shell_names(&s, &faces, &src_faces, &src_names, tag);
-        s.put(result, names)
+        match self.offset_shell(shape, open, thickness, tag) {
+            // 内側でつぶれる丸めや細い台があるだけなら、そこを除いて中の空所を作れる
+            Err(KernelError::Failed(m)) if thickness > 0.0 => self
+                .shell_past_small_parts(shape, open, thickness, tag)
+                .map_err(|e| match e {
+                    // 錠が空かずに止まった時は、呼び出し側がやり直せるようにそのまま返す
+                    KernelError::Busy => e,
+                    _ => {
+                        log::debug!("つぶれる所を除いたシェルも作れませんでした: {e}");
+                        KernelError::Failed(m)
+                    }
+                }),
+            r => r,
+        }
     }
 
     fn offset_faces(
@@ -2453,5 +2536,55 @@ mod extrude_fallback_tests {
         );
         let v = b.mass(VOLUME_ACCURACY).unwrap().volume;
         assert!((v - 800.0).abs() < 1e-6 * 800.0, "{v}");
+    }
+}
+
+#[cfg(test)]
+mod shell_wall_tests {
+    use super::*;
+    use kmb_contract::kernel::rect_loop;
+
+    fn block(k: &SmlibKernel, x: f64, y: f64, z: f64, size: [f64; 3], tag: &str) -> ShapeHandle {
+        let profile = Profile {
+            plane: k::Plane::XY.offset(z),
+            regions: vec![k::Region {
+                outer: rect_loop(x, y, size[0], size[1], 1),
+                holes: vec![],
+            }],
+        };
+        k.extrude(&profile, 0.0, size[2], tag).unwrap()
+    }
+
+    /// 側面に幅 3 の台が付いた箱を、厚さ 2 のシェルにする時の内側の面の点。SMLib がまれに返す、台の
+    /// 内側が裏返った形(500 回に 1 回ほど。体積は 4 mm³ 違うだけで、閉じた立体でもある)を断り、
+    /// 箱の内側だけの形は通す。
+    #[test]
+    fn a_shell_with_a_flipped_boss_inside_is_refused() {
+        let k = SmlibKernel::new();
+        let body = block(&k, 0.0, 0.0, 0.0, [20.0, 20.0, 10.0], "b");
+        let boss = block(&k, 20.0, 8.5, 3.0, [4.0, 3.0, 5.0], "c");
+        let shape = k.boolean(BooleanOp::Union, body, boss).unwrap();
+        let open = ["b:start".to_string()];
+        let _g = ffi::lock().unwrap();
+        let s = k.lock();
+        let src = s.get(shape).unwrap();
+        // 箱の内側の 5 面。x = 18 の面の点は台の根元の前に置く
+        let room = [
+            [10.0, 2.0, 4.0],
+            [18.0, 10.0, 5.5],
+            [10.0, 18.0, 4.0],
+            [2.0, 10.0, 4.0],
+            [10.0, 10.0, 8.0],
+        ];
+        check_wall(src, &open, &room, 2.0).unwrap();
+        // 台の側面 y = 8.5 と 11.5 を 2 ずつ動かすと、入れ替わって互いの側から 1 しか離れない
+        for flipped in [[20.0, 10.5, 5.5], [20.0, 9.5, 5.5]] {
+            let points = [&room[..], &[flipped]].concat();
+            assert!(check_wall(src, &open, &points, 2.0).is_err());
+        }
+        // 開ける面からの距離は見ない。開けなければ、下の面にも壁がいる
+        let rim = [[2.0, 10.0, 0.5]];
+        check_wall(src, &open, &rim, 2.0).unwrap();
+        assert!(check_wall(src, &[], &rim, 2.0).is_err());
     }
 }

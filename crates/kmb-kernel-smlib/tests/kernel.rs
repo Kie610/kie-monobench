@@ -516,13 +516,17 @@ fn shell_thicker_than_a_round_corner_does_not_turn_the_arc_round() {
     }
 }
 
-/// 丸めや円柱の半径以上の厚みのシェルは、SMLib が理由を返さずに失敗する(状態 1001)。
-/// 失敗の文に、考えられる理由(厚みと半径)が出ること(状態の番号だけでは直し方が分からない)。SMLib が作れるようになったら、作れた形の体積を確かめる試験に替える
+/// 円柱の半径以上の厚みのシェルは、SMLib が理由を返さずに失敗する(状態 1001)。失敗の文に、考えられる
+/// 理由(厚みと半径)が出ること(状態の番号だけでは直し方が分からない)。角の丸めの半径以上なら、
+/// 内側が角のままの殻になる。
 #[test]
 fn shell_thicker_than_a_radius_says_why_it_failed() {
     let k = kernel();
     let open = ["f1:end".to_string()];
     let round = box_with_round_corner(&k, 1.0);
+    let h = k.shell(round, &open, 1.5, "f3").unwrap();
+    let want = k.volume(round).unwrap() - 27.0 * 17.0 * 8.5;
+    assert!((k.volume(h).unwrap() - want).abs() < 1e-4);
     let cylinder = {
         let p = Profile {
             plane: Plane::XY,
@@ -533,12 +537,10 @@ fn shell_thicker_than_a_radius_says_why_it_failed() {
         };
         k.extrude(&p, 0.0, 10.0, "f1").unwrap()
     };
-    for (shape, t) in [(round, 1.5), (cylinder, 3.1)] {
-        let e = k.shell(shape, &open, t, "f3").unwrap_err().to_string();
-        assert!(e.contains("シェルを作れませんでした"), "{e}");
-        assert!(e.contains("丸めや曲面の半径"), "{e}");
-        assert!(!e.contains("シェル: シェル"), "{e}");
-    }
+    let e = k.shell(cylinder, &open, 3.1, "f3").unwrap_err().to_string();
+    assert!(e.contains("シェルを作れませんでした"), "{e}");
+    assert!(e.contains("丸めや曲面の半径"), "{e}");
+    assert!(!e.contains("シェル: シェル"), "{e}");
 }
 
 /// 丸めの面そのものを、半径より多く内へオフセットする(円筒の面が裏返る)。
