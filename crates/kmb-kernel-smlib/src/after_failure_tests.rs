@@ -398,3 +398,21 @@ fn plain_and_touching_pairs_are_still_made() {
         }
     }
 }
+
+/// 裏どうしで向き合う 2 枚の円板を、輪になった 1 本の辺だけでつないだ薄い立体。つぶれた面の短い辺を
+/// まとめるとできる形で、その辺を消すと面は 1 枚になり、頂点は残った面の縁に付く。消えた方の縁に
+/// 付いたままだと、続く縫い合わせが解放済みの縁を読み、メモリの置かれ方によって落ちる。
+#[test]
+fn deleting_the_only_edge_of_two_faces_leaves_the_vertex_on_the_kept_face() {
+    let (segments, lens) = crate::segments(&[&circle(5.0)]);
+    let disc = |side: f64| {
+        let plane = Plane {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, side, 0.0],
+        };
+        ffi::planar_sheet(&crate::jc_plane(&plane), &segments, &lens).unwrap()
+    };
+    let _g = ffi::lock_wait();
+    assert_eq!(ffi::test_delete_shared_edge(&disc(1.0), &disc(-1.0)), Ok(0));
+}

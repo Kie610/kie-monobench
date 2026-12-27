@@ -26,10 +26,12 @@
 #include <SmFilletExecutive.h>
 #include <SmFaceuse.h>
 #include <SmLine.h>
+#include <SmLoop.h>
 #include <SmPoly.h>
 #include <SmRegion.h>
 #include <SmShell.h>
 #include <SmVertex.h>
+#include <SmVertexuse.h>
 
 #include <algorithm>
 #include <array>
@@ -39,6 +41,7 @@
 #include <exception>
 #include <stdexcept>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1026,6 +1029,60 @@ extern "C" int jc_test_curved_sheet(int32_t kind, double radius, JcBrep** out)
         check(surface->AdjustSTEPUVDomain(domain), "試験の曲面の範囲");
         check(brep->CreateFacesFromSurface(surface, surface->GetNaturalUVDomain(), SM_CT_C0, faces), "試験の曲面");
         *out = J(brep.release());
+    });
+}
+
+// 縁が輪になった 1 本の辺だけの面 2 枚(同じ円で、辺の向きは逆)をその辺でつなぎ、つないだ辺を消す(単体試験用)。
+// 残った立体の中で、頂点と結び付いていない縁の側と、縁と結び付いていない頂点の側の数を返す。指し先は番地
+// だけを比べ、中身を読まない(消えた物を指していても落ちずに数える)。
+extern "C" int jc_test_delete_shared_edge(const JcBrep* a, const JcBrep* b, int32_t* stray)
+{
+    *stray = 0;
+    return guarded([&] {
+        const SmContext& ctx = *SmApiGetOrCreateContext();
+        BrepPtr brep(new (ctx) SmBrep());
+        brep->m_bEditingEnabled = TRUE;
+        for (const JcBrep* sheet : {a, b})
+            check(SmApiStatus(brep->MergeBrep(*B(sheet))), "面を集める処理");
+        SmTArray<SmVertex*> ends;
+        SmTArray<SmEdge*> edges;
+        brep->GetVertices(ends);
+        brep->GetEdges(edges);
+        if (ends.GetSize() != 2 || edges.GetSize() != 2)
+            throw Failure{"縁が 1 本の輪の辺でない面です"};
+        check(SmApiStatus(brep->GlueVertices(ends[0], ends[1])), "頂点をつなぐ処理");
+        check(SmApiStatus(brep->GlueEdgesGeneral(edges[0], SM_OT_OPPOSITE, 0., FALSE, edges[1])), "辺をつなぐ処理");
+        check(SmApiStatus(brep->DeleteEdge(edges[0])), "辺を消す処理");
+        std::set<const void*> uses, owned;
+        SmTArray<SmVertex*> vertices;
+        brep->GetVertices(vertices);
+        for (ULONG i = 0; i < vertices.GetSize(); ++i)
+        {
+            SmTArray<SmVertexuse*> own;
+            vertices[i]->GetVertexuses(own);
+            for (ULONG k = 0; k < own.GetSize(); ++k)
+                uses.insert(own[k]);
+        }
+        SmTArray<SmFace*> faces;
+        brep->GetFaces(faces);
+        for (ULONG i = 0; i < faces.GetSize(); ++i)
+        {
+            SmTArray<SmLoop*> loops;
+            faces[i]->GetLoops(loops);
+            for (ULONG k = 0; k < loops.GetSize(); ++k)
+            {
+                SmLoopuse *side = nullptr, *other = nullptr;
+                loops[k]->GetLoopuses(side, other);
+                for (SmLoopuse* l : {side, other})
+                {
+                    const void* use = l->IsVertexLoopuse() ? l->GetVertexuse() : nullptr;
+                    owned.insert(use);
+                    *stray += !uses.count(use);
+                }
+            }
+        }
+        for (const void* use : uses)
+            *stray += !owned.count(use);
     });
 }
 

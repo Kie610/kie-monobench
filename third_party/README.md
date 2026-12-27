@@ -17,7 +17,7 @@
   (1.0.0 のブーリアンは、これが無いと解放済みのメモリに書き込む)
 - 許諾: 写しそのものは元と同じ Apache License 2.0(変えた所はファイルの先頭と `smlibpy patch` の注記)。smlibpy は MIT(`smlibpy-patches/LICENSE`)
 - 直した中身の説明: `smlibpy-patches/README-upstream.md`(smlibpy の原文)
-- このリポジトリで足した直し(印 `kie-monobench patch`、ファイルの先頭に説明): `SmProtoTopology.cpp` の `GlueCoincidentBrepVertices` は、重なった 2 つの頂点を結ぶ辺のうち先の辺で相手の頂点を消した(縮めた・つないだ)後は、残りの辺でその頂点をもう一度つながない。つなぐと消えた頂点を読み、時々落ちる(縦の辺を壁より少し大きく丸めた箱の上を開けるシェル)。確かめ方は `kmb-solid` の試験 `shell_round_a_fillet_as_thick_as_the_wall_keeps_the_wall` を `--exact … --nocapture` で 1 つずつ何十回か流し、落ちないこと(valgrind やアドレスの検査つきでは落ちる道を通らないので使えない)。`CombineProtoEdge` は辺をまとめる時に、重なりの相手の表をまとめた先の辺へ付け替え、`SplitIntersectingProtoEdges` は渡された辺を消したらそこで止まる。元は消えた辺が表に残り、解放済みの辺を読んで落ちる。ほとんど直線の弧を回した面のオフセットで起きる。確かめ方は `kmb-solid` の試験 `revolving_and_offsetting_a_nearly_straight_arc_is_exact`。smlibpy の版を上げる時はこの印の所も移す
+- このリポジトリで足した直し(印 `kie-monobench patch`、ファイルの先頭に説明): `SmProtoTopology.cpp` の `GlueCoincidentBrepVertices` は、重なった 2 つの頂点を結ぶ辺のうち先の辺で相手の頂点を消した(縮めた・つないだ)後は、残りの辺でその頂点をもう一度つながない。つなぐと消えた頂点を読み、時々落ちる(縦の辺を壁より少し大きく丸めた箱の上を開けるシェル)。確かめ方は `kmb-solid` の試験 `shell_round_a_fillet_as_thick_as_the_wall_keeps_the_wall` を `--exact … --nocapture` で 1 つずつ何十回か流し、落ちないこと(valgrind やアドレスの検査つきでは落ちる道を通らないので使えない)。`CombineProtoEdge` は辺をまとめる時に、重なりの相手の表をまとめた先の辺へ付け替え、`SplitIntersectingProtoEdges` は渡された辺を消したらそこで止まる。元は消えた辺が表に残り、解放済みの辺を読んで落ちる。ほとんど直線の弧を回した面のオフセットで起きる。確かめ方は `kmb-solid` の試験 `revolving_and_offsetting_a_nearly_straight_arc_is_exact`。`SmEdgeDefinition::Imprint` は、交わりの線を辺として刻む途中で失敗した時、もう辺が受け取った曲線を消さない。元は辺を立体に入れた後の失敗でも曲線を消すので、残った辺が解放済みの曲線を指して落ちる。太い台の上に壁の 2 倍より細い台を重ねた箱のシェルで、ごくまれに起きる。毎回起こす試験は無い。確かめ方は、置く場所をばらし、解放した所を印で埋めて使い回さない malloc を挟み、このシェルを 1 回ずつ別のプロセスで 1,000 回流すこと。smlibpy の版を上げる時はこの印の所も移す
 
 ## smlib-patches/(このリポジトリで直した SMLib)
 
@@ -28,10 +28,10 @@
 - `SmTrimSrfCache.cpp`: 面を細かく分けた木を作る関数(`BuildTree`)が途中で失敗しても、作る間だけ使う部品を片付け、木からの指し先を元の面へ付け替える。元は失敗の道で飛ばしていたので、残った木を次の計算が使って空の指し先を読む。わずかに傾いて接する輪と筒の結合で落ちる。確かめ方は `kmb-kernel-smlib` の試験 `a_ring_and_a_slightly_tilted_tube_do_not_crash`
 - `SmMerge.cpp`: ブーリアンの仕上げ(`BooleanPostProcess`)で、初めに控えた辺・頂点のうち途中で消えた物を、立体が今持つ辺・頂点に入っているかで見分ける。元は消えた頂点の中身を読んで見分けていた。確かめ方は `kmb-kernel-smlib` の試験 `nearly_touching_cylinders_and_tubes_do_not_crash`
 - `SmMerge.cpp`(もう 1 か所): 残す面と消す面を決めた後(`ManifoldBoolean`)に、決め方が面のほかの場所と食い違わないかを確かめ、食い違えば `SM_ERR_BAD_INTERSECTIONS` で止める。元は、交わりの線で囲まれた面の一続きを線 1 本の所だけで「相手の中か外か」に決めるので、ほぼ接する形で交わりの線が閉じないと、立体が丸ごと残るか消えるかした形を成功として返す。確かめ方は `kmb-kernel-smlib` の試験 `an_open_intersection_does_not_keep_or_drop_a_whole_solid`・`faces_beside_a_closed_intersection_agree_with_each_other`
-- `SmBrep.cpp`: 2 か所。辺を縮めて頂点にする時(`SqueezeEdge`)、辺 1 本だけの縁を頂点の縁に変えるのを 1 度だけにする。面を消す時(`DeleteFace`)、離れた塊の数え方で 1 点だけになった頂点を 2 重に引かず、塊ごとに殻を分ける。どちらも、残った物が解放済みの縁か殻を指して落ちていた。確かめ方は `kmb-kernel-smlib` の試験 `edges_squeezed_to_a_vertex_do_not_crash`・`a_face_deleted_between_separate_pieces_does_not_crash`
+- `SmBrep.cpp`: 3 か所。辺を縮めて頂点にする時(`SqueezeEdge`)、辺 1 本だけの縁を頂点の縁に変えるのを 1 度だけにする。面を消す時(`DeleteFace`)、離れた塊の数え方で 1 点だけになった頂点を 2 重に引かず、塊ごとに殻を分ける。輪になった 1 本の辺だけでつながった 2 枚の面をその辺を消して 1 枚にする時(`DeleteEdge`)、頂点を残す面の縁へ付ける。元は消す面の縁へ付けることがあった。壁の 2 倍より細い台の載った箱のシェルで、つぶれた面の辺をまとめる時に起きる。どれも、残った物が解放済みの縁か殻を指して落ちていた。確かめ方は `kmb-kernel-smlib` の試験 `edges_squeezed_to_a_vertex_do_not_crash`・`a_face_deleted_between_separate_pieces_does_not_crash`・`deleting_the_only_edge_of_two_faces_leaves_the_vertex_on_the_kept_face`
 - `SmTopologyIntersector.cpp`: 近い頂点をまとめて辺が縮んで消えた時(`FixGaps`)、片方の立体だけで消えた辺も、2 つの立体の辺を結ぶ表から外す。元は両方で消えた時だけ外すので、残った組から解放済みの辺を読んで落ちる。確かめ方は `kmb-kernel-smlib` の試験 `an_edge_squeezed_on_one_side_only_does_not_crash`
 - `SmSurface.cpp`: 面の 4 本の縁の曲線を作る関数(`CreateNaturalUVTrimCurves`)が途中で失敗した時、返す表も空にする。元は作った曲線を消しても表に残すので、失敗を見ずに使う呼び出し側(`SmPlane::CoincidenceCheck` など)が消えた曲線を読み、もう一度消して落ちる。壁の 2 倍より細い台の載った箱のシェルで、つぶれた面の縁を作れない時に起きる。確かめ方は `kmb-solid` の試験 `shell_of_a_box_with_a_thin_boss_does_not_crash`
-- 上の 5 つの写しの試験は、メモリの置かれ方で落ちるかが変わる。valgrind の下では道筋が変わって出ないことがあるので、直しを外した時と入れた時で同じ試験を 20 回ずつ流して比べる
+- 上の写しの試験は、メモリの置かれ方で落ちるかが変わる。valgrind の下では道筋が変わって出ないことがあるので、直しを外した時と入れた時で同じ試験を 20 回ずつ流して比べる
 - 外す時: 上流が同じ直しを入れた版に上げたら、写しを消す
 
 ## truck-shapeops/(truck のブーリアン)
