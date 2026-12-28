@@ -22,6 +22,8 @@ pub(crate) mod value_box_ui;
 pub(crate) mod view_ui;
 
 #[cfg(test)]
+mod behind_region_tests;
+#[cfg(test)]
 mod body_hover_tests;
 #[cfg(test)]
 mod browser_regions_tests;
@@ -51,6 +53,8 @@ mod measure_curve_tests;
 mod measure_shortest_tests;
 #[cfg(test)]
 mod modify_tests;
+#[cfg(test)]
+mod panel_undo_tests;
 #[cfg(test)]
 mod param_batch_tests;
 #[cfg(test)]

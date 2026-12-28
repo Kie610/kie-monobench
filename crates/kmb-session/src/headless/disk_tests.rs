@@ -250,3 +250,132 @@ fn a_recovered_copy_compares_the_same_file_spelled_differently() {
     assert!(back.changed_elsewhere(), "写しより新しい保存に気付く");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// 確かめること: 保存を始めた後、書き終える前にほか(別の窓・CLI・AI)が同じファイルを保存したら、
+/// 置き換えずに断る。ほかの中身も `.bak` もそのままで、一時ファイルを残さず、次の保存もまた断る。
+/// 上書きを選んだ保存は、途中で書き換えられても書く。
+#[test]
+fn a_file_changed_while_the_save_is_being_written_is_not_replaced() {
+    let d = temp("meanwhile");
+    let file = d.join("部品.kmb");
+    let mut screen = Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    screen.save(Some(&file)).unwrap();
+    let mut cli = Headless::open(kmb_bundle::modules(), &file).unwrap();
+
+    screen.add_param("h", "3 mm").unwrap();
+    let job = screen.begin_save(None, None, "", false).unwrap();
+    cli.add_param("t", "1 mm").unwrap();
+    cli.save(None).unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    let bak = std::fs::read_to_string(crate::backup_path(&file)).unwrap();
+
+    let done = job.write();
+    let noticed = done.changed_elsewhere();
+    let e = screen.finish_save(done).unwrap_err();
+    assert!(noticed);
+    assert!(e.contains("ほかで書き換えられています"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert_eq!(
+        std::fs::read_to_string(crate::backup_path(&file)).unwrap(),
+        bak
+    );
+    let left: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(screen.unsaved(), "保存していない印は残る");
+    assert!(screen.save(None).is_err(), "選ぶまでは断り続ける");
+
+    // 上書きを選んだ保存は、途中で書き換えられても書く
+    let job = screen.begin_save(None, None, "", true).unwrap();
+    cli.add_param("u", "2 mm").unwrap();
+    cli.save(None).unwrap();
+    screen.finish_save(job.write()).unwrap();
+    let names = |f: &std::path::Path| -> Vec<String> {
+        let doc = crate::load(f).unwrap();
+        doc.data().params.iter().map(|p| p.name.clone()).collect()
+    };
+    assert_eq!(names(&file), ["w", "h"]);
+    // ほかで変わっていなければ、そのまま保存できる
+    screen.add_param("x", "4 mm").unwrap();
+    screen.save(None).unwrap();
+    assert_eq!(names(&file), ["w", "h", "x"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 確かめること: 初めての保存と別名の保存で、保存を始めた時に無かったファイルを書き終える前に
+/// ほかが作ったら、置き換えずに断る。名前を決めてから(`set_path`)現れた時は、始めの確かめで断る。
+/// 別名の先が在る時も、始めた後で中身が変われば断る。
+#[test]
+fn a_file_that_appears_while_the_save_is_being_written_is_not_replaced() {
+    let d = temp("appears");
+    let mut screen = Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    let other = kmb_core::Document::new();
+
+    // 保存先を渡す保存(CLI・AI の別名)
+    let file = d.join("別名.kmb");
+    let job = screen.begin_save(Some(&file), None, "", false).unwrap();
+    crate::save(&file, &other).unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    assert!(screen.finish_save(job.write()).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert_eq!(screen.path(), None, "断ったら保存先は変えない");
+
+    // 名前を決めてから保存する(画面の名前を付けて保存)
+    let file = d.join("初めて.kmb");
+    screen.set_path(Some(file.clone()));
+    let job = screen.begin_save(None, None, "", false).unwrap();
+    crate::save(&file, &other).unwrap();
+    assert!(screen.finish_save(job.write()).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert!(screen.changed_elsewhere(), "次の保存の前にも気付く");
+    assert!(screen.save(None).is_err());
+    screen.save_to(None, None, "", true).unwrap();
+    assert!(!screen.changed_elsewhere());
+
+    // 在るファイルへの別名
+    let file = d.join("別名.kmb");
+    let job = screen.begin_save(Some(&file), None, "", false).unwrap();
+    let mut cli = Headless::open(kmb_bundle::modules(), &file).unwrap();
+    cli.add_param("t", "1 mm").unwrap();
+    cli.save(None).unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    assert!(screen.finish_save(job.write()).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    // 始めた後で変わらなければ保存できる
+    screen.save(Some(&file)).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 確かめること: 前の版に戻す時も、ほかで書き換えられていれば戻さず断り、今の文書を残す。
+/// 読み直せば戻せる。
+#[test]
+fn restoring_a_version_over_a_file_changed_elsewhere_is_refused() {
+    let d = temp("restore");
+    let file = d.join("部品.kmb");
+    let mut screen = Headless::new(kmb_bundle::modules());
+    screen.add_param("w", "10 mm").unwrap();
+    screen.save(Some(&file)).unwrap();
+    screen.add_param("h", "3 mm").unwrap();
+    screen.save(None).unwrap();
+    // 版の履歴を残さないほかのソフトが書き換える
+    let theirs = std::fs::read_to_string(&file).unwrap() + "\n";
+    std::fs::write(&file, &theirs).unwrap();
+
+    let e = screen.restore_version("1").unwrap_err();
+    assert!(e.contains("ほかで書き換えられています"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert_eq!(screen.doc().data().params.len(), 2, "今の文書を残す");
+
+    let again = load_design(&file).unwrap();
+    screen.replace(again.document, again.path);
+    screen.restore_version("1").unwrap();
+    assert_eq!(crate::load(&file).unwrap().data().params.len(), 1);
+    assert!(!screen.changed_elsewhere());
+    assert!(!screen.unsaved());
+    let _ = std::fs::remove_dir_all(&d);
+}

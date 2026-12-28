@@ -16,7 +16,7 @@ use std::f64::consts::PI;
 /// 前からある立体へ足すか、そこから引くか(新しい立体なら `None`)。
 pub(super) type On = Option<(FeatureId, Operation)>;
 
-fn extrude(b: &mut DocBuilder, on: On, sketch: FeatureId, z: f64, h: f64) -> FeatureId {
+pub(super) fn extrude(b: &mut DocBuilder, on: On, sketch: FeatureId, z: f64, h: f64) -> FeatureId {
     let (target, operation) = on.map_or((None, Operation::New), |(t, o)| (Some(t), o));
     b.feature(
         EXTRUDE,
@@ -119,7 +119,7 @@ fn section(round: bool, r: f64) -> f64 {
 }
 
 /// 0 から `r` までの積分(中点則)。
-fn integral(r: f64, f: impl Fn(f64) -> f64) -> f64 {
+pub(super) fn integral(r: f64, f: impl Fn(f64) -> f64) -> f64 {
     let n = 20_000;
     let h = r / f64::from(n);
     (0..n).map(|i| f((f64::from(i) + 0.5) * h)).sum::<f64>() * h

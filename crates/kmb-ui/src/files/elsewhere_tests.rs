@@ -134,3 +134,67 @@ fn saving_a_recovered_copy_over_a_newer_save_asks_first() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
     std::fs::remove_dir_all(&d).ok();
 }
+
+/// 確かめること: 画面の保存を裏で書いている間に、ほか(CLI・AI)が同じファイルを保存したら、上書きせずに
+/// 札を出す。保存していない印は残り、「このまま保存」で画面の中身になる。
+#[test]
+fn a_file_changed_while_the_screen_is_saving_asks_first() {
+    let d = temp_dir("elsewhere-meanwhile");
+    let file = d.join(format!("板.{}", kmb_core::DOCUMENT_EXTENSION));
+    kmb_session::save(&file, &sample_document()).unwrap();
+    let mut ws = Workspace::new(kmb_session::load(&file).unwrap(), Some(file.clone()), reg());
+    ws.wait();
+    ws.add_param("extra", "1 mm");
+    // 画面の保存を、書く中身を作った所で止める
+    let job = ws.cur.work.begin_save(None, None, "", false).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    ws.cur.saving = Some(crate::doc_state::Saving {
+        done: rx,
+        data: ws.cur.work.doc().data().clone(),
+        asked: file.clone(),
+    });
+    let mut cli = kmb_session::Headless::open(kmb_bundle::modules(), &file).unwrap();
+    cli.add_param("cli", "3 mm").unwrap();
+    cli.save(None).unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    tx.send(job.write()).unwrap();
+    ws.wait_saving();
+    assert!(
+        std::fs::read_to_string(&file).unwrap() == written,
+        "上書きしない"
+    );
+    assert!(ws.cur.elsewhere, "札を出す");
+    assert!(ws.is_modified(), "保存していない印は残る");
+    // 窓へ戻っても札は残り、「このまま保存」で書ける
+    ws.check_elsewhere();
+    assert!(ws.cur.elsewhere);
+    ws.save_over_elsewhere();
+    ws.wait_saving();
+    assert!(!ws.cur.elsewhere);
+    assert!(!ws.is_modified());
+    let doc = kmb_session::load(&file).unwrap();
+    assert!(doc.data().params.iter().any(|p| p.name == "extra"));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 確かめること: 前の版に戻す時も、ほかで書き換えられていれば戻さずに札を出し、今の文書を残す。
+#[test]
+fn restoring_a_version_over_a_file_changed_elsewhere_asks_first() {
+    let d = temp_dir("elsewhere-restore");
+    let file = d.join(format!("板.{}", kmb_core::DOCUMENT_EXTENSION));
+    kmb_session::save(&file, &Document::new()).unwrap();
+    let mut ws = Workspace::new(kmb_session::load(&file).unwrap(), Some(file.clone()), reg());
+    ws.wait();
+    ws.add_param("extra", "1 mm");
+    ws.save();
+    ws.wait_saving();
+    // 版の履歴を残さないほかのソフトが書き換える
+    let written = std::fs::read_to_string(&file).unwrap() + "\n";
+    std::fs::write(&file, &written).unwrap();
+    let first = ws.versions().last().unwrap().id.clone();
+    assert!(!ws.restore_version(&first));
+    assert!(ws.cur.elsewhere, "札を出す");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+    assert_eq!(ws.document().data().params.len(), 1, "今の文書を残す");
+    std::fs::remove_dir_all(&d).ok();
+}

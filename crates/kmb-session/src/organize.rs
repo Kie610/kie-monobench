@@ -394,7 +394,7 @@ pub fn new_design(dir: &Path, name: &str, doc: &kmb_core::Document) -> Result<Pa
         })
         .find(|p| !p.exists() && !history::dir(p).exists())
         .ok_or_else(|| format!("{} に「{name}」の名前の空きがありません", dir.display()))?;
-    crate::save(&path, doc)?;
+    crate::save_new(&path, doc)?;
     log::info!("新規デザインを作った: {}", path.display());
     Ok(path)
 }

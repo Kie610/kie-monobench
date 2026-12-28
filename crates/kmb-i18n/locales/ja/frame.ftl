@@ -21,6 +21,7 @@ frame-save = 保存
 frame-save-tip = 保存(Ctrl+S)
 frame-undo = 元に戻す
 frame-undo-tip = 取り消し(Ctrl+Z)
+frame-undo-panel-start = 編集を始めた時の値まで戻しました。その前の変更を取り消すには、OK かキャンセルで編集を終えてください
 frame-redo = やり直し
 frame-redo-tip = やり直し(Ctrl+Y)
 frame-undo-history = 取り消しの履歴

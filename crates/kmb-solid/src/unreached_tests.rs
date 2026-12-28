@@ -237,3 +237,207 @@ fn tools_that_miss_the_body_are_named_when_others_reach_it() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].id, "feature-boolean-unreached-warning");
 }
+
+/// 押し出しの一部だけが届かない時の注意の、(全部の数, 届いていない数)。注意が無ければ `None`。
+/// ほかの注意があれば、その訳の鍵で落とす。
+fn missed_lumps(b: DocBuilder, f: FeatureId, what: &str) -> Option<(f64, f64)> {
+    let k = TestKernel::new();
+    let mut doc = b.finish("まとめた押し出し");
+    let report = doc.recompute(&registry(), &*k);
+    assert_ok(&report);
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(f) else {
+        panic!("{what}: {:?}", report.feature(f));
+    };
+    let got = kmb_core::warning_messages_of(outputs);
+    let [m] = &got[..] else {
+        assert!(got.is_empty(), "{what}: {got:?}");
+        return None;
+    };
+    // 全部外れた時は、1 つの時と同じ注意
+    if m.id == "feature-boolean-unreached-warning" {
+        return Some((0.0, 0.0));
+    }
+    assert_eq!(m.id, "feature-extrude-some-unreached-warning", "{what}");
+    let n = |key: &str| match &m.args[key] {
+        kmb_core::WarningArg::Number(n) => *n,
+        other => panic!("{other:?}"),
+    };
+    Some((n("total"), n("missed")))
+}
+
+/// 幅 100・奥行き 10・高さ 10 の箱。
+fn long_box(b: &mut DocBuilder) -> FeatureId {
+    let s = rect_sketch(b, SketchPlane::Xy, 0.0, 0.0, 100.0, 10.0);
+    b.feature(
+        EXTRUDE,
+        "箱",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    )
+}
+
+/// 高さ `z` の平面に、x と幅の組ごとの物を描いたスケッチ。奥行き 3〜7 の四角か、`wall` ならその線。
+fn row(b: &mut DocBuilder, z: f64, xs: &[(f64, f64)], wall: bool) -> FeatureId {
+    let mut s = kmb_samples::sample::SketchBuilder::new(SketchPlane::Xy);
+    for (x, w) in xs {
+        let ps =
+            [[*x, 3.0], [x + w, 3.0], [x + w, 7.0], [*x, 7.0]].map(|p| s.fixed_point(p[0], p[1]));
+        if wall {
+            s.line(ps[0], ps[1]);
+        } else {
+            for i in 0..4 {
+                s.line(ps[i], ps[(i + 1) % 4]);
+            }
+        }
+    }
+    let mut s = s.build();
+    s.offset = Some(format!("{z} mm"));
+    b.feature(kmb_sketch::SKETCH, "並び", s)
+}
+
+/// 機能 `id` の形の、上を向いた平らな面。
+fn top_faces(b: DocBuilder, id: FeatureId) -> Vec<kmb_core::Ref> {
+    crate::shell_wall_tests::faces_of(&mut b.finish("柱"), id, &TestKernel::new())
+        .into_iter()
+        .filter(|f| f.planar.is_some_and(|p| p.normal[2] > 0.9))
+        .map(|f| kmb_core::Ref::Face {
+            feature: id,
+            face: f.name,
+        })
+        .collect()
+}
+
+const HIT: (f64, f64) = (10.0, 5.0);
+const HIT2: (f64, f64) = (40.0, 5.0);
+const EDGE: (f64, f64) = (97.0, 40.0);
+const MISS: (f64, f64) = (150.0, 5.0);
+const MISS2: (f64, f64) = (170.0, 5.0);
+/// 全部外れた時([`missed_lumps`])
+const ALL: Option<(f64, f64)> = Some((0.0, 0.0));
+
+/// 確かめること: 1 つの押し出しが幾つもの塊に分かれる時、対象に届いていない塊の数を知らせる。
+/// 全部届いていれば出さず、全部外れれば塊が 1 つの時と同じ注意だけを出す。スケッチの領域・薄い壁・
+/// ほかのボディの平らな面のどれでも同じ。
+#[test]
+fn an_extrusion_tells_how_many_of_its_lumps_miss_the_body() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は離れた塊をまとめた道具のブーリアンに失敗する");
+    }
+    for (op, xs, want) in [
+        (Operation::Cut, vec![HIT, MISS, HIT2], Some((3.0, 1.0))),
+        (Operation::Cut, vec![MISS, EDGE, MISS2], Some((3.0, 2.0))),
+        (Operation::Cut, vec![HIT, EDGE, HIT2], None),
+        (Operation::Cut, vec![MISS, MISS2], ALL),
+        (Operation::Join, vec![HIT, HIT2, EDGE], None),
+        (Operation::Join, vec![HIT, MISS, HIT2], Some((3.0, 1.0))),
+    ] {
+        for wall in [false, true] {
+            let what = format!("{op:?} {xs:?} 壁 {wall}");
+            let mut b = DocBuilder::new();
+            let target = long_box(&mut b);
+            let s = row(&mut b, 5.0, &xs, wall);
+            let f = b.feature(
+                EXTRUDE,
+                "まとめて",
+                Extrude {
+                    profile: Some(s),
+                    distance: "20 mm".into(),
+                    thin: if wall { Thin::Center } else { Thin::None },
+                    operation: op,
+                    target: Some(target),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(missed_lumps(b, f, &what), want, "{what}");
+        }
+        // 箱の下に並べた柱の上の面を、箱の中まで伸ばす
+        let what = format!("{op:?} {xs:?} 面");
+        let with_posts = || {
+            let mut b = DocBuilder::new();
+            let target = long_box(&mut b);
+            let s = row(&mut b, -8.0, &xs, false);
+            let posts = b.feature(
+                EXTRUDE,
+                "柱",
+                Extrude {
+                    profile: Some(s),
+                    distance: "4 mm".into(),
+                    ..Default::default()
+                },
+            );
+            (b, target, posts)
+        };
+        let (b, _, posts) = with_posts();
+        let faces = top_faces(b, posts);
+        assert_eq!(faces.len(), xs.len(), "{what}");
+        let (mut b, target, _) = with_posts();
+        let f = b.feature(
+            EXTRUDE,
+            "面をまとめて",
+            Extrude {
+                source: Source::Faces,
+                faces,
+                distance: "9 mm".into(),
+                operation: op,
+                target: Some(target),
+                ..Default::default()
+            },
+        );
+        assert_eq!(missed_lumps(b, f, &what), want, "{what}");
+    }
+}
+
+/// 確かめること: 縁が曲線の面(楕円)は、縁の曲線のまま押し出した面ごとに数える。
+#[test]
+fn faces_with_curved_rims_are_counted_one_by_one() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は縁が曲線の面を押し出した道具のブーリアンに失敗する");
+    }
+    for (xs, want) in [
+        ([20.0, 150.0], Some((2.0, 1.0))),
+        ([20.0, 98.0], None),
+        ([150.0, 170.0], ALL),
+    ] {
+        let with_posts = || {
+            let mut b = DocBuilder::new();
+            let target = long_box(&mut b);
+            let mut s = kmb_samples::sample::SketchBuilder::new(SketchPlane::Xy).build();
+            for x in xs {
+                s.add_ellipse((None, [x, 5.0]), (None, [x + 4.0, 5.0]), [x, 7.0])
+                    .unwrap();
+            }
+            s.offset = Some("-8 mm".into());
+            let s = b.feature(kmb_sketch::SKETCH, "楕円", s);
+            let posts = b.feature(
+                EXTRUDE,
+                "柱",
+                Extrude {
+                    profile: Some(s),
+                    distance: "4 mm".into(),
+                    ..Default::default()
+                },
+            );
+            (b, target, posts)
+        };
+        let (b, _, posts) = with_posts();
+        let faces = top_faces(b, posts);
+        assert_eq!(faces.len(), 2);
+        let (mut b, target, _) = with_posts();
+        let f = b.feature(
+            EXTRUDE,
+            "面をまとめて",
+            Extrude {
+                source: Source::Faces,
+                faces,
+                distance: "9 mm".into(),
+                operation: Operation::Cut,
+                target: Some(target),
+                ..Default::default()
+            },
+        );
+        assert_eq!(missed_lumps(b, f, &format!("{xs:?}")), want, "{xs:?}");
+    }
+}

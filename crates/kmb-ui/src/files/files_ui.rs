@@ -758,14 +758,7 @@ impl Workspace {
                 self.win.message = Some(format!("{} に保存しています…", target.display()));
             }
             // 開いた後にほかで書き換えられていた: 書かずに、読み直すか上書きするかの札を出す
-            Err(_) if !over && self.cur.work.changed_elsewhere() => {
-                self.cur.elsewhere = true;
-                self.win.fail(format!(
-                    "{} はほかで書き換えられています。保存すると、その変更が消えます。\
-                     読み直すか、このまま保存するかを選んでください",
-                    path.display()
-                ));
-            }
+            Err(_) if !over && self.cur.work.changed_elsewhere() => self.ask_elsewhere(&path),
             Err(e) => self.win.fail(format!("保存できません: {e}")),
         }
     }
@@ -810,6 +803,8 @@ impl Workspace {
         let Some(s) = self.cur.saving.take() else {
             return;
         };
+        let changed = done.changed_elsewhere();
+        let path = done.path.clone();
         match self.cur.work.finish_save(done) {
             Ok(saved) => {
                 self.cur.elsewhere = false;
@@ -835,6 +830,8 @@ impl Workspace {
                     None => format!("{} に保存しました", saved.display()),
                 });
             }
+            // 書き終える前にほかで書き換えられた: 置き換えずに、同じ札を出す
+            Err(_) if changed => self.ask_elsewhere(&path),
             Err(e) => self.win.fail(format!("保存できません: {e}")),
         }
     }

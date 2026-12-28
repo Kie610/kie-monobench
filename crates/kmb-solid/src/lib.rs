@@ -82,6 +82,7 @@ mod default_target_tests;
 mod dimension_reference_tests;
 mod edge_hard_tests;
 mod edge_tests;
+mod extrude_hard_tests;
 mod extrude_revolve_hole_tests;
 mod face_edit_tests;
 mod face_extrude_tests;

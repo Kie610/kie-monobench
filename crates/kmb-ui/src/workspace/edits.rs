@@ -196,6 +196,11 @@ impl Workspace {
         if self.editor_undo_step() {
             return;
         }
+        self.forget_dropped_redo();
+        if self.in_feature_panel() && self.cur.work.doc().undo_depth() <= self.cur.undo_floor {
+            self.stop_undo_at_panel_start();
+            return;
+        }
         if self.cur.work.undo().is_ok() {
             self.history_moved();
         }
@@ -214,7 +219,42 @@ impl Workspace {
             .is_some_and(|ed| ed.undo_step())
     }
 
+    /// 編集パネルで機能を作っているか直しているか。中央のビューを持つ編集器(スケッチ)は、直し始めより
+    /// 前まで取り消せる([`Workspace::drop_stale_edit`])ので除く。
+    pub(crate) fn in_feature_panel(&self) -> bool {
+        self.cur.editing.is_some() && self.view_editor_type().is_none()
+    }
+
+    /// 編集パネルを開いた。ここから後の変更だけを、パネルの中の取り消しとやり直しで行き来する。
+    pub(crate) fn mark_panel_start(&mut self) {
+        self.cur.undo_floor = self.cur.work.doc().undo_depth();
+        self.cur.redo_outside = self.cur.work.doc().redo_labels().len();
+    }
+
+    /// 編集パネルの中の直しを全部戻した後の取り消し。作りかけなら作るのをやめ、作り終えた機能なら
+    /// 直し始めの形で止める(パネルを開く前の設計は戻さない)。
+    fn stop_undo_at_panel_start(&mut self) {
+        if self.cur.creating.is_some() {
+            log::info!("作り始めまで取り消したので、作るのをやめる");
+            self.cancel_creation();
+        } else {
+            self.win.message = Some(self.win.t("frame-undo-panel-start"));
+        }
+    }
+
+    /// 新しい変更でやり直しの記録が消えていれば、パネルを開く前の分も無くなったと数え直す。
+    fn forget_dropped_redo(&mut self) {
+        let left = self.cur.work.doc().redo_labels().len();
+        self.cur.redo_outside = self.cur.redo_outside.min(left);
+    }
+
     pub fn redo(&mut self) {
+        self.forget_dropped_redo();
+        if self.in_feature_panel()
+            && self.cur.work.doc().redo_labels().len() <= self.cur.redo_outside
+        {
+            return;
+        }
         if self.cur.work.redo().is_ok() {
             self.history_moved();
         }
@@ -224,6 +264,7 @@ impl Workspace {
     /// 取り消しの履歴の位置へ移る。`n` は済んだ変更の数(0 なら最初の状態)。
     /// 何段戻っても進んでも、再計算は 1 回だけ。
     pub fn go_to_history(&mut self, n: usize) {
+        self.forget_dropped_redo();
         let now = self.cur.work.doc().undo_labels().len();
         let mut moved = false;
         for _ in n..now {

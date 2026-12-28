@@ -632,6 +632,7 @@ impl Workspace {
             self.cur.editing = Some(id);
             self.open_editor_view(id, camera);
             self.cur.edit_start = Some((id, self.cur.work.doc().undo_labels().len()));
+            self.mark_panel_start();
             if let Some(p) = file {
                 self.report_imported(id, &p);
             }

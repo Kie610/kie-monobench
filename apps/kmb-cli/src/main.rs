@@ -548,7 +548,7 @@ fn run(cli: Cli, stdout: &mut Out) -> Result<ExitCode, Problem> {
                     format!("{} は既にあります", file.display()),
                 ));
             }
-            kmb_session::save(&file, &Document::new())?;
+            kmb_session::save_new(&file, &Document::new())?;
         }
         Command::Param { command } => match command {
             ParamCommand::Add {
@@ -1020,7 +1020,7 @@ fn run(cli: Cli, stdout: &mut Out) -> Result<ExitCode, Problem> {
             } else {
                 Sample::Part
             };
-            kmb_session::save(&file, &kind.make()())?;
+            kmb_session::save_new(&file, &kind.make()())?;
         }
         Command::Gcode {
             file,
