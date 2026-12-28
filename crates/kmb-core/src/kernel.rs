@@ -162,7 +162,7 @@ pub struct EdgeBlend {
     /// 弦の長さ([`BlendLaw::Chord`])では弦の長さ、途中で変わる半径では使わない
     pub size: f64,
     pub flat: bool,
-    /// 半径の決め方(M16。面取りでは一定だけ)
+    /// 半径の決め方。面取り(`flat`)では一定か弦の長さ(面取りの面の幅)だけ
     pub law: BlendLaw,
     /// 断面を曲率までなめらかにつなぐ(G2)。偽なら円の断面(G1)
     pub g2: bool,

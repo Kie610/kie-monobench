@@ -53,6 +53,8 @@
 
 // jc_smlib.cpp の中にある共通の後始末(例外を文字列にして返す)を使う
 int jc_guarded_call(void (*body)(void*), void* data);
+// 面の内側の点(細く小さい面でも求める)
+extern "C" SmApiStatus jc_internal_point(const SmFace* f, SmPoint3d& out);
 
 namespace
 {
@@ -649,7 +651,7 @@ private:
             return use_same;
         const SmSurface* srf = f->GetSurface();
         SmPoint3d p;
-        check(SmApiFaceInternalPoint(f, p), "面の内側の点");
+        check(jc_internal_point(f, p), "面の内側の点");
         SmPoint3d cp;
         SmTArray<SmPoint2d> uvs;
         double dist = 0;

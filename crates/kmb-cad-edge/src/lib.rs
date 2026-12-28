@@ -1118,7 +1118,7 @@ fn apply(
         .collect::<Result<_, _>>()?;
     let mut limits = mesh
         .as_ref()
-        .map(|m| limits(m, &faces, &edges, &resolved))
+        .map(|m| limits(m, &faces, &edges, &resolved, method == Method::Blend))
         .unwrap_or_else(|| vec![None; edges.len()]);
     // 円の内側の面(ボスの上面など)では、半径は円の半径に収まる
     for (l, e) in limits.iter_mut().zip(&edges) {
@@ -1234,7 +1234,23 @@ fn apply(
                 let hint = match works_at(&sizes, special, make) {
                     Works::Size(v) => format!("{what} {} mm なら作れます", mm(v)),
                     Works::Percent(p) => format!("大きさをどれも {p} % に下げると作れます"),
-                    Works::Unknown => "大きさを下げても作れませんでした。辺の途中や端が、穴の縁などに 1 点で触れていれば、少し離してください".into(),
+                    Works::Unknown => {
+                        let one = |i: usize| {
+                            let r = i..i + 1;
+                            blend(
+                                kernel,
+                                body,
+                                &edges[r.clone()],
+                                &shapes[r.clone()],
+                                &laws[r],
+                                weight,
+                                &faces,
+                                &tag,
+                            )
+                            .is_ok()
+                        };
+                        unmakeable(&edges, one)
+                    }
                 };
                 return Err(EvalError::Kernel(format!(
                     "辺を丸められません: {err}。{hint}"
@@ -1494,9 +1510,53 @@ fn works_at(sizes: &[f64], percent: bool, make: impl Fn(f64) -> bool) -> Works {
     }
 }
 
+/// 大きさを下げても作れない時の案内。`one(i)` は `i` 番目の辺だけなら(元の大きさで)作れるか。1 本だけでも
+/// 作れない辺があればその辺を、無ければ選んだ辺が集まる角を示す。確かめるのは [`TRIES`] 本まで。
+fn unmakeable(edges: &[EdgeInfo], one: impl Fn(usize) -> bool) -> String {
+    let base = "大きさを下げても作れませんでした";
+    let bad: Vec<String> = edges
+        .iter()
+        .enumerate()
+        .take(TRIES as usize)
+        .filter(|(i, _)| edges.len() == 1 || !one(*i))
+        .map(|(_, e)| format!("面 {} と {} の間の辺", e.faces[0], e.faces[1]))
+        .collect();
+    if !bad.is_empty() {
+        return format!(
+            "{base}。原因は{}です。辺の端に 4 本以上の辺が集まるか、辺が穴の縁などに 1 点で触れていれば、少しずらしてください",
+            bad.join("、")
+        );
+    }
+    // 選んだ辺がいちばん多く集まる点
+    let meet = |p: P3| {
+        edges
+            .iter()
+            .filter(|e| [e.a, e.b].iter().any(|q| same_point(p, *q)))
+            .count()
+    };
+    let at = edges
+        .iter()
+        .flat_map(|e| [e.a, e.b])
+        .max_by_key(|p| meet(*p));
+    match at {
+        Some(p) if meet(p) > 1 => format!(
+            "{base}。1 本ずつなら作れるので、{} に集まる {} 本の組み合わせが原因です。選ぶ辺を減らしてください",
+            mm3(p),
+            meet(p)
+        ),
+        _ => format!("{base}。1 本ずつなら作れるので、辺を分けて選んでください"),
+    }
+}
+
+/// 2 つの点が同じ所か。
+fn same_point(p: P3, q: P3) -> bool {
+    let v = k::sub(p, q);
+    k::dot(v, v) < 1e-6
+}
+
 /// カーネルの丸めで、辺 `edges` をそれぞれの大きさ `shapes` で丸める(面取りする)。
 /// 面取りの距離は面の上の幅なので、両側の面に接する円の半径 d / tan(φ/2)(φ は両面の法線の
-/// 間の角。直角なら d)にして渡す。平面でない面の辺は直角とみなす。
+/// 間の角。直角なら d)にして渡す。平面でない面の辺は、面取りの面の幅([`curved_chord`])で渡す。
 #[allow(clippy::too_many_arguments)]
 fn blend(
     kernel: &dyn kmb_core::Kernel,
@@ -1526,6 +1586,7 @@ fn blend(
             } else {
                 line[line.len() / 2]
             };
+            let mut flat_law = k::BlendLaw::Constant;
             let (size, flat) = match *shape {
                 Shape::Round(r) => (r, false),
                 // 幅の違う面取りはここへ来ない(柱で削る)。来ても同じ幅にする
@@ -1534,17 +1595,32 @@ fn blend(
                 | Shape::Angle { d, .. }
                 | Shape::Uneven { d, .. } => {
                     let per = match (normal(&e.faces[0]), normal(&e.faces[1])) {
+                        // 平面とそれに垂直な円筒の境目は、直角で、辺から離れる向きに曲がっていない
+                        _ if e
+                            .arc
+                            .is_some_and(|a| beside_cylinder(kernel, body, e, &a, line[0])) =>
+                        {
+                            1.0
+                        }
                         (Some(na), Some(nb)) if e.arc.is_none() => {
                             let cos = k::dot(na, nb);
                             ((1.0 + cos) / (1.0 - cos)).sqrt()
                         }
-                        _ => 1.0,
+                        _ => match curved_chord(kernel, body, e, &line) {
+                            Some(c) => {
+                                flat_law = k::BlendLaw::Chord;
+                                c
+                            }
+                            None => 1.0,
+                        },
                     };
                     (d * per, true)
                 }
             };
             let mut b = kmb_core::EdgeBlend::new(e.faces.clone(), point, size, flat);
-            if !flat {
+            if flat {
+                b.law = flat_law;
+            } else {
                 b.law = law.clone();
                 if !law.is_constant() {
                     b.size = *law_size;
@@ -1556,6 +1632,53 @@ fn blend(
         })
         .collect();
     kernel.blend_edges(body, &blends, tag)
+}
+
+/// 円の辺 `e` の、平面でない側の面が、平面と垂直にまっすぐ延びる円筒か。球を中心で切った縁なども
+/// 平面と直角に出会うので、辺の上の点 `p` から垂直に少し動かした点が面に載るかで見分ける。
+/// 面の点を求められないカーネルでは円筒とみなす。
+fn beside_cylinder(
+    kernel: &dyn kmb_core::Kernel,
+    body: kmb_core::ShapeHandle,
+    e: &EdgeInfo,
+    arc: &k::ArcEdge,
+    p: P3,
+) -> bool {
+    let step = k::scale(arc.axis, arc.radius * 0.01);
+    let at = [k::add(p, step), k::sub(p, step)];
+    match kernel.face_jets(body, &e.faces[1], &at) {
+        // 面の外側へ動かした点は、曲面の端を越えて載らないことがあるので、どちらかが載ればよい
+        Ok(jets) => jets.iter().zip(&at).any(|(j, q)| {
+            let v = k::sub(j.p, *q);
+            k::dot(v, v).sqrt() < 1e-6 * arc.radius
+        }),
+        Err(_) => true,
+    }
+}
+
+/// 平面でない面(球・円錐など)の辺 `e` の、面取りの距離 1 あたりの、面取りの面の幅(両側の面に接する
+/// 所の間の距離)2·cos(φ/2)。両面の法線の間の角 φ は辺の上の点 `line` で測り、平均を取る(φ は、球を平面や
+/// 同じ軸の円筒で切った縁では一定)。接する円の半径で渡すと、面が曲がっている分だけ面の上の幅が距離から
+/// ずれるので、幅の方をそろえる。面の向きを求められないカーネルと、角の無い辺では `None`。
+fn curved_chord(
+    kernel: &dyn kmb_core::Kernel,
+    body: kmb_core::ShapeHandle,
+    e: &EdgeInfo,
+    line: &[P3],
+) -> Option<f64> {
+    let normals = |face: &str| -> Option<Vec<P3>> {
+        let jets = kernel.face_jets(body, face, line).ok()?;
+        jets.iter().map(k::SurfaceJet::normal).collect()
+    };
+    let (a, b) = (normals(&e.faces[0])?, normals(&e.faces[1])?);
+    // なめらかにつながる所(φ が 0)は角が無く、数えない
+    let chords: Vec<f64> = a
+        .iter()
+        .zip(&b)
+        .filter(|(a, b)| k::Seam::from_normals(**a, **b) == k::Seam::Corner)
+        .map(|(a, b)| (2.0 * (1.0 + k::dot(*a, *b))).max(0.0).sqrt())
+        .collect();
+    (!chords.is_empty()).then(|| chords.iter().sum::<f64>() / chords.len() as f64)
 }
 
 /// 行 `row`(全部で `n` 行)の誤りの文に、行を書き足す(1 行だけなら書き足さない)。

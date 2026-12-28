@@ -13,11 +13,16 @@ pub(super) fn fit_value(max: f64) -> f64 {
 /// 距離(面の幅)を網から測る。丸めが面に乗る幅は r·tan(φ/2)(φ は両面の法線の間の角)、
 /// 面取りは距離そのものなので、幅をそれで割った値が上限になる。面の向こうの縁も選んだ辺なら、
 /// 両方の丸めで幅を分け合うので半分にする。
+///
+/// `taper` なら、辺の端が面のとがった角(角すいの先・三角の面の角)の時に、そこへ向かって幅が 0 まで
+/// 狭まる所を数えない([`tapered_width`])。カーネルの丸めは、とがった角の所を相手の面まで切り詰めて
+/// 作れるため。柱で削る作り方では数える。
 pub(super) fn limits(
     mesh: &k::Mesh,
     faces: &[FaceInfo],
     edges: &[EdgeInfo],
     shapes: &[Shape],
+    taper: bool,
 ) -> Vec<Option<f64>> {
     let normal = |name: &str| {
         faces
@@ -35,7 +40,7 @@ pub(super) fn limits(
             let (wa, wb) = shape.with_size(1.0).widths(k::dot(na, nb));
             let mut max = f64::INFINITY;
             for (face, n, other, per) in [(&e.faces[0], na, nb, wa), (&e.faces[1], nb, na, wb)] {
-                if let Some(w) = face_width(mesh, face, e, n, other, edges) {
+                if let Some(w) = face_width(mesh, face, e, n, other, edges, taper) {
                     max = max.min(w / per);
                 }
             }
@@ -45,7 +50,7 @@ pub(super) fn limits(
 }
 
 /// 面 `face`(外向きの法線 `n`)の上を、辺 `e` から直角に進んで縁に当たるまでの距離の最小。
-/// `other` は辺の向こうの面の法線。面の三角形が網になければ `None`。
+/// `other` は辺の向こうの面の法線。`taper` は [`limits`]。面の三角形が網になければ `None`。
 fn face_width(
     mesh: &k::Mesh,
     face: &str,
@@ -53,6 +58,7 @@ fn face_width(
     n: P3,
     other: P3,
     edges: &[EdgeInfo],
+    taper: bool,
 ) -> Option<f64> {
     use std::collections::HashMap;
     let fi = mesh.face_names.iter().position(|f| f == face)? as u32;
@@ -95,10 +101,10 @@ fn face_width(
         .map(|(a, b, _)| (a, b))
         .collect();
     let border = outer_loop(&border, key);
-    // 面の向こうの縁が、同じ面に掛ける別の選んだ辺の上にあるか
+    // 面の向こうの縁の線(両端)が、同じ面に掛ける別の選んだ辺の上にあれば、その辺
     let shared = |a: [f64; 2], b: [f64; 2]| {
-        edges.iter().any(|o| {
-            o != e
+        edges.iter().find(|o| {
+            *o != e
                 && o.arc.is_none()
                 && o.faces.iter().any(|f| f == face)
                 && [a, b].iter().all(|p| {
@@ -112,26 +118,80 @@ fn face_width(
                 })
         })
     };
-    let mut best: Option<f64> = None;
-    for s in SAMPLES {
-        let x = s * length;
-        // x の位置から面の上を進み、最初に当たる縁
-        let mut hit: Option<(f64, bool)> = None;
+    // 辺の始めから x の位置で面の上を進み、最初に当たる縁までの幅
+    let width = |x: f64| -> Option<f64> {
+        let mut hit: Option<(f64, [f64; 2], [f64; 2])> = None;
         for &(a, b) in &border {
             if (a[0] - x) * (b[0] - x) > 0.0 || (a[0] - b[0]).abs() < 1e-9 {
                 continue;
             }
             let y = a[1] + (x - a[0]) / (b[0] - a[0]) * (b[1] - a[1]);
-            if y > 1e-4 && hit.is_none_or(|(h, _)| y < h) {
-                hit = Some((y, shared(a, b)));
+            if y > 1e-4 && hit.is_none_or(|(h, ..)| y < h) {
+                hit = Some((y, a, b));
             }
         }
-        if let Some((y, half)) = hit {
-            let y = if half { y / 2.0 } else { y };
-            best = Some(best.map_or(y, |b: f64| b.min(y)));
+        let (y, a, b) = hit?;
+        let Some(o) = shared(a, b) else {
+            return Some(y);
+        };
+        // とがった角で出会う選んだ辺どうしは、角の二等分線まで幅を分け合う
+        let corner = [(e.a, x), (e.b, length - x)]
+            .into_iter()
+            .find(|(p, _)| [o.a, o.b].iter().any(|q| same_point(*p, *q)));
+        Some(match corner {
+            Some((_, from)) if taper => from * (y.atan2(from) / 2.0).tan(),
+            _ => y / 2.0,
+        })
+    };
+    if taper {
+        let end = |x: f64| {
+            border.iter().any(|(a, b)| {
+                let at = |p: &[f64; 2]| (p[0] - x).abs() < 1e-3 && p[1].abs() < 1e-3;
+                let (near, far) = if at(a) { (a, b) } else { (b, a) };
+                // 辺の内側へ傾いて離れていく縁なら、とがった角
+                at(near) && far[1] > 1e-3 && (far[0] - x) * (length / 2.0 - x) > 1e-6
+            })
+        };
+        let ends = [end(0.0), end(length)];
+        if ends != [false; 2] {
+            return tapered_width(width, length, ends);
         }
     }
-    best
+    SAMPLES
+        .iter()
+        .filter_map(|s| width(s * length))
+        .min_by(f64::total_cmp)
+}
+
+/// 端(`ends` の始め・終わり)が面のとがった角になる辺の、面の幅。とがった角から幅が広がり続ける所を
+/// 飛ばし、残りの最小を返す。両端がとがった面(三角など)では、いちばん広い所の幅になる。
+fn tapered_width(width: impl Fn(f64) -> Option<f64>, length: f64, ends: [bool; 2]) -> Option<f64> {
+    let n = 200;
+    let step = length / f64::from(n);
+    let at = |i: i32| (f64::from(i) + 0.5) * step;
+    let ys: Vec<f64> = (0..n)
+        .map(|i| width(at(i)).unwrap_or(f64::INFINITY))
+        .collect();
+    let (mut lo, mut hi) = (0, ys.len() - 1);
+    while ends[0] && lo < hi && ys[lo + 1] > ys[lo] {
+        lo += 1;
+    }
+    while ends[1] && lo < hi && ys[hi - 1] > ys[hi] {
+        hi -= 1;
+    }
+    let least = ys[lo..=hi].iter().copied().fold(f64::INFINITY, f64::min);
+    if lo < hi {
+        return least.is_finite().then_some(least);
+    }
+    // 広がりきった所(山の頂)は測る位置の間にある。三分探索で詰める
+    let (mut a, mut b) = (at(lo as i32) - step, at(lo as i32) + step);
+    let y = |x: f64| width(x).unwrap_or(0.0);
+    for _ in 0..40 {
+        let (p, q) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+        if y(p) < y(q) { a = p } else { b = q }
+    }
+    let top = y((a + b) / 2.0).max(least);
+    top.is_finite().then_some(top)
 }
 
 /// 面の縁のうち、外側の輪(囲む面積が最も大きい輪)だけ。穴やポケットの縁(内側の輪)は

@@ -1570,6 +1570,56 @@ int jc_delete_fillet_faces(const JcBrep* brep, const size_t* faces, size_t count
     });
 }
 
+// 面の内側の点。カーネルの処理は、下地の曲面の媒介変数の範囲を 21 等分した線の上だけを探すので、大きな面を
+// 丸めた後に細く小さく残った面では、線が 1 本も通らずに失敗する。その時は、縁の 2 点の中点のうち、面の上に
+// 落とした点がいちばん縁から離れる物を選ぶ。
+SmApiStatus jc_internal_point(const SmFace* f, SmPoint3d& out)
+{
+    const SmApiStatus first = SmApiFaceInternalPoint(f, out);
+    if (first == SM_SUCCESS)
+        return first;
+    SmTArray<SmEdge*> edges;
+    f->GetEdges(edges);
+    if (edges.GetSize() == 0)
+        return first;
+    // 縁の点は 13〜48 個ほどにする(中点は点の数の 2 乗で増えるので、縁の多い面では辺を飛ばして取る)
+    std::vector<SmPoint3d> rim;
+    const int per = std::max(1, 24 / int(edges.GetSize()));
+    const ULONG skip = 1 + edges.GetSize() / 48;
+    for (ULONG i = 0; i < edges.GetSize(); i += skip)
+    {
+        double t0 = 0, t1 = 0;
+        const SmCurve* c = edges[i]->GetCurve();
+        if (!c || SmApiEdgeParameterRange(edges[i], t0, t1) != SM_SUCCESS)
+            continue;
+        for (int k = 0; k < per; ++k)
+        {
+            SmPoint3d q;
+            if (c->EvaluatePoint(t0 + (t1 - t0) * (k + 0.5) / per, q) == SM_SUCCESS)
+                rim.push_back(q);
+        }
+    }
+    double best = 0.0;
+    for (size_t i = 0; i < rim.size(); ++i)
+        for (size_t j = i + 1; j < rim.size(); ++j)
+        {
+            const SmPoint3d mid((rim[i].x + rim[j].x) / 2, (rim[i].y + rim[j].y) / 2, (rim[i].z + rim[j].z) / 2);
+            SmPoint3d on;
+            double d = 0;
+            if (SmApiFaceClosestPoint(const_cast<SmFace*>(f), mid, on, d) != SM_SUCCESS)
+                continue;
+            double gap = 1e300;
+            for (const SmPoint3d& q : rim)
+                gap = std::min(gap, (q.x - on.x) * (q.x - on.x) + (q.y - on.y) * (q.y - on.y) + (q.z - on.z) * (q.z - on.z));
+            if (gap > best)
+            {
+                best = gap;
+                out = on;
+            }
+        }
+    return best > 0.0 ? SM_SUCCESS : first;
+}
+
 int jc_face_count(const JcBrep* brep, size_t* out)
 {
     return guarded([&] { *out = faces_of(B(brep)).GetSize(); });
@@ -1601,7 +1651,7 @@ int jc_faces(const JcBrep* brep, int32_t flags, JcFace* out, size_t cap)
             SmPoint3d p;
             if ((flags & JC_FACE_INNER_POINT) || ((flags & JC_FACE_INNER_POINT_CURVED) && !o.planar))
             {
-                check(SmApiFaceInternalPoint(f, p), "面の内側の点");
+                check(jc_internal_point(f, p), "面の内側の点");
             }
             else
             {
