@@ -1287,6 +1287,87 @@ static bool bounds_solids_only(const SmBrep* brep)
     return true;
 }
 
+// 面の縁の曲線を、面の座標(UV)の側と 3D の側で比べ、いちばん離れた所の長さを返す
+static double trim_gap(SmEdgeuse* eu)
+{
+    const double failed = 1e9;
+    SmBSplineCurve* uv = nullptr;
+    if (eu->GetOrCreateUVTrimCurve(uv) != SM_SUCCESS || !uv)
+        return failed;
+    const SmExtent1d on_edge = eu->GetEdge()->GetInterval(), on_face = uv->GetNaturalInterval();
+    double gap = 0;
+    for (const double t : {0.0, 0.21, 0.43, 0.64, 0.86, 1.0})
+    {
+        SmPoint3d p, q, r;
+        if (uv->EvaluatePoint(on_face.Evaluate(t), q) != SM_SUCCESS ||
+            eu->GetFace()->GetSurface()->EvaluatePoint(SmPoint2d(q.x, q.y), r) != SM_SUCCESS ||
+            eu->GetEdge()->GetCurve()->EvaluatePoint(on_edge.Evaluate(t), p) != SM_SUCCESS)
+            return failed;
+        gap = std::max(gap, p.DistanceBetween(r));
+    }
+    return gap;
+}
+
+// 体積が、測る原点の高さによらないか。面の積分が閉じた表面になっていれば変わらず、面の 1 枚でも
+// 縁を取り違えていれば、足りない面積に高さを掛けた分だけ変わる
+static bool volume_is_consistent(const SmBrep* brep)
+{
+    SmExtent3d box;
+    if (brep->CalculateBoundingBox(box) != SM_SUCCESS)
+        return false;
+    const double size = box.GetSize().Length();
+    double volume[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        const SmPoint3d origin = box.GetMid() + SmVector3d(0, 0, i * size);
+        double area = 0, mass = 0;
+        SmTArray<SmVector3d> moments;
+        moments.SetSize(8);
+        if (brep->ComputePreciseProperties(1e-7, origin, SmMassPropertyBehavior(), area, volume[i], mass, moments) !=
+            SM_SUCCESS)
+            return false;
+    }
+    return std::fabs(volume[1] - volume[0]) <= 1e-5 * size * size * size;
+}
+
+// 面の縁の UV の曲線が 3D の縁から外れていたら作り直す。作り直しても外れたままで、体積が決まらなければ false。
+// 薄く接する形のブーリアンは、辺を分けたりまとめたりした後の UV の曲線を直し損ねることがある。
+// 体積と三角形の網は UV の曲線から出すので、形が正しくても違う値になる
+static bool repair_trims(SmBrep* brep)
+{
+    const double rebuild_over = 1e-3, off_over = 1e-2; // mm
+    bool rebuilt = false, off = false;
+    std::vector<SmEdgeuse*> measured; // 測るために UV の曲線を作った縁
+    const SmTArray<SmFace*> faces = faces_of(brep);
+    for (ULONG i = 0; i < faces.GetSize(); ++i)
+    {
+        const bool flat = faces[i]->GetSurface()->IsKindOf(SmPlane_TYPE);
+        SmTArray<SmEdgeuse*> eus;
+        faces[i]->GetUpwardFaceuse()->GetEdgeuses(eus);
+        for (ULONG j = 0; j < eus.GetSize(); ++j)
+        {
+            if (!eus[j]->GetUVTrimCurve())
+            {
+                // 平面と直線の縁では、後で作る曲線は外れない。測ると穴の多い板が遅くなる(穴ごとの継ぎ目)
+                if (flat || eus[j]->GetEdge()->GetCurve()->IsKindOf(SmLine_TYPE))
+                    continue;
+                measured.push_back(eus[j]);
+            }
+            if (trim_gap(eus[j]) <= rebuild_over)
+                continue;
+            rebuilt = true;
+            if (eus[j]->RebuildUVTrimCurve() != SM_SUCCESS || trim_gap(eus[j]) > off_over)
+                off = true;
+        }
+    }
+    // 直す所の無い立体は元のままにする。測るために作った曲線が残ると、三角形の網が面を落とすことがある
+    if (!rebuilt)
+        for (SmEdgeuse* eu : measured)
+            eu->SetUVTrimCurve(nullptr, 0.0, TRUE);
+    // つぶれた細い面の縁は外れたままでも形に効かないので、体積で見分ける
+    return !off || volume_is_consistent(brep);
+}
+
 int jc_boolean(JcBrep* target, JcBrep* tool, int32_t op)
 {
     BrepPtr owned_tool(B(tool));
@@ -1307,6 +1388,9 @@ int jc_boolean(JcBrep* target, JcBrep* tool, int32_t op)
         // 立体が体積に入らない(軽く触れるだけの 2 つを足すと、片方が中身の無い形になる)
         if (solids && !bounds_solids_only(r))
             throw Failure{"結果に中身の無い面が残ります。ほぼ接している所があれば、片方を 0.01 mm ほど"
+                          "ずらすか、傾きをそろえてください"};
+        if (!repair_trims(r) && solids)
+            throw Failure{"結果の面の縁が面に乗りません。ほぼ接している所があれば、片方を 0.01 mm ほど"
                           "ずらすか、傾きをそろえてください"};
     });
 }
@@ -1388,6 +1472,31 @@ int jc_extrude_faces(const JcBrep* brep, const size_t* faces, size_t count, doub
     });
 }
 
+// 1 枚で閉じた円環の面で、管が中心の穴を越えて自分と交わるか。SMLib はこの形も閉じた立体として返す
+static bool has_self_crossing_ring(const SmBrep* brep)
+{
+    const SmTArray<SmFace*> faces = faces_of(brep);
+    for (ULONG i = 0; i < faces.GetSize(); ++i)
+    {
+        const SmTorus* ring = SM_CAST_PTR(SmTorus, faces[i]->GetSurface());
+        if (!ring || ring->GetMinorRadius() <= ring->GetMajorRadius())
+            continue;
+        const SmExtent2d whole = ring->GetNaturalUVDomain();
+        bool alone = ring->IsClosed(whole, SM_SP_U) && ring->IsClosed(whole, SM_SP_V);
+        SmTArray<SmEdge*> edges;
+        faces[i]->GetEdges(edges);
+        for (ULONG j = 0; alone && j < edges.GetSize(); ++j)
+        {
+            SmTArray<SmFace*> sides;
+            edges[j]->GetFaces(sides);
+            alone = sides.GetSize() == 1;
+        }
+        if (alone)
+            return true;
+    }
+    return false;
+}
+
 int jc_shell(const JcBrep* brep, const size_t* open, size_t open_count, double offset, JcBrep** out)
 {
     return jc_shell_with(brep, open, open_count, offset, 3, out);
@@ -1452,6 +1561,8 @@ int jc_shell_with(const JcBrep* brep, const size_t* open, size_t open_count, dou
             throw Failure{solid ? thicken_failure()
                                 : "厚みが角の丸めや曲面の半径以上の所か、形の厚さを超える所があるかもしれません(SMLib の状態 1001)"};
         check(st, solid ? "厚みを付ける" : "シェル");
+        if (result && has_self_crossing_ring(result.get()))
+            throw Failure{"円環の管が中心の穴を越えて、自分と交わります。動かす量を小さくしてください"};
         if (!result)
             throw Failure{solid ? "厚みを付けた結果がありません" : "シェルの結果がありません"};
         if (solid && !result->IsManifoldSolid())

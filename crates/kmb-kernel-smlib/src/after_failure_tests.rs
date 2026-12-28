@@ -443,6 +443,138 @@ fn nearly_touching_pairs_finish_when_a_step_lands_far_away() {
     );
 }
 
+/// 円柱の面が継ぎ目(1 周した角度の始まりと終わりが重なる線)をまたいで残る組。継ぎ目を飛び越える所を
+/// 面の縁として積分すると、形は正しいのに体積だけが違う。箱と筒、筒と輪、輪どうし。
+/// `common` は、8 分木で細かく分けて数えた重なりの体積。
+#[test]
+fn a_face_left_across_its_seam_has_the_right_volume() {
+    right_or_refused(
+        |k| {
+            let o = [14.99999800540388, -1.314001970692711e-6, 5.000003114091968];
+            cube(k, tilted(o, 0.0), "a")
+        },
+        |k| {
+            let o = [2.21152717122693e-6, 5.0000024660994375, 4.99999671248231];
+            tube(k, tilted(o, 0.0), "b")
+        },
+        0.0,
+    );
+    right_or_refused(
+        |k| {
+            let o = [5.000000044373094, 15.000000076714784, -8.087784750279111e-8];
+            cube(k, tilted(o, 0.7), "a")
+        },
+        |k| {
+            let o = [
+                2.244731014604122e-7,
+                14.999999568759318,
+                7.644586655659046e-7,
+            ];
+            tube(k, tilted(o, 0.7), "b")
+        },
+        879.96,
+    );
+    right_or_refused(
+        |k| {
+            let o = [-3.581168385218271e-6, 4.999997757163815, 14.999995915122184];
+            tube(k, tilted(o, 0.0), "a")
+        },
+        |k| {
+            let o = [-10.000000036292827, 14.999999907078232, -10.000000090614408];
+            ring(k, tilted(o, 0.0), "b")
+        },
+        81.75,
+    );
+    right_or_refused(
+        |k| {
+            let o = [14.999995843229561, -10.000002226476747, 14.999999311765178];
+            ring(k, tilted(o, 1e-4), "a")
+        },
+        |k| {
+            let o = [9.999999561201518, -10.000000251448792, 9.999999781366112];
+            ring(k, tilted(o, 0.05), "b")
+        },
+        2326.73,
+    );
+}
+
+/// 面の上に写した縁の曲線が、立体の縁から離れてしまう組。作り直せれば正しい体積で返し、作り直せない
+/// 組(軸のそろった円柱どうし)は、体積の計算できない立体を返さずに断る。
+#[test]
+fn an_edge_that_leaves_its_face_is_put_back_or_refused() {
+    right_or_refused(
+        |k| {
+            let o = [15.000003205538292, 5.000002582958633, 5.000000788367716];
+            tube(k, tilted(o, 1e-5), "a")
+        },
+        |k| ring(k, tilted([-10.0, 15.0, 15.0], 0.0), "b"),
+        81.77,
+    );
+    right_or_refused(
+        |k| {
+            let o = [-10.000000100069775, 10.000000665182947, 15.000000359374324];
+            cylinder(k, tilted(o, 0.001), 5.0, "a")
+        },
+        |k| {
+            let o = [-10.000000388744136, 9.999999982205315, 10.0000000324554];
+            cylinder(k, tilted(o, 1e-5), 5.0, "b")
+        },
+        392.70,
+    );
+}
+
+/// 交わりの線が 1 周まるごと足りない組(中心の同じ輪と、傾いた筒)。残りの線は閉じているので、線のそばを
+/// 見るだけでは分からず、輪の半分がずれた体積の立体になる。
+#[test]
+fn a_whole_missing_intersection_loop_is_noticed() {
+    right_or_refused(
+        |k| ring(k, tilted([10.0, -10.0, -10.0], 0.0), "a"),
+        |k| tube(k, tilted([10.0, -10.0, -10.0], 0.7), "b"),
+        2295.93,
+    );
+}
+
+/// つぶれた細い面の縁が面から外れていても、体積の正しい立体は断らない。輪と円柱、円柱どうし。
+#[test]
+fn an_edge_off_a_sliver_face_does_not_refuse_a_right_solid() {
+    let k = SmlibKernel::new();
+    let o = [
+        8.732310976664121e-8,
+        6.469323245525271e-8,
+        14.999999935969575,
+    ];
+    let a = ring(&k, tilted(o, 0.0), "a");
+    let o = [9.59092604585982e-7, 5.0000003262763375, 4.99999968425687];
+    let b = cylinder(&k, tilted(o, 1e-5), 5.0, "b");
+    let c = cylinder(&k, tilted([5.0, 0.0, 10.0], 1e-4), 5.0, "c");
+    let o = [
+        4.303673557031613e-6,
+        -4.215141674944242e-6,
+        9.999997281918581,
+    ];
+    let d = cylinder(&k, tilted(o, 1e-5), 5.0, "d");
+    let (va, vc) = (k.volume(a).unwrap(), k.volume(c).unwrap());
+    for (op, x, y, want) in [
+        (BooleanOp::Subtract, a, b, va - 165.95),
+        (BooleanOp::Intersect, a, b, 165.95),
+        (BooleanOp::Union, c, d, 2.0 * vc - 307.09),
+    ] {
+        match k.boolean(op, x, y) {
+            Ok(h) => {
+                let got = k.volume(h).unwrap();
+                assert!(
+                    (got - want).abs() < 0.1,
+                    "{op:?} の体積 {got}(正しくは {want})"
+                );
+            }
+            Err(e) => assert!(
+                !e.to_string().contains("面の縁が面に乗りません"),
+                "{op:?}: {e}"
+            ),
+        }
+    }
+}
+
 /// 確かめを足しても、傾きや接し方が普通の組は正しい体積で作れる: 面どうしが重なる箱、箱を抜ける円柱、
 /// 箱の側面に内から接する円柱。
 #[test]
