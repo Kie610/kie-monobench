@@ -102,7 +102,8 @@ pub use pattern::{
 };
 pub use pattern_expr::{COPY_ID_BASE, DirectionExpressions, PatternExpressions};
 pub use profile::{
-    curves_of, entity_segments, faces_of, open_ends_of, profile_of, regions_of_segments,
+    curves_of, entity_segments, faces_of, interior_point, open_ends_of, profile_of,
+    regions_of_segments, winding,
 };
 pub use reference::{
     ITEMS_TYPE, ItemShape, RefItem, RefShape, Refreshed, SketchItem, SketchItems, body_edge_refs,
@@ -719,6 +720,8 @@ mod keep_shape_tests;
 mod names_tests;
 #[cfg(test)]
 mod offset_corner_tests;
+#[cfg(test)]
+mod projected_drive_tests;
 #[cfg(test)]
 mod projected_outline_tests;
 #[cfg(test)]

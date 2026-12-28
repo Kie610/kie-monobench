@@ -4,7 +4,8 @@
 //! 向きに頼らず入れ子の深さで外と穴を決める(偶数 = 外、奇数 = 穴)。「回」は外・穴・中の島・
 //! 中の穴の 4 重で、中の島は別の領域になる。輪どうしが交わる字(可変フォントの字、字の間隔を
 //! 詰めて隣の字と重なった時)は、交わる輪だけを非ゼロの塗りで 1 つにまとめる(i_overlay。
-//! まとめた輪は折れ線になる)。交わらない輪は円弧のまま残す。
+//! まとめた輪は折れ線になる)。交わらない輪は円弧のまま残す。輪の線が少し行き過ぎて交わった所に
+//! できる、字と点で触れるだけの小さな切れ端は捨てる([`overshoot`])。
 
 use crate::outline::{Contour, Piece};
 use kmb_core::{ProfileEdge, ProfileLoop, Region, Segment};
@@ -230,6 +231,61 @@ fn self_crossing(r: &Ring) -> bool {
     })
 }
 
+/// 字の大きさに対する、行き過ぎた線の切れ端の幅の上限。
+const OVERSHOOT: f64 = 0.01;
+
+/// まとめた形の 1 つ `shape`(外と穴)が、輪 `rings` の線が少し行き過ぎて交わった所にできた切れ端か。
+/// 自分と交わる輪の、交点の外側にはみ出した所は、字の塗りと逆に回る。いちばん大きい輪と逆に回り、
+/// 幅が字の大きさの [`OVERSHOOT`] より細い物だけを切れ端とする。残すと字と 1 点で触れる領域になり、
+/// 押し出せない。
+fn overshoot(shape: &[Vec<P2>], rings: &[Vec<P2>]) -> bool {
+    let area = kmb_core::kernel::polygon_area;
+    let edges = |l: &[P2]| -> Vec<(Segment, bool)> {
+        let next = l.iter().cycle().skip(1);
+        let lines = l.iter().zip(next).map(|(&a, &b)| Segment::Line { a, b });
+        lines.map(|s| (s, false)).collect()
+    };
+    let by_area = |a: &&Vec<P2>, b: &&Vec<P2>| area(a).abs().total_cmp(&area(b).abs());
+    let (Some(main), Some(outer)) = (rings.iter().max_by(by_area), shape.first()) else {
+        return false;
+    };
+    let side = |k: usize| {
+        let v = || main.iter().map(|p| p[k]);
+        v().fold(f64::MIN, f64::max) - v().fold(f64::MAX, f64::min)
+    };
+    let around: f64 = edges(outer)
+        .iter()
+        .map(|(s, _)| (s.end_point(), s.start_point()))
+        .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+        .sum();
+    let filled = shape.iter().map(|c| area(c)).sum::<f64>().abs();
+    if 2.0 * filled >= OVERSHOOT * side(0).max(side(1)) * around {
+        return false;
+    }
+    let as_loop = |c: &Vec<P2>| ProfileLoop {
+        edges: edges(c)
+            .into_iter()
+            .map(|(segment, reversed)| ProfileEdge {
+                curve: None,
+                name: String::new(),
+                segment,
+                reversed,
+            })
+            .collect(),
+    };
+    let region = Region {
+        outer: as_loop(outer),
+        holes: shape[1..].iter().map(as_loop).collect(),
+    };
+    kmb_sketch::interior_point(&region).is_some_and(|p| {
+        let turns: i32 = rings
+            .iter()
+            .map(|r| kmb_sketch::winding(p, &edges(r)))
+            .sum();
+        f64::from(turns) * area(main) < 0.0
+    })
+}
+
 fn find(p: &mut [usize], i: usize) -> usize {
     let mut i = i;
     while p[i] != i {
@@ -300,7 +356,8 @@ pub fn regions(
             .iter()
             .filter_map(|&k| keep[k].take().map(|r| r.pts))
             .collect();
-        for shape in paths.simplify_shape(FillRule::NonZero) {
+        let shapes = paths.simplify_shape(FillRule::NonZero);
+        for shape in shapes.into_iter().filter(|s| !overshoot(s, &paths)) {
             for c in shape {
                 if c.len() < 3 {
                     continue;

@@ -829,18 +829,108 @@ fn is_closed_solid(brep: &ffi::Brep) -> Result<bool, KernelError> {
     Ok(manifold && solids >= 1)
 }
 
-/// 輪郭の領域(外形と穴)を 1 つずつ押し出し、足して 1 つの形にする。呼ぶ側が SMLib の錠を持つ。
+/// 2 つの輪が触れるとみなす距離(mm)。スケッチが線の端をまとめる距離より広い。
+const LOOPS_TOUCH: f64 = 1e-4;
+
+/// 2 つの輪が点で触れるか。角が相手の線に乗る所と、円弧が相手の線に接する所を見る。
+fn loops_touch(a: &ProfileLoop, b: &ProfileLoop) -> bool {
+    let on =
+        |l: &ProfileLoop, p: [f64; 2]| l.edges.iter().any(|e| e.segment.distance(p) < LOOPS_TOUCH);
+    let corner = |a: &ProfileLoop, b: &ProfileLoop| a.edges.iter().any(|e| on(b, e.from_point()));
+    // 円弧の中心から相手の線へいちばん近い向きの、円弧の上の点
+    let tangent = |a: &ProfileLoop, b: &ProfileLoop| {
+        a.edges.iter().any(|e| {
+            let (Segment::Arc { center, radius, .. } | Segment::Circle { center, radius }) =
+                e.segment
+            else {
+                return false;
+            };
+            b.edges.iter().any(|f| {
+                let q = match f.segment {
+                    Segment::Line { a, b } => {
+                        let d = [b[0] - a[0], b[1] - a[1]];
+                        let l2 = (d[0] * d[0] + d[1] * d[1]).max(f64::MIN_POSITIVE);
+                        let t = ((center[0] - a[0]) * d[0] + (center[1] - a[1]) * d[1]) / l2;
+                        [a[0] + t * d[0], a[1] + t * d[1]]
+                    }
+                    Segment::Arc { center, .. } | Segment::Circle { center, .. } => center,
+                };
+                let (dx, dy) = (q[0] - center[0], q[1] - center[1]);
+                let far = dx.hypot(dy).max(f64::MIN_POSITIVE);
+                [1.0, -1.0].into_iter().any(|side| {
+                    let k = side * radius / far;
+                    let p = [center[0] + dx * k, center[1] + dy * k];
+                    f.segment.distance(p) < LOOPS_TOUCH && e.segment.distance(p) < LOOPS_TOUCH
+                })
+            })
+        })
+    };
+    corner(a, b) || corner(b, a) || tangent(a, b)
+}
+
+/// 領域の穴どうしが触れるか。
+fn holes_touch(r: &k::Region) -> bool {
+    (0..r.holes.len()).any(|i| (0..i).any(|j| loops_touch(&r.holes[i], &r.holes[j])))
+}
+
+/// 輪が囲む面積(符号なし)。円弧を折れ線で近づけず、弦と、弦と弧の間に分けて足す。
+fn loop_area(l: &ProfileLoop) -> f64 {
+    l.edges
+        .iter()
+        .map(|e| {
+            let (a, b) = (e.from_point(), e.to_point());
+            let chord = (a[0] * b[1] - a[1] * b[0]) / 2.0;
+            let bow = match e.segment {
+                Segment::Line { .. } => 0.0,
+                Segment::Arc {
+                    radius, start, end, ..
+                } => {
+                    let sweep = k::arc_sweep(start, end);
+                    radius * radius / 2.0 * (sweep - sweep.sin())
+                }
+                Segment::Circle { radius, .. } => std::f64::consts::PI * radius * radius,
+            };
+            chord + if e.reversed { -bow } else { bow }
+        })
+        .sum::<f64>()
+        .abs()
+}
+
+/// 触れ合う穴のある輪郭を 1 枚の面から押し出した形に、穴が全部あるか(体積の違いが、いちばん小さい
+/// 穴の体積の半分より小さい)。
+fn holes_are_cut(brep: &ffi::Brep, profile: &Profile, height: f64) -> Result<bool, KernelError> {
+    let holes = || profile.regions.iter().flat_map(|r| &r.holes).map(loop_area);
+    let outers = profile.regions.iter().map(|r| loop_area(&r.outer));
+    let want = outers.sum::<f64>() - holes().sum::<f64>();
+    let got = brep.volume(VOLUME_ACCURACY).map_err(failed("体積"))?;
+    Ok((got / height - want).abs() < holes().fold(f64::MAX, f64::min) / 2.0)
+}
+
+/// 輪郭の領域(外形と穴)を 1 つずつ押し出し、足して 1 つの形にする。穴どうしが触れる領域は、外形を
+/// 押し出してから穴を 1 つずつ引く。呼ぶ側が SMLib の錠を持つ。
 fn extrude_regions_one_by_one(
     profile: &Profile,
     from: f64,
     to: f64,
 ) -> Result<ffi::Brep, KernelError> {
     let plane = jc_plane(&profile.plane);
+    let prism = |loops: &[&ProfileLoop]| {
+        let o = curve_segments(loops);
+        ffi::extrude(&plane, &o.segs, &o.lens, from, to).map_err(failed("押し出し"))
+    };
     let mut out: Option<ffi::Brep> = None;
     for r in &profile.regions {
-        let loops: Vec<&ProfileLoop> = std::iter::once(&r.outer).chain(&r.holes).collect();
-        let o = curve_segments(&loops);
-        let b = ffi::extrude(&plane, &o.segs, &o.lens, from, to).map_err(failed("押し出し"))?;
+        let b = if holes_touch(r) {
+            let mut b = prism(&[&r.outer])?;
+            for h in &r.holes {
+                b.boolean(prism(&[h])?, 1)
+                    .map_err(failed("触れ合う穴の切り取り"))?;
+            }
+            b
+        } else {
+            let loops: Vec<&ProfileLoop> = std::iter::once(&r.outer).chain(&r.holes).collect();
+            prism(&loops)?
+        };
         match out.as_mut() {
             None => out = Some(b),
             Some(acc) => acc.boolean(b, 0).map_err(failed("押し出した領域の結合"))?,
@@ -1030,21 +1120,37 @@ impl Kernel for SmlibKernel {
         let plane = profile.plane;
         let n = k::normalize(plane.normal());
         let _g = ffi::lock()?;
-        let mut brep = ffi::extrude(&jc_plane(&plane), &outline.segs, &outline.lens, from, to)
-            .map_err(failed("押し出し"))?;
-        if !is_closed_solid(&brep)? {
-            // 辺で接する領域をまとめて 1 枚の面から押し出すと、閉じた立体にならないことがある
-            // (環境によって起きる)。その時は領域ごとに押し出して足し、それでも駄目なら止める
-            if profile.regions.len() > 1 {
-                brep = extrude_regions_one_by_one(profile, from, to)?;
+        let many = profile.regions.len() > 1;
+        let touching = profile.regions.iter().any(holes_touch);
+        let whole = ffi::extrude(&jc_plane(&plane), &outline.segs, &outline.lens, from, to)
+            .map_err(failed("押し出し"));
+        // 点や辺で触れる領域と穴をまとめて 1 枚の面から押し出すと、面を作れない・閉じた立体に
+        // ならない(環境によって起きる)・閉じた立体のまま触れ合う穴の一部が埋まる、ことがある
+        let sound = match &whole {
+            Ok(b) => is_closed_solid(b)? && (!touching || holes_are_cut(b, profile, to - from)?),
+            Err(_) => false,
+        };
+        let brep = if sound {
+            whole?
+        } else {
+            // 領域ごとに押し出して足し、それでも駄目なら止める。触れ合う所は 1 本の辺を 4 つの面が
+            // 分け合うので、辺が 2 つの面だけの物であることは求めない(ブーリアンの結果と同じ)
+            let apart = if many || touching {
+                Some(extrude_regions_one_by_one(profile, from, to))
+            } else {
+                None
+            };
+            match (apart, whole) {
+                (Some(Ok(b)), _) if b.check().map_err(failed("立体の検査"))?.1 >= 1 => b,
+                (_, Err(e)) => return Err(e),
+                _ => {
+                    return Err(KernelError::Failed(
+                        "押し出しの結果が閉じた立体になりませんでした(輪郭が辺や点で接している所を確かめてください)"
+                            .into(),
+                    ));
+                }
             }
-            if !is_closed_solid(&brep)? {
-                return Err(KernelError::Failed(
-                    "押し出しの結果が閉じた立体になりませんでした(輪郭が辺や点で接している所を確かめてください)"
-                        .into(),
-                ));
-            }
-        }
+        };
         // 平面の代表点は外形の箱の中心: 線分を押し出した側面(平行四辺形)では面の中心になる
         let faces = brep
             .faces(ffi::FACE_INNER_POINT_CURVED)
@@ -2536,6 +2642,42 @@ mod extrude_fallback_tests {
         );
         let v = b.mass(VOLUME_ACCURACY).unwrap().volume;
         assert!((v - 800.0).abs() < 1e-6 * 800.0, "{v}");
+    }
+
+    /// 確かめること: 板の 4 つの丸い穴が輪になって触れ合っても、どの穴も埋まらない。穴に挟まれた所は
+    /// 残り、体積は板から円 4 つを引いた値になる。
+    #[test]
+    fn four_holes_touching_in_a_ring_are_all_cut() {
+        let hole = |i: usize, c: [f64; 2]| ProfileLoop {
+            edges: vec![ProfileEdge {
+                curve: None,
+                name: format!("e{}", 11 + i),
+                segment: Segment::Circle {
+                    center: c,
+                    radius: 5.0,
+                },
+                reversed: true,
+            }],
+        };
+        let at = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+        let region = k::Region {
+            outer: rect(-20.0, -20.0, 20.0, 20.0),
+            holes: at
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| hole(i, c))
+                .collect(),
+        };
+        assert!(holes_touch(&region));
+        let profile = Profile {
+            plane: k::Plane::XY,
+            regions: vec![region],
+        };
+        let kernel = SmlibKernel::new();
+        let h = kernel.extrude(&profile, 0.0, 5.0, "a").unwrap();
+        let v = kernel.volume(h).unwrap();
+        let want = (1600.0 - 100.0 * std::f64::consts::PI) * 5.0;
+        assert!((v - want).abs() < 1e-6 * want, "{v} ≠ {want}");
     }
 }
 

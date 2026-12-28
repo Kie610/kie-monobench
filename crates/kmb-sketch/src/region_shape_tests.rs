@@ -1,4 +1,5 @@
-//! 接する円弧・長穴・1 点で接する穴・重なる輪・線の多い輪郭が、閉じた領域として拾えるかの試験。
+//! 確かめること: 接する円弧・長穴・1 点で接する穴・重なる輪・線の多い輪郭が、閉じた領域として拾える。
+//! ほぼ同じ線を 2 度描いても大きい方の領域が残り、触れ合う穴に挟まれた所は塗られたまま残る。
 
 use super::*;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -212,4 +213,162 @@ fn choosing_the_same_region_twice_is_the_same_as_once() {
         let twice = faces.profile(&[f.key.clone(), f.key.clone()]);
         assert_eq!(twice, once, "{}", f.key);
     }
+}
+
+fn rect(id: u32, [x0, y0, x1, y1]: [f64; 4]) -> Vec<(EntityId, Segment)> {
+    let p = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    (0..4)
+        .map(|i| line(id + i as u32, p[i], p[(i + 1) % 4]))
+        .collect()
+}
+
+/// 既定の輪郭の面積と、いちばん大きい選べる領域の面積。
+fn picked(segs: &[(EntityId, Segment)]) -> (f64, f64) {
+    let (profile, faces) = regions_of_segments(segs, Plane::XY);
+    let all = profile.regions.iter().map(area).sum();
+    let largest = faces.faces.iter().map(|f| area(&f.region));
+    (all, largest.fold(0.0, f64::max))
+}
+
+/// 点 `p` が既定の輪郭で塗られるか。
+fn painted(segs: &[(EntityId, Segment)], p: P2) -> bool {
+    let (profile, _) = regions_of_segments(segs, Plane::XY);
+    profile.regions.iter().any(|r| region_contains(r, p))
+}
+
+#[test]
+fn an_outline_drawn_nearly_twice_keeps_the_large_region() {
+    // 頂点をまとめる距離(1e-5)の手前と先、点を同じとみなす距離(1e-6)の手前と先
+    for g in [3e-7, 9e-7, 2e-6, 5e-6, 7.5e-6, 9e-6, 1.2e-5, 5e-5, 1e-3] {
+        let base = rect(1, [0.0, 0.0, 40.0, 20.0]);
+        let top = |a: P2, b: P2| vec![line(9, a, b)];
+        let mut cases = vec![
+            ("外に平行", top([0.0, 20.0 + g], [40.0, 20.0 + g])),
+            ("中に平行", top([0.0, 20.0 - g], [40.0, 20.0 - g])),
+            ("片端だけ外", top([0.0, 20.0], [40.0, 20.0 + g])),
+            ("片端だけ中", top([0.0, 20.0], [40.0, 20.0 - g])),
+            ("斜めに交わる", top([0.0, 20.0 + g], [40.0, 20.0 - g])),
+            ("両端が短い", top([g, 20.0 - g], [40.0 - g, 20.0 - g])),
+            ("一部だけ", top([10.0, 20.0 + g], [30.0, 20.0 - g])),
+            ("ずれた全体", rect(11, [g, g, 40.0 + g, 20.0 + g])),
+            ("少し小さい全体", rect(11, [g, g, 40.0 - g, 20.0 - g])),
+        ];
+        for (what, more) in &mut cases {
+            let mut segs = base.clone();
+            segs.append(more);
+            let (all, largest) = picked(&segs);
+            // 隙間の面積は、周の長さ 120 mm × 隙間まで
+            for got in [all, largest] {
+                assert!(
+                    (got - 800.0).abs() < 121.0 * g + 1e-9,
+                    "{what} 隙間 {g:e}: 既定 {all}、いちばん大きい領域 {largest}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_circle_drawn_nearly_twice_is_one_disc_or_one_hole() {
+    for g in [3e-7, 2e-6, 9e-6, 1.2e-5, 1e-3] {
+        for (what, second) in [
+            ("横にずれた", circle(12, [g, 0.0], 5.0)),
+            ("少し大きい", circle(12, [0.0, 0.0], 5.0 + g)),
+        ] {
+            let twice = [circle(11, [0.0, 0.0], 5.0), second];
+            assert!(painted(&twice, [0.0, 0.0]), "{what} 円 {g:e}");
+            let mut plate = rect(1, [-20.0, -20.0, 20.0, 20.0]);
+            plate.extend(twice);
+            assert!(!painted(&plate, [0.0, 0.0]), "{what} 穴 {g:e}");
+            assert!(painted(&plate, [10.0, 0.0]), "{what} 板 {g:e}");
+            // 2 度描いた穴の中の島は塗る
+            plate.push(circle(13, [0.0, 0.0], 2.0));
+            assert!(painted(&plate, [0.0, 0.0]), "{what} 島 {g:e}");
+        }
+    }
+    // 近似の許容差より厚い輪は、描いたとおりの輪
+    let ring = [
+        circle(11, [0.0, 0.0], 5.0),
+        circle(12, [0.0, 0.0], 5.0 + 3.0 * crate::ARC_TOLERANCE),
+    ];
+    assert!(!painted(&ring, [0.0, 0.0]));
+}
+
+/// 半径 5 の円を `n` 個、隣どうしの中心を `10 + e` 離して輪に並べた物。
+fn ring_of_circles(n: usize, e: f64) -> Vec<(EntityId, Segment)> {
+    let far = (5.0 + e / 2.0) / (PI / n as f64).sin();
+    (0..n)
+        .map(|i| {
+            let a = TAU * (i as f64 + 0.5) / n as f64;
+            circle(11 + i as u32, [far * a.cos(), far * a.sin()], 5.0)
+        })
+        .collect()
+}
+
+#[test]
+fn the_part_of_a_plate_between_touching_holes_stays() {
+    for n in [3, 4, 6] {
+        // ちょうど触れる・丸めの分だけ離れる・ほんの少し重なる・はっきり重なる
+        for e in [0.0, 1e-7, -1e-7, -1e-3, -0.5] {
+            let what = format!("{n} 個 隔たり {e:e}");
+            let holes = ring_of_circles(n, e);
+            let mut plate = rect(1, [-30.0, -30.0, 30.0, 30.0]);
+            plate.extend(holes.clone());
+            assert!(painted(&plate, [0.0, 0.0]), "{what}: 挟まれた所");
+            for h in &holes {
+                let Segment::Circle { center, .. } = h.1 else {
+                    panic!()
+                };
+                assert!(!painted(&plate, center), "{what}: 穴 {center:?}");
+                // 円が重なる所も穴のまま
+                let next = holes.iter().find(|o| o.0.0 == h.0.0 + 1);
+                if let Some((_, Segment::Circle { center: d, .. })) = next
+                    && e < -0.1
+                {
+                    let mid = [(center[0] + d[0]) / 2.0, (center[1] + d[1]) / 2.0];
+                    assert!(!painted(&plate, mid), "{what}: 重なり {mid:?}");
+                }
+            }
+            // 挟まれた所に描いた穴は抜ける
+            plate.push(circle(31, [0.0, 0.0], 0.3));
+            assert!(!painted(&plate, [0.0, 0.0]), "{what}: 中の穴");
+        }
+    }
+}
+
+#[test]
+fn the_part_between_square_holes_touching_at_corners_stays() {
+    let mut plate = rect(1, [-30.0, -30.0, 30.0, 30.0]);
+    let holes = [
+        [-15.0, -5.0, -5.0, 5.0],
+        [5.0, -5.0, 15.0, 5.0],
+        [-5.0, -15.0, 5.0, -5.0],
+        [-5.0, 5.0, 5.0, 15.0],
+    ];
+    for (i, b) in holes.into_iter().enumerate() {
+        plate.extend(rect(11 + 4 * i as u32, b));
+    }
+    assert!(painted(&plate, [0.0, 0.0]));
+    for b in holes {
+        let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+        assert!(!painted(&plate, c), "{c:?}");
+    }
+    near(picked(&plate).0, 3200.0);
+}
+
+#[test]
+fn a_hole_crossed_by_its_own_lines_is_not_taken_for_a_gap_between_holes() {
+    // 5 本の線で描いた星形の穴: 真ん中の五角形も穴の中
+    let tip = |k: usize| {
+        let a = TAU * (0.25 + 2.0 * k as f64 / 5.0);
+        [10.0 * a.cos(), 10.0 * a.sin()]
+    };
+    let mut plate = rect(1, [-30.0, -30.0, 30.0, 30.0]);
+    plate.extend((0..5).map(|k| line(11 + k as u32, tip(k), tip((k + 1) % 5))));
+    assert!(!painted(&plate, [0.0, 0.0]));
+    // 仕切りの線で 2 つに分けた四角い穴は、どちらも穴のまま
+    let mut plate = rect(1, [-30.0, -30.0, 30.0, 30.0]);
+    plate.extend(rect(11, [-10.0, -5.0, 10.0, 5.0]));
+    plate.push(line(20, [0.0, -5.0], [0.0, 5.0]));
+    assert!(!painted(&plate, [-5.0, 0.0]) && !painted(&plate, [5.0, 0.0]));
 }
