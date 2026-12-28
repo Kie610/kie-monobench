@@ -809,6 +809,48 @@ pub fn shape_kept(traits: &[Trait], a: &[f64], b: &[f64], step: f64) -> bool {
     traits.iter().all(|t| t.kept(a, b, step))
 }
 
+/// 少しずつ解く間の、線分ごとの向きの控え。[`Trait::Direction`] は 1 歩の前後だけを比べるので、
+/// 長さが 0 になる所をちょうど踏むと向きを読めず、次の歩で裏返っても気付けない。長さの
+/// あった時の向きを控えて、そこから比べる。
+struct Directions(Vec<(Pt, Pt, Option<Heading>)>);
+
+/// 始点から終点への向き(長さは掛かったまま)。
+type Heading = (f64, f64);
+
+impl Directions {
+    /// これより短い線分は向きが読めないとみなす長さ(mm)。解き終わりの残差 [`RESIDUAL_OK`] より大きい。
+    const CLEAR: f64 = 1e-6;
+
+    fn read(p: Pt, q: Pt, x: &[f64]) -> Option<Heading> {
+        let d = dir(p, q, x);
+        (d.0.hypot(d.1) > Self::CLEAR).then_some(d)
+    }
+
+    fn new(traits: &[Trait], x: &[f64]) -> Directions {
+        let lines = traits.iter().filter_map(|t| match *t {
+            Trait::Direction(p, q) => Some((p, q, Self::read(p, q, x))),
+            _ => None,
+        });
+        Directions(lines.collect())
+    }
+
+    /// 形 `x` で、控えた向きから裏返った線分が無いか。
+    fn kept(&self, x: &[f64]) -> bool {
+        self.0
+            .iter()
+            .all(|&(p, q, was)| match (was, Self::read(p, q, x)) {
+                (Some(u), Some(w)) => u.0 * w.0 + u.1 * w.1 > 0.0,
+                _ => true,
+            })
+    }
+
+    fn note(&mut self, x: &[f64]) {
+        for (p, q, was) in &mut self.0 {
+            *was = Self::read(*p, *q, x).or(*was);
+        }
+    }
+}
+
 pub fn residuals(eqs: &[(Option<ConstraintId>, Residual)], x: &[f64]) -> DVector<f64> {
     let mut memo = Memo::default();
     DVector::from_iterator(
@@ -1244,12 +1286,17 @@ fn values_following(
     // 保存されている位置の残差 f0 を、(1 - t) f0 として t = 0 → 1 で 0 へ近づける
     let f0 = residuals(eqs, x0);
     let (mut x, mut t, mut h) = (x0.to_vec(), 0.0_f64, 0.25_f64);
+    let mut directions = Directions::new(traits, x0);
     while t < 1.0 {
         let tn = (t + h).min(1.0);
         let shift = &f0 * (1.0 - tn);
         let (xn, fnext, k) = newton(eqs, x.clone(), Some(&shift), None, weight);
         iterations += k;
-        if max_abs(&fnext) <= RESIDUAL_OK && shape_kept(traits, &x, &xn, 0.0) {
+        if max_abs(&fnext) <= RESIDUAL_OK
+            && shape_kept(traits, &x, &xn, 0.0)
+            && directions.kept(&xn)
+        {
+            directions.note(&xn);
             x = xn;
             t = tn;
             h = (h * 2.0).min(0.5);

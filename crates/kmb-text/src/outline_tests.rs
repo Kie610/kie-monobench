@@ -212,3 +212,51 @@ fn the_width_can_be_fitted_with_an_outline_font() {
     assert!((w - 30.0).abs() < 1e-9, "{w}");
     assert!(!laid.segments.is_empty());
 }
+
+/// 1 em = 1000 の書体の字 `path` の領域(1 em = 1 mm)。
+fn drawn(path: &str) -> Vec<kmb_core::Region> {
+    let mut f = OutlineFont::open(&jp(), 0).unwrap();
+    f.units_per_em = 1000.0;
+    let glyph = OutlineGlyph {
+        advance: 700.0,
+        path: path.into(),
+    };
+    f.glyphs.insert("□".into(), glyph);
+    let mut style = Style::new(Font::Sans, 1.0);
+    style.basis = HeightBasis::Em;
+    regions_of("□", &f, &style)
+}
+
+#[test]
+fn a_line_running_a_little_too_far_leaves_no_scrap_beside_the_letter() {
+    // 右回り(TrueType)と左回り(CFF)のどちらの輪でも、切れ端だけを捨てる
+    for path in [
+        "M 0 0 L 601 0 L 600 -1 L 600 700 L 0 700 Z",
+        "M 0 0 L 0 700 L 600 700 L 600 -1 L 601 0 Z",
+        "M -5 0 L 600 0 L 600 700 L 0 700 L 0 -5 Z",
+        "M 0 0 L 600 0 L 600 700 L 599 702 L 602 702 L 601 700 L 0 700 Z",
+    ] {
+        let r = drawn(path);
+        assert_eq!((r.len(), r[0].holes.len()), (1, 0), "{path}: {r:?}");
+        assert!((area(&r[0]) - 0.42).abs() < 1e-5, "{path}: {}", area(&r[0]));
+    }
+    // 穴の輪が外の縁をわずかに越える
+    let r = drawn("M 0 0 L 600 0 L 600 700 L 0 700 Z M -2 100 L -2 600 L 500 600 L 500 100 Z");
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!((area(&r[0]) - 0.17).abs() < 1e-5, "{}", area(&r[0]));
+}
+
+#[test]
+fn small_parts_and_large_crossings_of_a_letter_are_kept() {
+    // 交わる 2 本の画と、離れた小さな点
+    let bars = "M 0 300 L 600 300 L 600 400 L 0 400 Z M 250 0 L 350 0 L 350 700 L 250 700 Z";
+    let r = drawn(&format!("{bars} M 500 600 L 504 600 L 504 604 L 500 604 Z"));
+    assert_eq!(r.len(), 2, "{r:?}");
+    // 8 の字に交わる輪は、逆に回る半分も字の一部
+    let r = drawn("M 0 0 L 600 700 L 0 700 L 600 0 Z");
+    let all: f64 = r.iter().map(area).sum();
+    assert!((all - 0.21).abs() < 1e-5, "{all}");
+    // 交わる細い画の先(同じ向きに回る)も残る
+    let r = drawn("M 0 0 L 600 0 L 600 5 L 0 5 Z M 598 -300 L 602 -300 L 602 300 L 598 300 Z");
+    assert_eq!(r.len(), 1, "{r:?}");
+}

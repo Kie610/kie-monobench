@@ -191,3 +191,4 @@ shell_of_a_box_with_a_round_boss_at_the_rim_is_exact_or_refused = "truck の回(
 shell_of_a_rounded_box_keeps_the_wall = "truck の回(シェル)"
 shell_of_a_box_rounded_all_around_keeps_the_wall = "truck の回(シェル)"
 shell_of_a_dome_keeps_the_wall = "truck の回(シェル)"
+a_plate_with_holes_touching_in_a_ring_keeps_the_part_between_them = "truck の回(1 点で触れる穴のある面を作れない)"

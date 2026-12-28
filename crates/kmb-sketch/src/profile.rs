@@ -344,7 +344,7 @@ fn keep_drawn_whole(
 
 /// 領域の内側の点。高さを変えた横の線で領域を切り、いちばん長く中を通る区間の真ん中を使う(縁から
 /// 離れた点なので、折れ線の粗さで内外を取り違えない)。
-fn interior_point(r: &Region) -> Option<P2> {
+pub fn interior_point(r: &Region) -> Option<P2> {
     let loops: Vec<Vec<P2>> = std::iter::once(&r.outer)
         .chain(&r.holes)
         .map(|l| l.polyline())
@@ -395,6 +395,8 @@ pub fn open_ends_of(sketch: &Sketch, sol: &Solution) -> Vec<[f64; 2]> {
 
 /// 点を同じとみなす距離(mm)。
 const EPS: f64 = 1e-6;
+/// 線の端と交点を 1 つの頂点にまとめる距離(mm)。
+const JOIN: f64 = EPS * 10.0;
 const TAU: f64 = std::f64::consts::TAU;
 
 /// 交点で分けた区間 1 つ。`from`・`to` は頂点の番号(切れ目のない円は `None`)。
@@ -560,6 +562,18 @@ fn part(s: &Segment, a: f64, b: f64) -> Segment {
     }
 }
 
+/// 区間の真ん中の点。
+fn middle(s: &Segment) -> P2 {
+    match circle_of(s) {
+        Some((_, _, Some((_, sweep)))) => part(s, sweep / 2.0, sweep).start_point(),
+        Some((_, _, None)) => part(s, TAU / 2.0, TAU).start_point(),
+        None => {
+            let (a, b) = (s.start_point(), s.end_point());
+            [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+        }
+    }
+}
+
 /// 区間の長さ(mm)。
 fn segment_length(s: &Segment) -> f64 {
     match s {
@@ -598,6 +612,34 @@ fn same_segment(a: &Segment, b: &Segment) -> bool {
     }
 }
 
+/// 2 つの輪が、同じ輪郭を 2 度描いた物か(どこでも [`crate::ARC_TOLERANCE`] より近い)。
+fn same_outline(a: &ProfileLoop, b: &ProfileLoop) -> bool {
+    let near = |from: &ProfileLoop, to: &ProfileLoop| {
+        from.polyline().into_iter().all(|p| {
+            to.edges
+                .iter()
+                .any(|e| e.segment.distance(p) < crate::ARC_TOLERANCE)
+        })
+    };
+    near(a, b) && near(b, a)
+}
+
+/// 同じ 2 つの頂点をつなぎ、頂点をまとめる距離より離れない区間か。頂点が 1 つにまとまるので、間に
+/// 領域は作れない。別の区間として残すと同じ向きの半辺が 2 本になり、輪郭をたどる順が決まらない。
+fn same_piece(a: &Piece, b: &Piece) -> bool {
+    let turned = |(p, q)| (q, p);
+    match (a.ends, b.ends) {
+        (Some(e), Some(f)) if e == f || e == turned(f) => {
+            dist(middle(&a.segment), middle(&b.segment)) < JOIN
+        }
+        (None, None) => match (circle_of(&a.segment), circle_of(&b.segment)) {
+            (Some((c, r, _)), Some((d, q, _))) => dist(c, d) + (r - q).abs() < JOIN,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// 半辺の出ていく向き(角度、0〜2π)と、曲がり具合(左へ曲がるほど大きい)。
 fn leaving(s: &Segment, forward: bool) -> (f64, f64) {
     let (ang, curv) = match (s, forward) {
@@ -624,6 +666,10 @@ fn leaving(s: &Segment, forward: bool) -> (f64, f64) {
 struct Nesting {
     /// 描いた輪(折れ線・面積の大きさ・属する成分)
     drawn: Vec<(Vec<P2>, f64, usize)>,
+    /// `drawn` と同じ順の、輪の区間と、逆向きにたどるか
+    edges: Vec<Vec<(Segment, bool)>>,
+    /// 描いた区間ごとの、属する成分と、描いた輪の一部か
+    parts: Vec<(Option<usize>, bool)>,
     /// 成分の外まわり(成分の番号・折れ線)
     outers: Vec<(usize, Vec<P2>)>,
 }
@@ -650,9 +696,11 @@ impl Nesting {
             })
             .collect();
         let mut drawn = Vec::new();
+        let mut loops: Vec<Vec<(Segment, bool)>> = Vec::new();
+        let mut looped = vec![false; segs.len()];
         // 端の点(近い点は 1 つ)
         let mut ends: Vec<P2> = Vec::new();
-        let mut at = |p: P2| match ends.iter().position(|q| dist(*q, p) < EPS * 10.0) {
+        let mut at = |p: P2| match ends.iter().position(|q| dist(*q, p) < JOIN) {
             Some(k) => k,
             None => {
                 ends.push(p);
@@ -665,6 +713,8 @@ impl Nesting {
                 if let Some(c) = comp_of_seg[i] {
                     let pts = s.polyline(64);
                     drawn.push((pts.clone(), polygon_area(&pts).abs(), c));
+                    loops.push(vec![(s.clone(), false)]);
+                    looped[i] = true;
                 }
             } else {
                 edges.push((i, at(s.start_point()), at(s.end_point())));
@@ -684,6 +734,7 @@ impl Nesting {
             let (first, v0, _) = edges[start];
             let mut pts: Vec<P2> = Vec::new();
             let mut members = Vec::new();
+            let mut path = Vec::new();
             let (mut e, mut v) = (start, v0);
             let closed = loop {
                 if used[e] {
@@ -694,6 +745,7 @@ impl Nesting {
                 let (i, a, b) = edges[e];
                 let seg = &segs[i].1;
                 let mut line = seg.polyline(64);
+                path.push((seg.clone(), a != v));
                 let next = if a == v {
                     b
                 } else {
@@ -724,12 +776,43 @@ impl Nesting {
             {
                 let area = polygon_area(&pts).abs();
                 drawn.push((pts, area, c));
+                loops.push(path);
+                for m in members {
+                    looped[m] = true;
+                }
             }
         }
         Nesting {
             drawn,
+            edges: loops,
+            parts: comp_of_seg.into_iter().zip(looped).collect(),
             outers: Vec::new(),
         }
+    }
+
+    /// 成分 `comp` の、触れ合う輪に囲まれた点 `p` が、どの輪の中でもないか(穴どうしが触れて囲んだ所)。
+    /// `between` は、輪の内と外を線をまたぐたびに入れ替えて数えた時に外になるか(数えられなければ
+    /// `None`)。輪が角の点で触れて 1 本ずつたどれない時に使う。`cut` はほかの線で分けられた区間か。
+    fn between_loops(
+        &self,
+        p: P2,
+        comp: usize,
+        between: Option<bool>,
+        cut: impl Fn(usize) -> bool,
+    ) -> bool {
+        if between == Some(false)
+            || self
+                .drawn
+                .iter()
+                .zip(&self.edges)
+                .any(|((_, _, c), l)| *c == comp && winding(p, l) != 0)
+        {
+            return false;
+        }
+        let mut loose = (0..self.parts.len())
+            .filter(|&i| self.parts[i].0 == Some(comp) && !self.parts[i].1)
+            .peekable();
+        loose.peek().is_none() || between == Some(true) && !loose.any(cut)
     }
 
     fn with_outers(mut self, outers: Vec<(usize, Vec<P2>)>) -> Nesting {
@@ -738,14 +821,14 @@ impl Nesting {
     }
 
     /// 点 `p`(成分 `comp` の領域の中)を塗るか。描いた輪が交わって重ならなければ、成分の入れ子と
-    /// 同じ答えなので `None`(今までの数え方を使う)。
+    /// 同じ答えなので `None`(成分の入れ子の数え方を使う)。
     fn filled(&self, p: P2, comp: usize) -> Option<bool> {
         let around: Vec<&(Vec<P2>, f64, usize)> = self
             .drawn
             .iter()
             .filter(|(l, _, _)| point_in_polygon(p, l))
             .collect();
-        // 描いた輪が交わる(どちらも相手を囲まない)組が無ければ、今までの数え方のまま
+        // 描いた輪が交わる(どちらも相手を囲まない)組が無ければ、成分の入れ子の数え方を使う
         let crossing = around.iter().enumerate().any(|(k, a)| {
             around[k + 1..]
                 .iter()
@@ -776,6 +859,29 @@ impl Nesting {
         }
         Some(depth.into_iter().max().unwrap_or(1) % 2 == 1)
     }
+}
+
+/// 区間の輪 `l`(逆向きにたどるかの印つき)が点 `p` のまわりを回る数(0 なら外)。自分と交わる輪の
+/// 真ん中も中と数える。円弧は折れ線で近づけず、弦と、弦と弧の間に分けて数える(ほぼ重なる 2 つの円の
+/// 間のような細い所でも、内と外を取り違えない)。
+pub fn winding(p: P2, l: &[(Segment, bool)]) -> i32 {
+    l.iter()
+        .map(|(s, back)| {
+            let (a, b) = (s.start_point(), s.end_point());
+            let right = cross(sub(b, a), sub(p, a)) < 0.0;
+            let chord = match (a[1] <= p[1], b[1] <= p[1]) {
+                (true, false) if !right => 1,
+                (false, true) if right => -1,
+                _ => 0,
+            };
+            let turn = match circle_of(s) {
+                Some((c, r, None)) => i32::from(dist(p, c) < r),
+                Some((c, r, Some(_))) => chord + i32::from(right && dist(p, c) < r),
+                None => chord,
+            };
+            if *back { -turn } else { turn }
+        })
+        .sum()
 }
 
 /// 輪 `inner` が輪 `outer`(面積 `outer_area`)の中にあるか(縁の上の点は中とみなす)。
@@ -838,7 +944,7 @@ impl Arrangement {
         // 頂点(近い点は 1 つにまとめる)
         let mut verts: Vec<P2> = Vec::new();
         let mut vid = |p: P2| -> usize {
-            if let Some(k) = verts.iter().position(|q| dist(*q, p) < EPS * 10.0) {
+            if let Some(k) = verts.iter().position(|q| dist(*q, p) < JOIN) {
                 k
             } else {
                 verts.push(p);
@@ -918,7 +1024,7 @@ impl Arrangement {
         for p in pieces {
             match unique
                 .iter()
-                .position(|q| same_segment(&p.segment, &q.segment))
+                .position(|q| same_segment(&p.segment, &q.segment) || same_piece(&p, q))
             {
                 Some(i) => unique[i].sources.extend(p.sources),
                 None => unique.push(p),
@@ -1052,6 +1158,16 @@ impl Arrangement {
             }
         }
 
+        // 端がまとめた頂点から離れた線分は、頂点どうしを結ぶ線分にする。離れたままだと、ほとんど重なる
+        // 平行な 2 本が同じ頂点に来た時にどちらが左か決まらず、輪郭の区間どうしもつながらない
+        for p in pieces.iter_mut().filter(|p| p.alive) {
+            if let (Segment::Line { a, b }, Some((va, vb))) = (&mut p.segment, p.ends)
+                && (dist(*a, verts[va]) > EPS || dist(*b, verts[vb]) > EPS)
+            {
+                (*a, *b) = (verts[va], verts[vb]);
+            }
+        }
+
         // 半辺: 区間 k の順向きが 2k、逆向きが 2k+1。頂点ごとに出ていく向きで並べる
         let mut out: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
         for (k, p) in pieces.iter().enumerate().filter(|(_, p)| p.alive) {
@@ -1114,6 +1230,9 @@ impl Arrangement {
         // (輪郭, 成分の番号)
         let mut cycles: Vec<(ProfileLoop, usize)> = Vec::new();
         let mut seen = vec![false; pieces.len() * 2];
+        // 半辺の属する輪郭と、輪郭の半辺
+        let mut cycle_of = vec![usize::MAX; pieces.len() * 2];
+        let mut halves: Vec<Vec<usize>> = Vec::new();
         for (k, p) in pieces.iter().enumerate() {
             if !p.alive {
                 continue;
@@ -1133,6 +1252,7 @@ impl Arrangement {
                         },
                         comp,
                     ));
+                    halves.push(Vec::new());
                 }
                 continue;
             }
@@ -1141,12 +1261,16 @@ impl Arrangement {
                     continue;
                 }
                 let mut edges = Vec::new();
+                let mut around = Vec::new();
                 let mut h = h0;
                 while !seen[h] {
                     seen[h] = true;
+                    cycle_of[h] = cycles.len();
+                    around.push(h);
                     edges.push(edge(h));
                     h = next(h);
                 }
+                halves.push(around);
                 let comp = root(&mut comp_of_vert, head(h0));
                 cycles.push((ProfileLoop { edges }, comp));
             }
@@ -1155,22 +1279,17 @@ impl Arrangement {
         let polys: Vec<Vec<P2>> = cycles.iter().map(|(l, _)| l.polyline()).collect();
         let areas: Vec<f64> = polys.iter().map(|p| polygon_area(p)).collect();
         let tiny = 1e-9;
-        // 成分の外まわり(時計回りの輪郭)と、成分がいくつの外まわりに囲まれるか
+        // 成分の外まわり(時計回りの輪郭)
         let outer_of: HashMap<usize, usize> = (0..cycles.len())
             .filter(|&i| areas[i] < -tiny)
             .map(|i| (cycles[i].1, i))
             .collect();
-        let depth = |comp: usize, probe: P2| {
-            outer_of
-                .iter()
-                .filter(|(c, i)| **c != comp && point_in_polygon(probe, &polys[**i]))
-                .count()
-        };
         let mut faces: Vec<(usize, Vec<ProfileLoop>)> = (0..cycles.len())
             .filter(|&i| areas[i] > tiny)
             .map(|i| (i, vec![cycles[i].0.clone()]))
             .collect();
         // 外まわりは、それを囲むいちばん小さな領域(別の成分)の穴にする
+        let mut parent_of: HashMap<usize, usize> = HashMap::new();
         for (&comp, &i) in &outer_of {
             let probe = polys[i][0];
             let parent = faces
@@ -1182,6 +1301,7 @@ impl Arrangement {
                 && let Some((_, loops)) = faces.iter_mut().find(|(f, _)| *f == p)
             {
                 loops.push(cycles[i].0.clone());
+                parent_of.insert(comp, p);
             }
         }
         let nesting = Nesting::new(segs, &names, &pieces, |p: &Piece, k: usize| match p.ends {
@@ -1194,6 +1314,66 @@ impl Arrangement {
                 .map(|(&c, &i)| (c, polys[i].clone()))
                 .collect(),
         );
+        // 線をまたぐたびに内と外を入れ替えた時に、成分の外まわりの外と同じ側になる輪郭。
+        // 入れ替えが食い違う成分(3 本の線が出会う所のある物)は `None`
+        let mut outside: Vec<Option<bool>> = vec![None; cycles.len()];
+        for &o in outer_of.values() {
+            let mut side: HashMap<usize, bool> = HashMap::from([(o, true)]);
+            let mut todo = vec![o];
+            let mut fits = true;
+            while let Some(c) = todo.pop() {
+                for &h in &halves[c] {
+                    let (to, want) = (cycle_of[h ^ 1], !side[&c]);
+                    let got = *side.entry(to).or_insert_with(|| {
+                        todo.push(to);
+                        want
+                    });
+                    fits &= got == want;
+                }
+            }
+            if fits {
+                for (c, s) in side {
+                    outside[c] = Some(s);
+                }
+            }
+        }
+        // ほかの領域の中にある成分の、触れ合う輪に囲まれ、どの輪の中でもない領域
+        let cut = |i: usize| {
+            let prefix = format!("{}.", names[i]);
+            let from = |s: &String| *s == names[i] || s.starts_with(&prefix);
+            let made = |p: &&Piece| p.alive && p.sources.iter().any(from);
+            pieces.iter().filter(made).count() > 1
+        };
+        let between: Vec<bool> = (0..cycles.len())
+            .map(|i| {
+                let alone = Region {
+                    outer: cycles[i].0.clone(),
+                    holes: Vec::new(),
+                };
+                areas[i] > tiny
+                    && parent_of.contains_key(&cycles[i].1)
+                    && interior_point(&alone)
+                        .is_some_and(|p| nesting.between_loops(p, cycles[i].1, outside[i], cut))
+            })
+            .collect();
+        // 成分の入れ子の段(偶数の段を塗る)。外の成分と同じ輪郭を 2 度描いた成分は、段を増やさない。
+        // 穴の段の輪に挟まれた領域は穴の外と同じ段なので、その中の成分の段も 1 つ減る
+        let level = |mut comp: usize| {
+            let mut n = 0;
+            let mut chain = Vec::new();
+            while let Some(&f) = parent_of.get(&comp) {
+                chain.push((comp, f));
+                comp = cycles[f].1;
+            }
+            for (inner, f) in chain.into_iter().rev() {
+                let outer = cycles[f].1;
+                let twice = same_outline(&cycles[outer_of[&inner]].0, &cycles[outer_of[&outer]].0);
+                if !(twice || between[f] && n % 2 == 1) {
+                    n += 1;
+                }
+            }
+            n
+        };
         let mut out_faces: Vec<Face> = faces
             .into_iter()
             .map(|(i, loops)| {
@@ -1211,8 +1391,9 @@ impl Arrangement {
                 holes.sort_by_key(|h| h.edges.iter().map(|e| natural_key(&e.name)).min());
                 let region = Region { outer, holes };
                 let filled = interior_point(&region)
+                    .filter(|_| !between[i])
                     .and_then(|p| nesting.filled(p, cycles[i].1))
-                    .unwrap_or_else(|| depth(cycles[i].1, polys[i][0]) % 2 == 0);
+                    .unwrap_or_else(|| between[i] || level(cycles[i].1) % 2 == 0);
                 Face {
                     key,
                     region,

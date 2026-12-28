@@ -132,6 +132,8 @@ mod text_outline_tests;
 mod text_tests;
 mod thread_tests;
 mod through_all_tests;
+#[cfg(test)]
+mod touching_region_tests;
 mod unreached_tests;
 mod upstream_change_tests;
 mod worm_gear_tests;
