@@ -857,6 +857,27 @@ fn all_loops(profile: &Profile) -> Vec<&ProfileLoop> {
         .collect()
 }
 
+/// 輪郭の角どうしの、いちばん狭い隔たり(mm)。SMLib が面を作れないことのある 0.005 mm 以下の時だけ返す
+/// (ほぼ一周の円弧の切れ目など。失敗した理由に添える)。
+fn narrow_gap(loops: &[&ProfileLoop]) -> Option<f64> {
+    let corners: Vec<[f64; 2]> = loops
+        .iter()
+        .filter(|l| l.edges.len() > 1)
+        .flat_map(|l| l.edges.iter().map(|e| e.from_point()))
+        .collect();
+    corners
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| {
+            corners[i + 1..]
+                .iter()
+                .map(move |b| (a[0] - b[0]).hypot(a[1] - b[1]))
+        })
+        // 領域どうしが同じ点で接しているのは、狭い切れ目ではない
+        .filter(|d| (1e-9..=5e-3).contains(d))
+        .min_by(f64::total_cmp)
+}
+
 fn nearest_edge<'a>(loops: &[&'a ProfileLoop], q: [f64; 2]) -> Option<(&'a str, f64)> {
     loops
         .iter()
@@ -1031,7 +1052,12 @@ impl Kernel for SmlibKernel {
         let n = k::normalize(plane.normal());
         let _g = ffi::lock()?;
         let mut brep = ffi::extrude(&jc_plane(&plane), &outline.segs, &outline.lens, from, to)
-            .map_err(failed("押し出し"))?;
+            .map_err(|m| match narrow_gap(&loops) {
+                Some(gap) => failed("押し出し")(format!(
+                    "{m}。輪郭の中に、端どうしが {gap:.4} mm しか離れていない所があります。0.01 mm 以上あけるか、つないでください"
+                )),
+                None => failed("押し出し")(m),
+            })?;
         if !is_closed_solid(&brep)? {
             // 辺で接する領域をまとめて 1 枚の面から押し出すと、閉じた立体にならないことがある
             // (環境によって起きる)。その時は領域ごとに押し出して足し、それでも駄目なら止める

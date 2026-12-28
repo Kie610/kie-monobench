@@ -7,6 +7,12 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+extruding_to_a_face_that_ends_in_a_round_follows_the_round = "truck の回(丸めに対応していない)"
+walls_flush_with_the_target_keep_their_exact_size = "truck の回(縁の外へ張り出して同じ平面で接するブーリアンに失敗する)"
+a_notch_just_over_the_seam_of_a_cone_is_exact_or_refused = "truck の回(円すいを切った体積が 0.5% ほど小さく出る)"
+an_almost_full_arc_is_exact_or_tells_the_gap = "truck の回(細い切れ目のある輪郭の計算が終わらない)"
+an_extrusion_tells_how_many_of_its_lumps_miss_the_body = "truck の回(離れた塊をまとめた道具のブーリアンに失敗する)"
+faces_with_curved_rims_are_counted_one_by_one = "truck の回(縁が曲線の面を押し出した道具のブーリアンに失敗する)"
 sweeps_round_sharp_corners_and_crossing_paths_are_exact_or_refused = "truck の回(スイープに対応していない)"
 sweeps_start_where_the_profile_is_however_the_path_is_drawn = "truck の回(スイープに対応していない)"
 lofts_join_sections_however_they_are_drawn_and_placed = "truck の回(ロフトに対応していない)"

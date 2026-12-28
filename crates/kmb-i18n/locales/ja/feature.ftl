@@ -86,6 +86,8 @@ feature-tool-clearance-warning = 工具が届かない所が { $count } か所�
 feature-boolean-unreached-warning = 切り取り・結合が対象のボディに届いていないので、形は変わりません。位置か大きさを見直してください
 # $names: 道具のボディの名前を「・」でつないだ物
 feature-boolean-tools-unreached-warning = 道具のボディ「{ $names }」は、対象のボディに届いていません。位置か大きさを見直してください
+# $total: 押し出した形の数、$missed: そのうち届いていない数
+feature-extrude-some-unreached-warning = 押し出した { $total } 個の形のうち { $missed } 個が、対象のボディに届いていません。位置か大きさを見直してください
 
 feature-mech-cam = カム
 feature-mech-cam-tip = 変位の線図からカムと従節の輪郭を作り、別のボディへ押し出す

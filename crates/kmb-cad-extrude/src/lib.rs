@@ -717,6 +717,111 @@ struct Built {
     recipe: Recipe,
     preview: kmb_core::ToolPreview,
     exact: Option<ShapeHandle>,
+    /// 押し出す物が平らな面の時の、この平面の面の名前
+    faces: Vec<String>,
+    /// 輪郭の平面(始まりのずらしを入れた後)からの範囲
+    range: (f64, f64),
+}
+
+impl Built {
+    /// 押し出した形の塊ごとの道具。
+    fn lumps(&self) -> Vec<Lump<'_>> {
+        if self.exact.is_some() {
+            return self
+                .faces
+                .iter()
+                .map(|f| Lump::Face(f, self.range))
+                .collect();
+        }
+        let parts = match &self.recipe {
+            Recipe::Many { parts } => parts.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        let mut out = Vec::new();
+        for part in parts {
+            let Recipe::Extrude { profile, .. } = part else {
+                continue;
+            };
+            for r in &profile.regions {
+                let mut one = part.clone();
+                if let Recipe::Extrude {
+                    operation, profile, ..
+                } = &mut one
+                {
+                    *operation = Operation::New;
+                    profile.regions = vec![r.clone()];
+                }
+                out.push(Lump::Region(Box::new(one)));
+            }
+        }
+        out
+    }
+}
+
+/// 押し出した形の塊 1 つ。
+enum Lump<'a> {
+    /// 輪郭の領域 1 つ(新しいボディとして作る作り方)
+    Region(Box<Recipe>),
+    /// 縁の曲線のまま押し出す面の名前と範囲
+    Face(&'a String, (f64, f64)),
+}
+
+impl Lump<'_> {
+    /// 切り取り・結合で対象の形が変わると、ブーリアンをせずに言い切れるか。領域の中の点を押し出す
+    /// 向きに並べ、切り取りは対象の中の点、結合は対象の外の点が 1 つでもあれば変わる。
+    /// 傾いた壁と、斜めの面で止めた形は、並べた点が形の外へ出ることがあるので言い切らない。
+    fn surely_changes(&self, op: Operation, target: &kmb_core::Mesh) -> bool {
+        let Lump::Region(recipe) = self else {
+            return false;
+        };
+        let Recipe::Extrude {
+            profile,
+            from,
+            to,
+            stop: None,
+            taper: 0.0,
+            ..
+        } = &**recipe
+        else {
+            return false;
+        };
+        let Some(q) = profile.regions.first().and_then(regions::inner_point) else {
+            return false;
+        };
+        let (o, n) = (profile.plane.to_world(q), profile.plane.normal());
+        // 対象の高さの範囲に重なる所だけに並べる(「すべて」や長い切り取りでも、薄い板の中に点が入る)
+        let (mut lo, mut hi) = (from.min(*to), from.max(*to));
+        if op == Operation::Cut {
+            let heights = target
+                .positions
+                .iter()
+                .map(|p| (0..3).map(|k| (f64::from(p[k]) - o[k]) * n[k]).sum::<f64>());
+            let (a, b) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| {
+                (a.min(h), b.max(h))
+            });
+            (lo, hi) = (lo.max(a), hi.min(b));
+        }
+        if lo >= hi {
+            return false;
+        }
+        const POINTS: usize = 5;
+        (0..POINTS).any(|i| {
+            let h = lo + (hi - lo) * (i as f64 + 0.5) / POINTS as f64;
+            target.contains([0, 1, 2].map(|k| o[k] + n[k] * h)) == (op == Operation::Cut)
+        })
+    }
+}
+
+/// 押し出した `total` 個の形のうち `missed` 個が対象に届いていない注意。
+fn lumps_unreached(total: usize, missed: usize) -> kmb_core::WarningMessage {
+    let n = |v: usize| kmb_core::WarningArg::Number(v as f64);
+    kmb_core::WarningMessage {
+        id: "feature-extrude-some-unreached-warning".into(),
+        fallback: format!(
+            "押し出した {total} 個の形のうち {missed} 個が、対象のボディに届いていません。位置か大きさを見直してください"
+        ),
+        args: [("total".into(), n(total)), ("missed".into(), n(missed))].into(),
+    }
 }
 
 impl Extrude {
@@ -1012,7 +1117,66 @@ impl Extrude {
             recipe,
             preview,
             exact,
+            faces,
+            range: (from, to),
         })
+    }
+
+    /// 押し出した形が幾つもの塊に分かれる時、対象 `before` に届いていない塊があれば、その数の注意。
+    /// 塊は輪郭の領域ごと(薄い押し出しは壁ごと、面の縁の曲線のまま押し出した時は面ごと)に数える。
+    /// `detached` は、結合した後に離れた塊が残ったか。塊ごとの形を作れない時は、確かめられないので
+    /// 注意を出さない(押し出しは誤りにしない)。
+    fn some_unreached(
+        &self,
+        ctx: &EvalCtx<'_>,
+        built: &[Built],
+        before: ShapeHandle,
+        detached: bool,
+    ) -> Option<kmb_core::WarningMessage> {
+        if !matches!(self.operation, Operation::Join | Operation::Cut) {
+            return None;
+        }
+        let lumps: Vec<Lump<'_>> = built.iter().flat_map(Built::lumps).collect();
+        if lumps.len() < 2 {
+            return None;
+        }
+        let kernel = ctx.kernel();
+        let doubtful: Vec<usize> = match kernel.mesh(before, 0.05) {
+            Ok(mesh) => (0..lumps.len())
+                .filter(|i| !lumps[*i].surely_changes(self.operation, &mesh))
+                .collect(),
+            Err(_) => (0..lumps.len()).collect(),
+        };
+        if doubtful.is_empty() && !detached {
+            return None;
+        }
+        // 離れた塊が残った時は塊どうしのつながりも見るので全部を、そうでなければ疑わしい塊だけを作る
+        let (wanted, doubtful): (Vec<usize>, Vec<usize>) = if detached {
+            ((0..lumps.len()).collect(), doubtful)
+        } else {
+            let all = (0..doubtful.len()).collect();
+            (doubtful, all)
+        };
+        let tag = tag(ctx);
+        let mut tools = Vec::with_capacity(wanted.len());
+        for l in wanted.into_iter().map(|i| &lumps[i]) {
+            tools.push(match l {
+                Lump::Region(recipe) => apply_recipe(ctx, recipe, None, &tag).ok()?,
+                Lump::Face(name, (from, to)) => self
+                    .face_tool(ctx, std::slice::from_ref(*name), *from, *to)
+                    .ok()??,
+            });
+        }
+        let missed = kmb_cad::reach::missed_tools(
+            kernel,
+            self.operation,
+            before,
+            &tools,
+            doubtful,
+            detached,
+        )
+        .len();
+        (missed > 0).then(|| lumps_unreached(lumps.len(), missed))
     }
 
     /// 薄い押し出しの壁の厚さ。
@@ -1126,12 +1290,14 @@ impl Feature for Extrude {
         let mut unreached = None;
         if let Some(t) = self.target.filter(|_| op != Operation::New) {
             let before = body_of(ctx, t)?;
-            if op == Operation::Join
-                && let Some(w) = kmb_cad::detached_join(kernel, before, body)
-            {
-                warnings.push(w);
-            }
-            unreached = kmb_cad::unreached(kernel, op, before, body);
+            let detached = (op == Operation::Join)
+                .then(|| kmb_cad::detached_join(kernel, before, body))
+                .flatten();
+            unreached = match kmb_cad::unreached(kernel, op, before, body) {
+                None => self.some_unreached(ctx, &built, before, detached.is_some()),
+                all => all,
+            };
+            warnings.extend(detached);
         }
         let mut preview: Option<kmb_core::ToolPreview> = None;
         let mut parts = Vec::new();
