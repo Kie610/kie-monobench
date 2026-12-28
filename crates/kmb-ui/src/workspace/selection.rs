@@ -101,6 +101,7 @@ impl Workspace {
                     self.cur.edit_marker = Some((id, marker));
                 }
             }
+            self.mark_panel_start();
         }
     }
 
@@ -261,6 +262,7 @@ impl Workspace {
                 "{id:?} を直している間に直し始めより前へ取り消したので、そこを直し始めにする"
             );
             self.cur.edit_start = Some((id, now));
+            self.cur.undo_floor = self.cur.undo_floor.min(now);
             self.cur.edit_marker = None;
         }
         let data = self.cur.work.doc().data();

@@ -163,6 +163,10 @@ pub(crate) struct DocState {
     pub(crate) editing: Option<FeatureId>,
     /// 作っている途中の機能と、作る前の取り消しの履歴の長さ。OK で決め、キャンセルで作る前へ戻す
     pub(crate) creating: Option<(FeatureId, usize)>,
+    /// 編集パネルを開いた時の取り消しの深さ(パネルを開いている間は、これより前を取り消さない)
+    pub(crate) undo_floor: usize,
+    /// 編集パネルを開く前に取り消していた変更の数(パネルを開いている間は、この分をやり直さない)
+    pub(crate) redo_outside: usize,
     /// 作り始めた機能(編集パネルの最初の式の欄にキーボードを移す。移したら空にする)
     pub(crate) focus_new: std::cell::Cell<Option<FeatureId>>,
     /// 複数選んだ機能をまとめて直しているか
@@ -328,6 +332,8 @@ impl DocState {
             gesture: None,
             editing: None,
             creating: None,
+            undo_floor: 0,
+            redo_outside: 0,
             focus_new: Default::default(),
             multi_edit: false,
             context_point: None,

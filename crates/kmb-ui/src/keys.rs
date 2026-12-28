@@ -804,8 +804,18 @@ impl Workspace {
                 }
                 Cmd::NextTab => self.cycle_tab(1),
                 Cmd::PrevTab => self.cycle_tab(-1),
-                Cmd::Undo => self.undo(),
-                Cmd::Redo => self.redo(),
+                // 編集パネルの欄に打ちかけの字があれば、その字を先に戻す(直しは戻さない)
+                Cmd::Undo => {
+                    if !self.take_back_typing(ctx) {
+                        self.undo();
+                    }
+                }
+                Cmd::Redo => {
+                    if !self.is_typing_in_panel(ctx) {
+                        self.take_back_typing(ctx);
+                        self.redo();
+                    }
+                }
                 Cmd::Recompute => self.recompute(),
                 Cmd::Search => self.toggle_command_palette(),
                 Cmd::SearchHere => self.open_command_palette_at(ctx.pointer_latest_pos()),

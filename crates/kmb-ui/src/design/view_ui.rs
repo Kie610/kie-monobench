@@ -167,6 +167,11 @@ impl Workspace {
         } else {
             self.highlighted_faces()
         };
+        let last_rect = self.win.view_rect;
+        let on_region = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| last_rect.contains(*p))
+            .is_some_and(|p| self.dims_face_for_region(last_rect, p));
         let controls = view3d::Controls {
             body_hover: self.active_pick_field().is_some_and(|(_, field)| {
                 matches!(field.kind, kmb_core::FieldKind::Pick { accept, .. }
@@ -178,7 +183,7 @@ impl Workspace {
             no_face_hover: if measuring {
                 !self.measure_hovers_face()
             } else {
-                self.no_face_hover() || self.joint_dragging()
+                self.no_face_hover() || on_region || self.joint_dragging()
             },
             no_guide_planes: self
                 .cur
