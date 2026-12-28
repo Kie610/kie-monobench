@@ -32,6 +32,7 @@ pub mod output_names;
 pub mod param_batch;
 mod param_guard;
 pub mod param_io;
+use disk::Baseline;
 pub use param_guard::ConfigurationIssue;
 pub use save_job::{SaveDone, SaveJob};
 pub mod params;
@@ -212,23 +213,80 @@ pub fn backup_path(path: &Path) -> PathBuf {
 /// 壊れない書き込み。同じフォルダの一時ファイルに書いて置き換える。
 /// `backup` が真で元のファイルがあれば、元を `.bak` に残す。
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>, backup: bool) -> Result<(), String> {
-    write_atomic_with(path, contents.as_ref(), backup, &mut retry::RealSteps)
+    let steps = &mut retry::RealSteps;
+    write_atomic_with(path, contents.as_ref(), backup, &Baseline::Any, steps)
+        .map_err(WriteError::into_text)
 }
 
-/// [`write_atomic`] の中身。1 回の動きを `steps` から呼ぶ(試験は偽の動きに替える)。
+/// 直前の版を `.bak` に残す壊れない書き込み。`path` が `base` から変わっていたら置き換えずに断る。
+pub(crate) fn replace_unless_changed(
+    path: &Path,
+    contents: &[u8],
+    base: &Baseline,
+) -> Result<(), WriteError> {
+    write_atomic_with(path, contents, true, base, &mut retry::RealSteps)
+}
+
+/// 壊れない書き込みができなかった理由。
+#[derive(Debug)]
+pub(crate) enum WriteError {
+    /// ほかで書き換えられた(作られた)ので、置き換えなかった
+    Changed(String),
+    /// 書けない
+    Failed(String),
+}
+
+impl WriteError {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            WriteError::Changed(e) | WriteError::Failed(e) => e,
+        }
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        match self {
+            WriteError::Changed(e) | WriteError::Failed(e) => e,
+        }
+    }
+}
+
+/// ほかで書き換えられたファイルへ保存しない時の文。
+pub(crate) fn changed_note(path: &Path) -> String {
+    format!(
+        "{} は開いた後にほかで書き換えられています。保存するとその変更が消えるので、\
+         保存しませんでした(読み直すか、上書きしてよければ上書きを選んでください)",
+        path.display()
+    )
+}
+
+/// [`write_atomic`] と [`replace_unless_changed`] の中身。1 回の動きを `steps` から呼ぶ(試験は偽の
+/// 動きに替える)。`base` とは、`.bak` に写す前と置き換える直前に比べる。掴まれて試し直す時は、待つ
+/// 間に掴んでいたソフトが書き換えるので、置き換えを試すたびに比べ直す。
 fn write_atomic_with(
     path: &Path,
     contents: &[u8],
     backup: bool,
+    base: &Baseline,
     steps: &mut dyn retry::Steps,
-) -> Result<(), String> {
+) -> Result<(), WriteError> {
+    let changed = std::cell::Cell::new(false);
+    let look = |s: &mut dyn retry::Steps| match base.changed_now(path) {
+        Ok(false) => Ok(()),
+        // 書いている最中のソフトが手放すのを待って読み直す
+        Err(e) if retry::is_held(&e, s.windows()) => Err(e),
+        // 変わったか、大きさか更新時刻が変わったのに中身を確かめられない
+        Ok(true) | Err(_) => {
+            changed.set(true);
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+    };
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{} はファイルのパスではありません", path.display()))?;
+    let name = path.file_name().ok_or_else(|| {
+        WriteError::Failed(format!("{} はファイルのパスではありません", path.display()))
+    })?;
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(name);
     tmp_name.push(format!(".{}.tmp", std::process::id()));
@@ -240,35 +298,47 @@ fn write_atomic_with(
     )
     .map_err(|g| {
         let _ = std::fs::remove_file(&tmp);
-        format!(
+        WriteError::Failed(format!(
             "{} に書けません{}: {}",
             tmp.display(),
             held_note(&g),
             g.error
-        )
+        ))
     })?;
+    let refuse = || {
+        let _ = std::fs::remove_file(&tmp);
+        WriteError::Changed(changed_note(path))
+    };
     if backup && path.exists() {
         let bak = backup_path(path);
         let copied = retry::retry(steps, &format!("元を写す {}", bak.display()), |s| {
+            look(s)?;
             s.copy(path, &bak)
         });
+        if changed.get() {
+            return Err(refuse());
+        }
         if let Err(g) = copied {
             let _ = std::fs::remove_file(&tmp);
-            return Err(format!(
+            return Err(WriteError::Failed(format!(
                 "{} を残せません{}: {}",
                 bak.display(),
                 held_note(&g),
                 g.error
-            ));
+            )));
         }
     }
     retry::retry(steps, &format!("置き換える {}", path.display()), |s| {
+        look(s)?;
         s.rename(&tmp, path)
     })
     .map_err(|g| {
+        if changed.get() {
+            return refuse();
+        }
         // 掴まれたままで諦めた時は、書いた中身を一時ファイルに残して場所を伝える(作業を失わない)。
         // ほかの誤りは置き換えても直らないので消す。
-        if g.tries > 1 {
+        WriteError::Failed(if g.tries > 1 {
             format!(
                 "{} に置き換えられません{}。書いた中身は {} に残しました: {}",
                 path.display(),
@@ -279,7 +349,7 @@ fn write_atomic_with(
         } else {
             let _ = std::fs::remove_file(&tmp);
             format!("{} に置き換えられません: {}", path.display(), g.error)
-        }
+        })
     })
 }
 
@@ -344,6 +414,18 @@ pub fn save_with(
         .write()
         .result
         .map(|_| ())
+        .map_err(WriteError::into_text)
+}
+
+/// 新しいファイル `path` に文書を保存する。もう在るか、書き終える前にほかが同じ名前で作ったら、
+/// 上書きせずに断る。
+pub fn save_new(path: &Path, doc: &Document) -> Result<(), String> {
+    SaveJob::new(path, doc, history::Snapshot::default(), "")
+        .unless_changed(Baseline::Absent)
+        .write()
+        .result
+        .map(|_| ())
+        .map_err(WriteError::into_text)
 }
 
 /// 最近使ったファイル(新しい順)。

@@ -6,6 +6,8 @@
 //!   違う時だけ中身を読み、指紋も違えば「ほかで変わった」とする。同期の道具などが時刻だけを
 //!   変えても、中身が同じなら知らせない。
 //! - ファイルが消えた時は変わったとしない(保存すれば書き戻すだけで、誰の変更も消えない)。
+//! - 保存先に無かったファイルが後から現れた時も、ほかで変わったとする([`Baseline::Absent`])。
+//! - 保存は、始める時と、置き換える直前([`crate::SaveJob::write`])に同じ基準([`Baseline`])と比べる。
 //! - 控えは自動保存の写しにも残す。落ちた後に写しから戻した文書は、写しを取った時の控えと比べる
 //!   ので、写しの後でほかが保存した新しい中身に気付く(`crate::Headless::recovered_from`)。
 
@@ -45,15 +47,62 @@ impl DiskStamp {
 
     /// 控えを取った後で、`path` の中身がほかで変わったか。
     pub fn changed(&self, path: &Path) -> bool {
+        self.compare(path).unwrap_or(false)
+    }
+
+    /// [`Self::changed`] の中身。大きさか更新時刻が違うのに中身を読めない時は、その誤りを返す。
+    fn compare(&self, path: &Path) -> std::io::Result<bool> {
         let Ok(meta) = std::fs::metadata(path) else {
-            return false;
+            return Ok(false);
         };
         if meta.len() == self.len && meta.modified().ok() == self.modified {
-            return false;
+            return Ok(false);
         }
         match std::fs::read(path) {
-            Ok(bytes) => print(&bytes) != self.print,
-            Err(_) => false,
+            Ok(bytes) => Ok(print(&bytes) != self.print),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// 保存先のファイルを上書きしてよいかを比べる基準。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Baseline {
+    /// 比べない(上書きを選んだ・控えを取る時に読めなかった)
+    #[default]
+    Any,
+    /// ファイルが無かった
+    Absent,
+    /// この控えの中身だった
+    Was(DiskStamp),
+}
+
+impl Baseline {
+    /// `path` の今の様子を基準にする。
+    pub(crate) fn read(path: &Path) -> Baseline {
+        match DiskStamp::read(path) {
+            Some(s) => Baseline::Was(s),
+            None if matches!(path.try_exists(), Ok(false)) => Baseline::Absent,
+            None => Baseline::Any,
+        }
+    }
+
+    /// 基準を取った後で、`path` がほかで書き換えられたか作られたか。
+    pub(crate) fn changed(&self, path: &Path) -> bool {
+        match self {
+            Baseline::Any => false,
+            Baseline::Absent => path.exists(),
+            Baseline::Was(s) => s.changed(path),
+        }
+    }
+
+    /// 置き換える直前の [`Self::changed`]。大きさか更新時刻が違うのに中身を読めない時は、変わって
+    /// いないとせず、読めない誤りを返す(ほかのソフトが書いている最中の恐れ)。
+    pub(crate) fn changed_now(&self, path: &Path) -> std::io::Result<bool> {
+        match self {
+            Baseline::Was(s) => s.compare(path),
+            _ => Ok(self.changed(path)),
         }
     }
 }

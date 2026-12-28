@@ -126,7 +126,7 @@ impl Headless {
             just_hidden: Default::default(),
             old_names: true,
             halt: Default::default(),
-            disk: None,
+            disk: crate::disk::Baseline::Any,
             saved,
         }
         .stamped()
