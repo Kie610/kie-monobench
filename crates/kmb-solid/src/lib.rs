@@ -80,6 +80,7 @@ mod curve_extrude_tests;
 mod datum_tests;
 mod default_target_tests;
 mod dimension_reference_tests;
+mod edge_corner_tests;
 mod edge_hard_tests;
 mod edge_tests;
 mod extrude_hard_tests;
