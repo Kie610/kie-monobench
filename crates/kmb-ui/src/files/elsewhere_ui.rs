@@ -1,6 +1,6 @@
 //! 開いている文書のファイルが、ほかで(CLI・AI・別の画面)書き換えられた時の知らせ。
 //!
-//! - 保存の前([`Workspace::save_checked`])と、窓へ戻った時・タブを替えた時に確かめる。確かめ方は
+//! - 保存の前([`Workspace::save_checked`])と、書いたファイルに置き換える直前と、窓へ戻った時・タブを替えた時に確かめる。確かめ方は
 //!   CLI・MCP と同じ `kmb_session::Headless::changed_elsewhere`(中身が変わった時だけ)。
 //! - 変わっていれば 3D のビューの上に「読み直す/このまま保存」の札を出す。黙って上書きしない。
 //!   札は画面を止めない(ほかの操作はそのままでき、保存し直すとまた札が出る)。
@@ -27,6 +27,16 @@ impl Workspace {
             );
         }
         self.cur.elsewhere = changed;
+    }
+
+    /// 保存を断って、読み直すか上書きするかの札を出す。
+    pub(crate) fn ask_elsewhere(&mut self, path: &std::path::Path) {
+        self.cur.elsewhere = true;
+        self.win.fail(format!(
+            "{} はほかで書き換えられています。保存すると、その変更が消えます。\
+             読み直すか、このまま保存するかを選んでください",
+            path.display()
+        ));
     }
 
     /// 毎フレーム: 窓が前に戻った時に確かめる。

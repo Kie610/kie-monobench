@@ -2,6 +2,7 @@
 //! モジュールの操作を実行する。画面と同じ拡張点([`kmb_core::Extension`])を通るので、
 //! ここは操作の中身(加工、書き出しなど)を知らない。
 
+use crate::disk::Baseline;
 use crate::edit::GroupMode;
 use kmb_core::{
     Document, FeatureId, JobReport, MassProps, Modules, Op, RecomputeReport, ShapeHandle,
@@ -158,7 +159,7 @@ pub struct Headless {
     /// 終えるたびに下ろす
     halt: Arc<AtomicBool>,
     /// 開いた時・保存した時の保存先のファイルの控え(ほかで書き換えられたかを見る。[`crate::disk`])
-    disk: Option<crate::disk::DiskStamp>,
+    disk: Baseline,
     /// 開いた時(最初の計算の後)・最後に保存した時の中身([`Headless::unsaved`] の基準)
     saved: kmb_core::DocumentData,
 }
@@ -212,7 +213,7 @@ impl Headless {
             just_hidden: BTreeSet::new(),
             old_names: true,
             halt: Default::default(),
-            disk: None,
+            disk: Baseline::Any,
             saved,
         }
         .stamped()
@@ -225,22 +226,23 @@ impl Headless {
 
     /// 保存先のファイルの今の控えを取る(開いた・保存した・保存先を変えた時)。
     fn stamp_disk(&mut self) {
-        self.disk = self.path.as_deref().and_then(crate::disk::DiskStamp::read);
+        self.disk = self.path.as_deref().map(Baseline::read).unwrap_or_default();
     }
 
     /// 開いた時か最後に保存した時の後で、保存先のファイルがほかで(別の画面・CLI・AI が)書き換え
-    /// られたか。保存先が無いか、開いた時にファイルが無かった時は `false`。
+    /// られたか。保存先を決めた時に無かったファイルが、ほかで作られた時も `true`。保存先が無い時は
+    /// `false`。
     pub fn changed_elsewhere(&self) -> bool {
-        match (&self.path, &self.disk) {
-            (Some(p), Some(d)) => d.changed(p),
-            _ => false,
-        }
+        self.path.as_deref().is_some_and(|p| self.disk.changed(p))
     }
 
     /// 保存先のファイルの控え(開いた時か最後に保存した時の物)。自動保存の写しに一緒に残す
     /// ([`crate::Autosave::write`])。
     pub fn disk_stamp(&self) -> Option<&crate::disk::DiskStamp> {
-        self.disk.as_ref()
+        match &self.disk {
+            Baseline::Was(s) => Some(s),
+            _ => None,
+        }
     }
 
     /// 自動保存の写し `r` から戻した文書の控えを、写しを取った時の物にする([`Self::replace`] で
@@ -253,8 +255,8 @@ impl Headless {
             (Some(a), Some(b)) => crate::disk::same_file(a, b),
             _ => false,
         };
-        if r.base.is_some() && same {
-            self.disk = r.base.clone();
+        if let Some(base) = r.base.clone().filter(|_| same) {
+            self.disk = Baseline::Was(base);
         }
     }
 
@@ -431,7 +433,8 @@ impl Headless {
 
     /// 保存する(壊れない書き込み、直前の版を `.bak` に残す)。`path` を省くと開いた場所へ。
     /// 開いた場所へ保存する時、そのファイルが開いた後にほかで書き換えられていたら、黙って上書き
-    /// せずに断る(ほかの変更が消えるため)。それでも上書きするなら [`Self::save_to`] の `over`。
+    /// せずに断る(ほかの変更が消えるため。書き終える前に書き換えられた時と、無かったファイルが
+    /// 現れた時も同じ)。それでも上書きするなら [`Self::save_to`] の `over`。
     pub fn save(&mut self, path: Option<&Path>) -> Result<PathBuf, String> {
         self.save_to(path, None, "", false)
     }
@@ -463,33 +466,24 @@ impl Headless {
     ) -> Result<crate::SaveJob, String> {
         // 別の形式の拡張子の名前には、文書の拡張子を足して書く([`crate::document_path`])
         let asked = path;
-        let path = path.map(crate::document_path);
-        let path = path.as_deref();
+        let p = crate::document_path(
+            path.or(self.path.as_deref())
+                .ok_or("保存先がありません(path を指定してください)")?,
+        );
         // 同じファイルを別の書き方(大文字・小文字の違い、相対や `..`)で選んでも同じと見る
-        let same = match (path, self.path.as_deref()) {
-            (None, _) => true,
-            (Some(p), Some(cur)) => crate::disk::same_file(p, cur),
-            (Some(_), None) => false,
-        };
-        if !over && same && self.changed_elsewhere() {
-            let p = self
-                .path
-                .as_deref()
-                .expect("変わったと分かるのは保存先がある時だけ");
-            log::warn!("保存しない: {} はほかで書き換えられた", p.display());
-            return Err(format!(
-                "{} は開いた後にほかで書き換えられています。保存するとその変更が消えるので、\
-                 保存しませんでした(読み直すか、上書きしてよければ上書きを選んでください)",
-                p.display()
-            ));
+        let same = self
+            .path
+            .as_deref()
+            .is_some_and(|cur| crate::disk::same_file(&p, cur));
+        if !over && same {
+            self.refuse_changed(&p)?;
         }
-        let p = match path {
-            Some(p) => p.to_path_buf(),
-            None => crate::document_path(
-                self.path
-                    .as_deref()
-                    .ok_or("保存先がありません(path を指定してください)")?,
-            ),
+        // 書き終える前の書き換えに気付く基準。開いた時の控えが無い先(別名・読めなかった)は今の様子
+        let base = match &self.disk {
+            _ if over => Baseline::Any,
+            Baseline::Any => Baseline::read(&p),
+            _ if !same => Baseline::read(&p),
+            opened => opened.clone(),
         };
         if asked.or(self.path.as_deref()) != Some(p.as_path()) {
             log::info!("文書の拡張子を足して保存する: {}", p.display());
@@ -506,15 +500,25 @@ impl Headless {
                 })
                 .unwrap_or_default(),
         };
-        Ok(crate::SaveJob::new(&p, &self.doc, snap, note))
+        Ok(crate::SaveJob::new(&p, &self.doc, snap, note).unless_changed(base))
+    }
+
+    /// 保存先 `p` がほかで書き換えられていれば断る。
+    fn refuse_changed(&self, p: &Path) -> Result<(), String> {
+        if !self.changed_elsewhere() {
+            return Ok(());
+        }
+        log::warn!("保存しない: {} はほかで書き換えられた", p.display());
+        Err(crate::changed_note(p))
     }
 
     /// 保存の後半: 書き終えた `done` を受け、書けていれば保存先をそのファイルにして控えを
-    /// 書いた中身の物にする(次の保存でほかの書き換えに気付く基準)。書けなければその理由。
+    /// 書いた中身の物にする(次の保存でほかの書き換えに気付く基準)。書けなければその理由で、控えと
+    /// 保存先は変えない(ほかで書き換えられて断った後の保存も、上書きを選ぶまで断る)。
     pub fn finish_save(&mut self, done: crate::SaveDone) -> Result<PathBuf, String> {
-        let stamp = done.result?;
+        let stamp = done.result.map_err(crate::WriteError::into_text)?;
         self.path = Some(done.path.clone());
-        self.disk = Some(stamp);
+        self.disk = Baseline::Was(stamp);
         self.saved = done.saved;
         self.write_doc_view();
         Ok(done.path)
@@ -529,7 +533,7 @@ impl Headless {
     }
 
     /// 版 `id`(指紋か版の番号)を最新として戻し、保存する(戻したことも新しい版として残る)。
-    /// 戻した版を返す。
+    /// 戻した版を返す。ファイルがほかで書き換えられていれば、戻さずに断る([`Self::save`])。
     pub fn restore_version(&mut self, id: &str) -> Result<crate::history::Version, String> {
         let path = self
             .path
@@ -542,23 +546,12 @@ impl Headless {
             .ok_or_else(|| format!("版 {id} がありません"))?
             .clone();
         let doc = crate::history::read(&path, &v.id)?;
-        self.replace(doc, Some(path.clone()));
-        let snap = self
-            .meshes()
-            .ok()
-            .map(|m| {
-                let b: Vec<_> = m.iter().map(|(f, m)| (*f, m)).collect();
-                crate::history::snapshot_of(&b)
-            })
-            .unwrap_or_default();
-        crate::save_with(
-            &path,
-            &self.doc,
-            &snap,
-            &format!("版 {} に戻した", v.number),
-        )?;
-        self.stamp_disk();
-        self.mark_saved();
+        self.refuse_changed(&path)?;
+        // 戻した中身は保存するまで未保存で、ほかの書き換えは戻す前の控えと比べる
+        let (disk, saved) = (self.disk.clone(), self.saved.clone());
+        self.replace(doc, Some(path));
+        (self.disk, self.saved) = (disk, saved);
+        self.save_to(None, None, &format!("版 {} に戻した", v.number), false)?;
         Ok(v)
     }
 

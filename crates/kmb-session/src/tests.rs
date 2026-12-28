@@ -1252,7 +1252,7 @@ fn a_file_held_for_a_moment_is_still_saved() {
         let f = d.join("部品.kmb");
         std::fs::write(&f, "元").unwrap();
         let mut held = Held::new(step, 2, sharing_violation);
-        write_atomic_with(&f, "新".as_bytes(), true, &mut held).unwrap();
+        write_atomic_with(&f, "新".as_bytes(), true, &Baseline::Any, &mut held).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "新", "{step}");
         assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), "元");
         assert_eq!(held.waits.len(), 2, "{step}: 2 回待って 3 回目で通る");
@@ -1268,7 +1268,9 @@ fn a_file_held_too_long_stops_with_the_reason_and_keeps_what_was_written() {
     let f = d.join("部品.kmb");
     std::fs::write(&f, "元").unwrap();
     let mut held = Held::new("rename", usize::MAX, sharing_violation);
-    let e = write_atomic_with(&f, "新".as_bytes(), true, &mut held).unwrap_err();
+    let e = write_atomic_with(&f, "新".as_bytes(), true, &Baseline::Any, &mut held)
+        .unwrap_err()
+        .into_text();
     assert!(e.contains("ほかのソフト"), "{e}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "元");
     let tmp = temp_files(&d);
@@ -1281,16 +1283,97 @@ fn a_file_held_too_long_stops_with_the_reason_and_keeps_what_was_written() {
 }
 
 #[test]
+fn a_file_rewritten_between_the_steps_is_not_replaced() {
+    // 確かめること: 基準を取った後のどの間(`.bak` に写す前・写した後・置き換えが掴まれて待つ間)に
+    // ほかが書き換えても、置き換えずに断り、ほかの中身を残して一時ファイルを消す。無かったファイルが
+    // 途中で現れた時も同じ。
+    struct Theirs {
+        at: &'static str,
+        path: PathBuf,
+        held: bool,
+    }
+    impl Theirs {
+        fn write_theirs(&self, step: &str) {
+            if step == self.at {
+                std::fs::write(&self.path, "ほか").unwrap();
+            }
+        }
+    }
+    impl retry::Steps for Theirs {
+        fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            std::fs::write(path, bytes)?;
+            self.write_theirs("write");
+            Ok(())
+        }
+        fn copy(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            std::fs::copy(from, to)?;
+            self.write_theirs("copy");
+            Ok(())
+        }
+        fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            if std::mem::take(&mut self.held) {
+                return Err(sharing_violation());
+            }
+            std::fs::rename(from, to)
+        }
+        fn sleep(&mut self, _: Duration) {
+            self.write_theirs("sleep");
+        }
+        fn windows(&self) -> bool {
+            true
+        }
+    }
+    for (at, exists) in [
+        ("write", true),
+        ("copy", true),
+        ("sleep", true),
+        ("write", false),
+        ("sleep", false),
+    ] {
+        let d = temp(&format!("between-{at}-{exists}"));
+        let f = d.join("部品.kmb");
+        if exists {
+            std::fs::write(&f, "元").unwrap();
+        }
+        let base = Baseline::read(&f);
+        let mut steps = Theirs {
+            at,
+            path: f.clone(),
+            held: at == "sleep",
+        };
+        let e = write_atomic_with(&f, "新".as_bytes(), true, &base, &mut steps).unwrap_err();
+        assert!(matches!(e, WriteError::Changed(_)), "{at} {exists}: {e:?}");
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "ほか",
+            "{at} {exists}"
+        );
+        assert!(temp_files(&d).is_empty(), "{at} {exists}");
+    }
+}
+
+#[test]
+fn a_new_file_is_not_written_over_one_that_exists() {
+    // 確かめること: 新しく作る保存は、もう在るファイルを上書きしない。
+    let d = temp("save-new");
+    let f = d.join("部品.kmb");
+    save_new(&f, &Document::new()).unwrap();
+    std::fs::write(&f, "ほか").unwrap();
+    assert!(save_new(&f, &Document::new()).is_err());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "ほか");
+}
+
+#[test]
 fn other_errors_stop_at_once() {
     // 確かめること: 場所が無い誤りと、Windows 以外の拒否は待たずにすぐ止め、一時ファイルを残さない。
     let d = temp("held-other");
     let f = d.join("部品.kmb");
     let mut gone = Held::new("rename", 1, || std::io::ErrorKind::NotFound.into());
-    assert!(write_atomic_with(&f, b"x", false, &mut gone).is_err());
+    assert!(write_atomic_with(&f, b"x", false, &Baseline::Any, &mut gone).is_err());
     assert!(gone.waits.is_empty());
     let mut denied = Held::new("rename", 1, || std::io::ErrorKind::PermissionDenied.into());
     denied.windows = false;
-    assert!(write_atomic_with(&f, b"x", false, &mut denied).is_err());
+    assert!(write_atomic_with(&f, b"x", false, &Baseline::Any, &mut denied).is_err());
     assert!(denied.waits.is_empty());
     assert!(temp_files(&d).is_empty());
 }
@@ -1331,7 +1414,7 @@ fn a_file_another_program_holds_on_windows_is_saved_once_it_lets_go() {
         .open(&f)
         .unwrap();
     let mut steps = LetGo(Some(held));
-    write_atomic_with(&f, "新".as_bytes(), true, &mut steps).unwrap();
+    write_atomic_with(&f, "新".as_bytes(), true, &Baseline::Any, &mut steps).unwrap();
     assert!(steps.0.is_none(), "掴まれている間は失敗して待った");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "新");
     assert_eq!(std::fs::read_to_string(backup_path(&f)).unwrap(), "元");

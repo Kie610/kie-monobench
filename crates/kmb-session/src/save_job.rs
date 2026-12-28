@@ -4,8 +4,8 @@
 //! [`crate::Headless::begin_save`] → [`SaveJob::write`] → [`crate::Headless::finish_save`] の同じ道を
 //! 通す(CLI・MCP は 3 つを続けて呼ぶ [`crate::Headless::save_to`])。
 
-use crate::disk::DiskStamp;
-use crate::history;
+use crate::disk::{Baseline, DiskStamp};
+use crate::{WriteError, history};
 use kmb_core::{Document, DocumentData};
 use std::path::{Path, PathBuf};
 
@@ -20,13 +20,15 @@ pub struct SaveJob {
     note: String,
     /// 書く中身(書けたら持ち主の保存済みの基準にする。[`crate::Headless::unsaved`])
     saved: DocumentData,
+    /// 書く先がこの基準から変わっていたら置き換えない
+    base: Baseline,
 }
 
 /// 書き終えた保存。成功ならそのファイルの控え(書いた中身から作るので、読み直さない)。
 #[derive(Debug)]
 pub struct SaveDone {
     pub path: PathBuf,
-    pub(crate) result: Result<DiskStamp, String>,
+    pub(crate) result: Result<DiskStamp, WriteError>,
     /// 書いた中身
     pub(crate) saved: DocumentData,
 }
@@ -34,7 +36,12 @@ pub struct SaveDone {
 impl SaveDone {
     /// 書けなかった時の理由。
     pub fn error(&self) -> Option<&str> {
-        self.result.as_ref().err().map(String::as_str)
+        self.result.as_ref().err().map(WriteError::text)
+    }
+
+    /// 書き終える前にほかで書き換えられた(作られた)ので、置き換えなかったか。
+    pub fn changed_elsewhere(&self) -> bool {
+        matches!(self.result, Err(WriteError::Changed(_)))
     }
 }
 
@@ -48,7 +55,14 @@ impl SaveJob {
             snap,
             note: note.to_string(),
             saved: doc.data().clone(),
+            base: Baseline::Any,
         }
+    }
+
+    /// 書く先が `base` から変わっていたら置き換えずに断る保存にする。
+    pub(crate) fn unless_changed(mut self, base: Baseline) -> Self {
+        self.base = base;
+        self
     }
 
     /// 書く先。
@@ -60,6 +74,8 @@ impl SaveJob {
     /// 裏の糸で呼んでよい。書く前に、書く中身を開く時と同じ読み込みで読み戻す。読めない物で元の
     /// ファイルを置き換えると、保存できたように見えて次に開けず、.bak も 1 つ前に押し出される
     /// (形の再計算はしない。重いため)。履歴を書けなくても保存は成功のまま(ログに残す)。
+    /// 上書きを選んでいない保存は、始めた後でほかが書き換えた(作った)ファイルを置き換えずに断る
+    /// ([`SaveDone::changed_elsewhere`])。
     pub fn write(self) -> SaveDone {
         let SaveJob {
             path,
@@ -68,8 +84,9 @@ impl SaveJob {
             snap,
             note,
             saved,
+            base,
         } = self;
-        let result = write_text(&path, &text, features, &snap, &note);
+        let result = write_text(&path, &text, features, &snap, &note, &base);
         SaveDone {
             path,
             result,
@@ -84,7 +101,8 @@ fn write_text(
     features: usize,
     snap: &history::Snapshot,
     note: &str,
-) -> Result<DiskStamp, String> {
+    base: &Baseline,
+) -> Result<DiskStamp, WriteError> {
     let checked = std::time::Instant::now();
     if let Err(e) = Document::from_json(text) {
         let e = format!(
@@ -92,15 +110,18 @@ fn write_text(
             path.display()
         );
         log::error!("保存できない: {e}");
-        return Err(e);
+        return Err(WriteError::Failed(e));
     }
     log::debug!(
         "保存する中身を読み戻して確かめた: {} バイト、{:?}",
         text.len(),
         checked.elapsed()
     );
-    if let Err(e) = crate::write_atomic(path, text, true) {
-        log::error!("保存できない: {e}");
+    if let Err(e) = crate::replace_unless_changed(path, text.as_bytes(), base) {
+        match &e {
+            WriteError::Changed(e) => log::warn!("保存しない: {e}"),
+            WriteError::Failed(e) => log::error!("保存できない: {e}"),
+        }
         return Err(e);
     }
     log::info!("保存した: {}", path.display());

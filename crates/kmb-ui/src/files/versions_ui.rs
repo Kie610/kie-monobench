@@ -209,7 +209,8 @@ impl Workspace {
     }
 
     /// 版 `id` を最新として戻し、保存する(戻したことも新しい版として残る)。
-    /// 未保存の変更があれば先に聞く。
+    /// 未保存の変更があれば先に聞く。ファイルがほかで書き換えられていれば、戻さずに札を出す
+    /// (files::elsewhere_ui)。
     pub fn restore_version(&mut self, id: &str) -> bool {
         let Some(path) = self.cur.work.path().map(std::path::Path::to_path_buf) else {
             return false;
@@ -220,13 +221,24 @@ impl Workspace {
         if !self.confirm_discard() {
             return false;
         }
+        if self.cur.work.changed_elsewhere() {
+            self.ask_elsewhere(&path);
+            return false;
+        }
         match history::read(&path, id) {
             Ok(doc) => {
+                let before = self.cur.saved.clone();
                 self.replace_document(doc, Some(path.clone()));
                 self.wait();
+                // 戻した中身は、保存が通るまで未保存
+                self.cur.saved = before;
+                self.cur.modified = self.differs_from_saved();
                 self.save_noted(&format!("版 {} に戻した", v.number));
                 // 戻すのは計算も待つ操作なので、書き終えてから戻したことを知らせる
                 self.wait_saving();
+                if self.cur.modified {
+                    return false;
+                }
                 self.win.message = Some(format!(
                     "版 {} を最新として戻しました(戻す前の形も版の履歴に残っています)",
                     v.number
