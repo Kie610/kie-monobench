@@ -4,6 +4,9 @@
 //   SmTopologyIntersector::FixGaps は、近い頂点をまとめる時に縮んで消えた辺を、2 つの立体の辺を
 //   結ぶ表から外す。元は両方の立体で辺が消えた時だけ外すので、片方だけで消えると表に残り、
 //   後で相手の辺から引いて解放済みの辺を読み、落ちる。片方だけの時も外す。
+//   SmTopologyIntersector::IIREdgeBrep は、辺を相手の立体に刻む途中で失敗した時も、それまでに頂点を
+//   消したことを印(m_bTopologyDeleted)に残す。元は失敗の時に印を付けないので、呼び出し側
+//   (SmMerge::ManifoldBoolean)が控えた頂点を集め直さず、解放済みの頂点を読んで落ちる。
 // 元の表記はこの下に変えずに続く。
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -2951,29 +2954,36 @@ static ULONG lDebugCount = 0 ;
 
   // merge curveClassifications into Breps
   SmBoolean bDeletedTopology = FALSE ;
+  // kie-monobench patch: MergeCurveClasses() can fail after it has squeezed vertices away. The deletion
+  // must be remembered then too: the marking loop in SmMerge::ManifoldBoolean() keeps vertex pointers and
+  // only collects them again when it sees m_bTopologyDeleted.
+  SmStatus eMergeStat = SM_SUCCESS ;
   if ( !bSwapOrder )
     {
-      SER( MergeCurveClasses( sCrvClass1,            // i/o: 1st Target Curve Classification
+      eMergeStat = MergeCurveClasses(
+                              sCrvClass1,            // i/o: 1st Target Curve Classification
                               sCrvClass2,            // i/o: 2nd Target Curve Classification
                               TRUE,                  // in : TRUE = Merge all point classifications
                               bDeletedTopology,      // out: TRUE = small edges were deleted by squeeze
                               paDeletedEdges,        // out: ptrs to deleted edges
-                              paDeletedVertices ));  // out: ptrs to deleted vertices
+                              paDeletedVertices );   // out: ptrs to deleted vertices
     }
   else
     {
-      SER( MergeCurveClasses( sCrvClass2,            // i/o: 1st Target Curve Classification
+      eMergeStat = MergeCurveClasses(
+                              sCrvClass2,            // i/o: 1st Target Curve Classification
                               sCrvClass1,            // i/o: 2nd Target Curve Classification
                               TRUE,                  // in : TRUE = Merge all point classifications
                               bDeletedTopology,      // out: TRUE = small edges were deleted by squeeze
                               paDeletedEdges,        // out: ptrs to deleted edges
-                              paDeletedVertices ));  // out: ptrs to deleted vertices
+                              paDeletedVertices );   // out: ptrs to deleted vertices
     }
 
   // set output values and return
   if (bDeletedTopology)
     { m_bTopologyDeleted = TRUE;
     }
+  SER( eMergeStat ) ; // kie-monobench patch
 
   return SM_SUCCESS;
 

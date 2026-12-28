@@ -21,6 +21,9 @@
 //   stays. The absorbed one is deleted right after, and the ProtoEdges overlapping it still listed it:
 //   GetOverlappingPEGroup read freed memory and crashed (offset of a face revolved from an arc that
 //   is almost straight, radius 1e6 mm).
+//   SmProtoEdge::CombineProtoEdge also hands the absorbed ProtoEdge's coincident ProtoFaces to the
+//   ProtoEdge that stays. The ProtoFaces still listed the absorbed one, and UpdateFaces read it after
+//   it was deleted: a crash (two almost coaxial cylinders that overlap along half their height).
 //   SmProtoTopologyManager::SplitIntersectingProtoEdges stops when the ProtoEdge it was given is the
 //   one it deleted; the next solution would split the freed ProtoEdge.
 //   SmEdgeDefinition::Imprint keeps the curves that a new Edge has already taken when a later step
@@ -3385,6 +3388,17 @@ void SmProtoEdge::CombineProtoEdge( SmProtoEdge *pOtherPE )
         }
   }
   pOtherPE->m_sOverlappingPEs.ReSet() ;
+
+  // kie-monobench patch: the links to coincident Faces are two-way as well. Every ProtoFace bounded by
+  // pOtherPE is bounded by 'this' from now on.
+  for(ii=0;ii<pOtherPE->m_sCoincPFs.GetSize();ii++)
+  {
+      SmProtoFace *pCoincPF = pOtherPE->m_sCoincPFs[ii] ;
+      while(pCoincPF->GetCoincProtoEdges()->FindElement( pOtherPE, lOverlapIdx) )
+        { pCoincPF->GetCoincProtoEdges()->RemoveAt( lOverlapIdx) ; }
+      this->RelateCoincidentPF( pCoincPF) ;
+  }
+  pOtherPE->m_sCoincPFs.ReSet() ;
 
   SmProtoVertex *pThisStartPV  = this->GetStartProtoVertex();
   SmProtoVertex *pOtherStartPV = pOtherPE->GetStartProtoVertex();
