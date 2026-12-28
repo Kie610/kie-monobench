@@ -268,6 +268,47 @@ fn an_edge_squeezed_on_one_side_only_does_not_crash() {
     );
 }
 
+/// 軸がほぼそろい、半分重なった円柱どうし。側面が重なる面になり、交わりの線を 1 本にまとめた後で、
+/// 消した線が重なる面の縁の一覧に残ってはいけない。
+#[test]
+fn an_intersection_line_merged_into_another_leaves_the_coincident_face() {
+    survives(
+        |k| {
+            let o = [-10.000000100069775, 10.000000665182947, 15.000000359374324];
+            cylinder(k, tilted(o, 1e-3), 5.0, "a")
+        },
+        |k| {
+            let o = [-10.000000388744136, 9.999999982205315, 10.0000000324554];
+            cylinder(k, tilted(o, 1e-5), 5.0, "b")
+        },
+    );
+}
+
+/// 辺を相手の立体に刻む途中で、頂点を 1 つ消した後に失敗する組。控えた頂点を集め直せば最後まで計算できる。
+#[test]
+fn a_vertex_deleted_before_a_failed_imprint_is_not_read_again() {
+    let common = std::f64::consts::PI * 25.0 * 5.0;
+    right_or_refused(
+        |k| {
+            let o = [
+                4.019530622780378e-8,
+                -4.7019886230523574e-8,
+                5.000000033751321,
+            ];
+            cylinder(k, tilted(o, 1e-4), 5.0, "a")
+        },
+        |k| {
+            let o = [
+                -1.892622232727279e-8,
+                4.6670089955032966e-9,
+                9.3310501143542e-9,
+            ];
+            cylinder(k, tilted(o, 1e-4), 5.0, "b")
+        },
+        common,
+    );
+}
+
 /// 確かめること: 3 つの演算のどれも、式で出した体積の立体か誤りを返す。`common` は 2 つの形の重なりの
 /// 体積。立体と誤りのどちらになるかは版や環境で変わりうるので見ない。
 fn right_or_refused(
