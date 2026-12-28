@@ -21,23 +21,27 @@ use std::f64::consts::PI;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
 
-/// 期待する結果: 体積、または誤りの文に入る言葉。
+/// 期待する結果: 体積、誤りの文に入る言葉、またはそのどちらか。
 #[derive(Clone, Copy, Debug)]
-enum Want {
+pub(super) enum Want {
     Volume(f64),
     Refused(&'static str),
+    /// 体積が合うか、この言葉の入った理由で止まる(カーネルの丸めで、環境によって分かれる形)
+    Either(f64, &'static str),
 }
-use Want::{Refused, Volume};
+use Want::{Either, Refused, Volume};
 
 /// 合わない物を集め、最後にまとめて示す。
 #[derive(Default)]
-struct Table(Vec<String>);
+pub(super) struct Table(Vec<String>);
 
 impl Table {
     fn check(&mut self, name: &str, want: Want, got: Result<f64, String>) {
         let ok = match (&want, &got) {
             (Volume(w), Ok(v)) => (v - w).abs() < 1e-4 * w,
             (Refused(word), Err(m)) => m.contains(word),
+            (Either(w, _), Ok(v)) => (v - w).abs() < 1e-4 * w,
+            (Either(_, word), Err(m)) => m.contains(word),
             _ => false,
         };
         if !ok {
@@ -45,7 +49,7 @@ impl Table {
         }
     }
 
-    fn body(
+    pub(super) fn body(
         &mut self,
         k: &TestKernel,
         name: &str,
@@ -84,7 +88,7 @@ impl Table {
         self.check(name, want, outcome(&mut doc, shell, k));
     }
 
-    fn done(self) {
+    pub(super) fn done(self) {
         assert!(self.0.is_empty(), "\n{}", self.0.join("\n"));
     }
 }
@@ -98,7 +102,7 @@ fn offset_sketch(b: &mut DocBuilder, s: SketchBuilder, offset: f64) -> FeatureId
 }
 
 /// 点を順につないだ線。`closed` なら終わりから始まりへも引く。
-fn lines(
+pub(super) fn lines(
     b: &mut DocBuilder,
     plane: SketchPlane,
     offset: f64,

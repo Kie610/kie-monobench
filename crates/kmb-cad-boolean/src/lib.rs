@@ -1,8 +1,8 @@
 //! ボディのブーリアン(`solid.boolean@1`)。対象 1 つに、道具をいくつでも順に当てる。
 use kmb_cad::*;
 use kmb_core::{
-    BooleanOp, EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Kernel, Outputs, RefKind,
-    Registry, ShapeHandle, Value, WarningArg, WarningMessage,
+    EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, RefKind, Registry, Value,
+    WarningArg, WarningMessage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -73,13 +73,13 @@ impl Feature for BooleanFeature {
         // 失敗した道具があっても残りを当てて、失敗した道具の名前を全部集める。形は 1 つでも失敗すれば
         // 作らない(一部の道具だけを当てた形を黙って出さない)
         let mut failed = Vec::new();
-        // 当てても形が変わらなかった道具(`shapes` の番号)
+        // 当てても形が変わらなかった道具(`self.tool` の番号)
         let mut idle = Vec::new();
         for (i, (id, tool)) in ids.iter().zip(&shapes).enumerate().skip(1) {
             match checked_boolean(ctx.kernel(), b, body, *tool) {
                 Ok(next) => {
                     if self.tool.len() > 1 && unchanged(ctx.kernel(), body, next) {
-                        idle.push(i);
+                        idle.push(i - 1);
                     }
                     body = next;
                 }
@@ -97,15 +97,19 @@ impl Feature for BooleanFeature {
         if let Some(m) = kmb_cad::unreached(ctx.kernel(), self.operation, first, body) {
             kmb_core::add_warning_messages(&mut out, vec![m]);
         } else if self.tool.len() > 1 && self.operation != Operation::Intersect {
-            // 先の道具がもう取り除いた・足した所に重なるだけの道具は、届いているとみなす
-            idle.retain(|i| self.misses(ctx.kernel(), first, shapes[*i]));
-            if detached.is_some() {
-                idle.extend(apart(ctx.kernel(), &shapes));
-                idle.sort_unstable();
-                idle.dedup();
-            }
-            if !idle.is_empty() {
-                let names = idle.iter().map(|i| short_name(ctx, ids[*i])).collect();
+            let missed = kmb_cad::reach::missed_tools(
+                ctx.kernel(),
+                self.operation,
+                first,
+                &shapes[1..],
+                idle,
+                detached.is_some(),
+            );
+            if !missed.is_empty() {
+                let names = missed
+                    .iter()
+                    .map(|i| short_name(ctx, self.tool[*i]))
+                    .collect();
                 kmb_core::add_warning_messages(&mut out, vec![tools_unreached(names)]);
             }
         }
@@ -114,45 +118,6 @@ impl Feature for BooleanFeature {
         }
         Ok(out)
     }
-}
-
-impl BooleanFeature {
-    /// 道具 `tool` が、元の対象 `target` に当てても形を変えないか。計算できなければ、外れたとは言わない。
-    fn misses(&self, kernel: &dyn Kernel, target: ShapeHandle, tool: ShapeHandle) -> bool {
-        self.operation
-            .boolean()
-            .and_then(|b| checked_boolean(kernel, b, target, tool).ok())
-            .is_some_and(|after| unchanged(kernel, target, after))
-    }
-}
-
-/// 対象(`shapes` の先頭)に、直にもほかの道具を通しても付いていない道具の番号。2 つを足した塊の数が
-/// 別々の塊の数の和より減れば、付いているとみなす。外形の箱が離れた組は、足さずに離れていると分かる。
-fn apart(kernel: &dyn Kernel, shapes: &[ShapeHandle]) -> Vec<usize> {
-    let measured: Option<Vec<_>> = shapes
-        .iter()
-        .map(|s| Some((kernel.bounds(*s).ok()?, kmb_cad::piece_count(kernel, *s)?)))
-        .collect();
-    let Some(measured) = measured else {
-        return Vec::new();
-    };
-    let joined = |i: usize, j: usize| {
-        let (((alo, ahi), na), ((blo, bhi), nb)) = (measured[i], measured[j]);
-        let near = (0..3).all(|k| alo[k] <= bhi[k] + 1e-6 && blo[k] <= ahi[k] + 1e-6);
-        // 足せない組は、付いているとみなす(確かでない道具を名指ししない)
-        near && checked_boolean(kernel, BooleanOp::Union, shapes[i], shapes[j])
-            .ok()
-            .and_then(|u| kmb_cad::piece_count(kernel, u))
-            .is_none_or(|n| n < na + nb)
-    };
-    let mut left: Vec<usize> = (1..shapes.len()).collect();
-    let mut next = vec![0];
-    while let Some(i) = next.pop() {
-        let (found, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|j| joined(i, *j));
-        next.extend(found);
-        left = rest;
-    }
-    left
 }
 
 /// 注意に並べるボディの名前。部品に入っていれば「部品/ボディ」(どの言語の文にも入れるので、名前だけ)。

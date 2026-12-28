@@ -14,6 +14,7 @@ mod point_ref;
 pub mod refind;
 pub use point_ref::{EndPoint, PointRef, point_choices, point_end_field};
 pub mod prism;
+pub mod reach;
 pub mod region_pick;
 pub mod regions;
 pub mod stop_at;
@@ -28,7 +29,7 @@ pub use face_profile::{
     FaceProfile, PlaneFaces, face_profile, face_profile_with_tolerance, face_profiles,
     face_profiles_with_tolerance,
 };
-pub use flush::{EXTENSIONS, extend_flush};
+pub use flush::{EXTENSIONS, FlushTarget, extend_flush};
 pub use inspect::{InspectCommands, MEASURE};
 pub use target::default_body;
 pub use visibility::SET_VISIBILITY;
@@ -934,11 +935,15 @@ fn apply_part(
                 return boolean(extrude(profile, *from, *to)?);
             };
             let faces = kernel.faces(t).map_err(kernel_err)?;
+            let flush = FlushTarget {
+                faces: &faces,
+                mesh: &|| kernel.mesh(t, 0.05).ok(),
+            };
             let mut last = None;
             let mut tried: Vec<(Profile, f64, f64)> = Vec::new();
             for ext in EXTENSIONS {
                 let from = if *through { from - ext * 10.0 } else { *from };
-                let adjusted = extend_flush(profile, from, *to, op, &faces, ext);
+                let adjusted = extend_flush(profile, from, *to, op, &flush, ext);
                 if tried.contains(&adjusted) {
                     break;
                 }
