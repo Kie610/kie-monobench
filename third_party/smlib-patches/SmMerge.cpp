@@ -8,6 +8,8 @@
 //   決め、一続きの全部を残すか消す。交わりの線が閉じていないと、中の面と外の面が一続きになり、立体が
 //   丸ごと残るか消えるかした形を成功として返す。残す面と消す面を決めた後で、決め方が場所によって
 //   食い違わないかを確かめ、食い違えば SM_ERR_BAD_INTERSECTIONS で止める(sm_KeepListsAreWrong)。
+//   交わりの線が 1 周まるごと足りないと、残りの線は閉じ、線の脇も合う。相手の外形の箱の外にある縁が
+//   相手の中として扱われていないかも見る(sm_AnyPointOutsideBoxDisagrees)。
 // 元の表記はこの下に変えずに続く。
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -2475,6 +2477,39 @@ static SmBoolean sm_AnyPointDisagrees
     }
   return FALSE ;
 }
+
+// 交わりの線でない縁の点のどれかが、相手の外形の箱からはっきり外にあるのに、相手の中の面として扱われている。
+// 交わりの線が 1 周まるごと足りないと、残りの線は閉じていて線のすぐ脇も合うので、上の確かめだけでは分からない。
+// 点と箱を比べるだけで安い。ごく細い面の縁は箱から 0.0002 mm ほど出ることがあるので、0.01 mm より外だけを見る
+static SmBoolean sm_AnyPointOutsideBoxDisagrees
+ (const SmBrep            * cpBrep,         // in : 調べる側
+  const SmBrep            * cpOther,        // in : 相手
+  const SmTArray<SmEdge*> & crCommonEdges,  // in : 調べる側の、交わりの線の辺
+  const sm_ObjectSet      & crKeepFaces,    // in : 調べる側の残す面
+  SmBoolean                 bKeepOutside)   // in : TRUE = 相手の外の面を残す
+{
+  SmExtent3d sBox ;
+  if(cpOther->CalculateBoundingBox(sBox) != SM_SUCCESS) { return FALSE ; }
+  const sm_ObjectSet sCommonEdges = sm_MakeSet(crCommonEdges) ;
+
+  SmTArray<SmEdge*> sEdges ;
+  cpBrep->GetEdges(sEdges) ;
+  SmTArray<SmFace*> sFaces ;
+  for(ULONG ii=0;ii<sEdges.GetSize();ii++)
+    {
+      SmPoint3d sPnt ;
+      if(   sCommonEdges.count(sEdges[ii])
+         || sEdges[ii]->GetCurve()->EvaluatePoint(sEdges[ii]->GetInterval().Evaluate(0.45678), sPnt) != SM_SUCCESS
+         || sBox.ContainsPoint3d(sPnt, 0.01))
+        { continue ; }
+      sEdges[ii]->GetFaces(sFaces) ;
+      for(ULONG jj=0;jj<sFaces.GetSize();jj++)
+        {
+          if((crKeepFaces.count(sFaces[jj]) ? TRUE : FALSE) != bKeepOutside) { return TRUE ; }
+        }
+    }
+  return FALSE ;
+}
 } // namespace
 
 /*******************************************************************//**
@@ -2502,6 +2537,10 @@ static SmBoolean sm_KeepListsAreWrong
   const sm_ObjectSet sKeepO = sm_MakeSet(crKeepOFaces) ;
   const SmBoolean bOutside  = sm_KeepWhenOutside(eOperation, FALSE) ;
   const SmBoolean bOutsideO = sm_KeepWhenOutside(eOperation, TRUE) ;
+
+  if(   sm_AnyPointOutsideBoxDisagrees(crTI.GetPrimaryBrep(), crTI.GetOtherBrep(), sEdges,  sKeep,  bOutside)
+     || sm_AnyPointOutsideBoxDisagrees(crTI.GetOtherBrep(), crTI.GetPrimaryBrep(), sOEdges, sKeepO, bOutsideO))
+    { return TRUE ; }
 
   if(   bLoopsClosed
      && !sm_AnySectorDisagrees(sEdges,  sOEdges, sKeep,  bOutside)
