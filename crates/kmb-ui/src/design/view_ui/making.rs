@@ -30,6 +30,25 @@ impl Workspace {
         front.then(|| h.choices[k].value.clone())
     }
 
+    /// 領域を選ぶ手順で、画面の点 `p` の下の面を明るくしないか。領域は奥行きによらず面より先に
+    /// 選ばれるので、領域の上では領域だけを、領域の外では押して選べる平らな面だけを明るくする。
+    pub(crate) fn dims_face_for_region(&mut self, rect: Rect, p: Pos2) -> bool {
+        let Some(h) = self
+            .cur
+            .gesture
+            .as_ref()
+            .and_then(|g| g.current())
+            .filter(|h| matches!(h.gesture, kmb_core::Gesture::Regions))
+        else {
+            return false;
+        };
+        if !h.faces || gesture::choice_at(h, &self.cur.camera, rect, p).is_some() {
+            return true;
+        }
+        view3d::pick_at(&self.cur.scene, &self.cur.camera, rect, p)
+            .is_some_and(|hit| !self.is_planar(&hit))
+    }
+
     pub(crate) fn gesture_events(&mut self, ev: &view3d::ViewEvents, rect: Rect) {
         // 辺を選ぶ手順: クリックした辺(面も受ける手順は面も)を足す・外す。足したら次の手順へ進む
         // (Ctrl を押していれば進まずに続けて足す。Enter で次へ)

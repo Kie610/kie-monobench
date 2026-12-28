@@ -446,6 +446,10 @@ fn value_ui(
                                 kmb_session::params::unit_mismatch(f.unit.as_ref(), q.dim).is_none()
                             })
                     });
+                    // 単位を補えば今の値と同じ字と、今この値で入れた字は、打ちかけに数えない
+                    let text = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+                    let pending = new.is_none() && typed_expr(ws, f, &cur, &text) != cur;
+                    note_typing(ui, key, pending);
                 }
                 // ▲▼ で 1 刻みずつ変えて、形の変わり方を見比べる
                 if let Some(v) = step_buttons(ui, f, &cur) {
@@ -1481,6 +1485,49 @@ pub(crate) fn expr_field_focus(
     expr_field_reserving(ui, key, current, focus, hint, 0.0, &|_| None)
 }
 
+/// 今キーボードのある式の欄と、打ちかけの字がまだ値に入っていないか。
+#[derive(Clone, Copy)]
+struct Typing {
+    key: egui::Id,
+    pending: bool,
+    pass: u64,
+}
+
+fn typing_id() -> egui::Id {
+    egui::Id::new("expr_field_typing")
+}
+
+fn note_typing(ui: &egui::Ui, key: egui::Id, pending: bool) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(typing_id(), Typing { key, pending, pass }));
+}
+
+impl Workspace {
+    /// 編集パネルの式の欄で打っている物(すぐ前の描画でキーボードのあった欄)。
+    fn panel_typing(&self, ctx: &egui::Context) -> Option<Typing> {
+        if !self.in_feature_panel() {
+            return None;
+        }
+        ctx.data(|d| d.get_temp::<Typing>(typing_id()))
+            .filter(|t| ctx.cumulative_pass_nr() <= t.pass + 2)
+    }
+
+    /// 編集パネルの欄に、まだ値に入っていない打ちかけの字があるか。
+    pub(crate) fn is_typing_in_panel(&self, ctx: &egui::Context) -> bool {
+        self.panel_typing(ctx).is_some_and(|t| t.pending)
+    }
+
+    /// 編集パネルの欄の字を捨てて、今の値を出し直させる。残すと、取り消した値がその字でまた入る。
+    /// まだ値に入っていない字を捨てたら真。
+    pub(crate) fn take_back_typing(&self, ctx: &egui::Context) -> bool {
+        let Some(t) = self.panel_typing(ctx) else {
+            return false;
+        };
+        ctx.data_mut(|d| d.remove::<String>(t.key));
+        t.pending
+    }
+}
+
 /// 3D のビューをクリックして面などを選んだ後も、打っていた欄 `key` に入力を戻す(10-26 k22)。
 /// クリックで欄から外れた時だけ印を付け、次の描画の [`take_refocus`] で欄へ戻す。
 fn keep_focus_over_view_clicks(ui: &egui::Ui, ws: &Workspace, key: egui::Id, focused: bool) {
@@ -1649,6 +1696,7 @@ fn expr_field_reserving(
         ui.data_mut(|d| d.insert_temp(enter_id(), true));
     }
     if r.has_focus() {
+        note_typing(ui, key, text != current);
         ui.data_mut(|d| d.insert_temp(key, text));
     } else {
         ui.data_mut(|d| d.remove::<String>(key));

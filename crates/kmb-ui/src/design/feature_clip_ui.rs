@@ -99,6 +99,7 @@ impl Workspace {
             .work
             .prepare(|d| kmb_session::edit::paste_features(d, &registry, &clip.entries, &tip));
         let (made, cleared) = (pasted.ids, pasted.cleared);
+        let before = self.cur.work.doc().undo_depth();
         if !self.apply(pasted.tx) {
             return Vec::new();
         }
@@ -108,6 +109,8 @@ impl Workspace {
         );
         if let Some(first) = made.first().copied() {
             self.open_edit(first);
+            // 貼った直後の取り消しは、貼ったこと自体を戻す
+            self.cur.undo_floor = before;
             self.cur.also = made[1..].to_vec();
             // 最初の選ぶ欄(行の並びの行の欄も含む)をクリックを受ける状態にする
             let key = self.cur.work.doc().data().feature(first).and_then(|f| {

@@ -21,6 +21,7 @@ frame-save = Save
 frame-save-tip = Save (Ctrl+S)
 frame-undo = Undo
 frame-undo-tip = Undo (Ctrl+Z)
+frame-undo-panel-start = Back to the values from when editing started. To undo earlier changes, finish editing with OK or Cancel
 frame-redo = Redo
 frame-redo-tip = Redo (Ctrl+Y)
 frame-undo-history = Undo History
