@@ -659,6 +659,38 @@ fn rim<'a>(regions: &[&'a Region]) -> Vec<&'a ProfileEdge> {
         .collect()
 }
 
+/// 外周をたどった区間の並び `chain` が、穴の触れる点で穴の縁へ回り込んでいれば、穴を別の輪に分ける。
+/// 1 本の輪のままだと、形状カーネルが穴の無い面を作ることがある。
+fn split_touching_holes(chain: Vec<ProfileEdge>) -> Vec<ProfileLoop> {
+    let whole = ProfileLoop { edges: chain };
+    if whole.signed_area() <= 0.0 {
+        return vec![whole];
+    }
+    let mut holes = Vec::new();
+    let mut open: Vec<ProfileEdge> = Vec::new();
+    for e in &whole.edges {
+        open.push(e.clone());
+        let at = e.to_point();
+        let near = |p: P2| (p[0] - at[0]).abs() < 1e-6 && (p[1] - at[1]).abs() < 1e-6;
+        // 最後の区間で始まりへ戻るのは外周が閉じる所
+        if let Some(k) = (1..open.len()).rev().find(|&k| near(open[k].from_point())) {
+            let part = ProfileLoop {
+                edges: open[k..].to_vec(),
+            };
+            if part.signed_area() < 0.0 {
+                open.truncate(k);
+                holes.push(part);
+            }
+        }
+    }
+    if holes.is_empty() {
+        return vec![whole];
+    }
+    let mut out = vec![ProfileLoop { edges: open }];
+    out.append(&mut holes);
+    out
+}
+
 /// 領域を合わせる。2 つの領域が共有する区間(同じ名前で向きが逆)は境なので消し、残りの区間を
 /// つないで輪郭にする。反時計回りの輪郭を外周、時計回りを穴とし、穴はいちばん小さな外周に入れる。
 pub fn merge_regions(regions: &[&Region]) -> Vec<Region> {
@@ -697,7 +729,7 @@ pub fn merge_regions(regions: &[&Region]) -> Vec<Region> {
             closed = close(edges[k].to_point(), start);
         }
         if closed {
-            loops.push(fuse_pieces(ProfileLoop { edges: chain }));
+            loops.extend(split_touching_holes(chain).into_iter().map(fuse_pieces));
         }
     }
     let polys: Vec<Vec<P2>> = loops.iter().map(|l| l.polyline()).collect();
@@ -716,10 +748,16 @@ pub fn merge_regions(regions: &[&Region]) -> Vec<Region> {
         })
         .collect();
     for i in (0..loops.len()).filter(|&i| areas[i] < 0.0) {
-        let probe = polys[i][0];
+        // 外周に触れる穴の点は外周の上にあることがあるので、3 点の多い方で決める
+        let n = polys[i].len();
+        let probes = [0, n / 3, 2 * n / 3].map(|k| polys[i][k]);
+        let holds = |o: usize| {
+            let inside = probes.iter().filter(|p| point_in_polygon(**p, &polys[o]));
+            inside.count() >= 2
+        };
         let parent = outers
             .iter()
-            .filter(|&&o| point_in_polygon(probe, &polys[o]))
+            .filter(|&&o| holds(o))
             .min_by(|&&a, &&b| areas[a].total_cmp(&areas[b]));
         if let Some(&p) = parent
             && let Some((_, r)) = out.iter_mut().find(|(k, _)| *k == p)

@@ -514,7 +514,11 @@ fn crossings(s: &Segment, t: &Segment) -> Vec<P2> {
             let k = (c[0] - a[0]) * u[0] + (c[1] - a[1]) * u[1];
             let foot = [a[0] + u[0] * k, a[1] + u[1] * k];
             let h = dist(foot, c);
-            if h <= r + EPS {
+            if (h - r).abs() < EPS && h > EPS {
+                // 接する所は 1 点にする。丸めの分だけ食い込むと、2 つの交点の間に細い切れ端ができる
+                let k = (1.0 + r / h) / 2.0;
+                out.push([c[0] + (foot[0] - c[0]) * k, c[1] + (foot[1] - c[1]) * k]);
+            } else if h <= r + EPS {
                 let w = (r * r - h * h).max(0.0).sqrt();
                 out.push([foot[0] + u[0] * w, foot[1] + u[1] * w]);
                 out.push([foot[0] - u[0] * w, foot[1] - u[1] * w]);
@@ -523,9 +527,18 @@ fn crossings(s: &Segment, t: &Segment) -> Vec<P2> {
         (Some((c1, r1, _)), Some((c2, r2, _))) => {
             let d = dist(c1, c2);
             if d > EPS && d <= r1 + r2 + EPS && d >= (r1 - r2).abs() - EPS {
+                let u = [(c2[0] - c1[0]) / d, (c2[1] - c1[1]) / d];
+                // 外と中のどちらから接する所も 1 点にする(2 つの円の上の点の真ん中)
+                let touch = [(r1, d - r2), (r1, d + r2), (-r1, d - r2)]
+                    .into_iter()
+                    .find(|(p, q)| (p - q).abs() < EPS);
+                if let Some((p, q)) = touch {
+                    let k = (p + q) / 2.0;
+                    out.push([c1[0] + u[0] * k, c1[1] + u[1] * k]);
+                    return out;
+                }
                 let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
                 let h = (r1 * r1 - a * a).max(0.0).sqrt();
-                let u = [(c2[0] - c1[0]) / d, (c2[1] - c1[1]) / d];
                 let m = [c1[0] + u[0] * a, c1[1] + u[1] * a];
                 out.push([m[0] - u[1] * h, m[1] + u[0] * h]);
                 out.push([m[0] + u[1] * h, m[1] - u[0] * h]);
@@ -624,6 +637,345 @@ fn same_outline(a: &ProfileLoop, b: &ProfileLoop) -> bool {
     near(a, b) && near(b, a)
 }
 
+/// 端どうしが `tol` より近くでつながって閉じた線の並び(区間の番号と、逆向きにたどるか)。頂点がどれも
+/// 2 本の線をつなぐ物だけを輪にする(枝分かれは見ない)。円は 1 本で 1 つの輪。
+fn closed_loops(segs: &[(EntityId, Segment)], tol: f64) -> Vec<Vec<(usize, bool)>> {
+    let mut out = Vec::new();
+    // 端の点(近い点は 1 つ)
+    let mut ends: Vec<P2> = Vec::new();
+    let mut at = |p: P2| match ends.iter().position(|q| dist(*q, p) < tol) {
+        Some(k) => k,
+        None => {
+            ends.push(p);
+            ends.len() - 1
+        }
+    };
+    let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+    for (i, (_, s)) in segs.iter().enumerate() {
+        if matches!(s, Segment::Circle { .. }) {
+            out.push(vec![(i, false)]);
+        } else {
+            edges.push((i, at(s.start_point()), at(s.end_point())));
+        }
+    }
+    let mut meet: Vec<Vec<usize>> = vec![Vec::new(); ends.len()];
+    for (k, &(_, a, b)) in edges.iter().enumerate() {
+        meet[a].push(k);
+        meet[b].push(k);
+    }
+    let mut used = vec![false; edges.len()];
+    for start in 0..edges.len() {
+        let v0 = edges[start].1;
+        let (mut e, mut v) = (start, v0);
+        let mut path = Vec::new();
+        let closed = loop {
+            if used[e] {
+                break false;
+            }
+            used[e] = true;
+            let (i, a, b) = edges[e];
+            path.push((i, a != v));
+            let next = if a == v { b } else { a };
+            if meet[next].len() != 2 {
+                break false;
+            }
+            if next == v0 {
+                break true;
+            }
+            let Some(&k) = meet[next].iter().find(|&&k| k != e) else {
+                break false;
+            };
+            (e, v) = (k, next);
+        };
+        if closed {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// たどる向きの折れ線(終わりの点は入れない)。
+fn walked(s: &Segment, back: bool) -> Vec<P2> {
+    let mut line = s.polyline(64);
+    if back {
+        line.push(s.end_point());
+        line.reverse();
+        line.pop();
+    }
+    line
+}
+
+/// 同じ輪郭を 2 度描いた閉じた輪([`same_outline`])の、落とす方の区間。名前が自然順で先の輪を残す。ほかの線が
+/// つながる輪は落とさない(両方につながっていれば、どちらも残す)。
+fn drawn_again(segs: &[(EntityId, Segment)], names: &[String]) -> Vec<bool> {
+    let mut drop = vec![false; segs.len()];
+    struct Loop {
+        members: Vec<usize>,
+        outline: ProfileLoop,
+        low: P2,
+        high: P2,
+        dropped: bool,
+    }
+    let mut loops: Vec<Loop> = closed_loops(segs, EPS)
+        .into_iter()
+        .map(|path| {
+            let edges: Vec<ProfileEdge> = path
+                .iter()
+                .map(|&(i, reversed)| ProfileEdge {
+                    curve: None,
+                    name: String::new(),
+                    segment: segs[i].1.clone(),
+                    reversed,
+                })
+                .collect();
+            let outline = ProfileLoop { edges };
+            let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for p in outline.polyline() {
+                for k in 0..2 {
+                    low[k] = low[k].min(p[k]);
+                    high[k] = high[k].max(p[k]);
+                }
+            }
+            let mut members: Vec<usize> = path.into_iter().map(|(i, _)| i).collect();
+            members.sort_unstable();
+            Loop {
+                members,
+                outline,
+                low,
+                high,
+                dropped: false,
+            }
+        })
+        .collect();
+    loops.sort_by_cached_key(|l| l.members.iter().map(|&i| natural_key(&names[i])).min());
+    // 箱の隅が離れていれば、同じ輪郭ではない(折れ線の粗さの分だけ広く見る)
+    let near_box = |a: &Loop, b: &Loop| {
+        let size = dist(a.low, a.high);
+        let tol = crate::ARC_TOLERANCE * 2.0 + size * 1e-2;
+        dist(a.low, b.low) < tol && dist(a.high, b.high) < tol
+    };
+    // `l` に、`l` と `other` のほかの線の端が乗っているか
+    let joined = |l: &Loop, other: &Loop| {
+        segs.iter().enumerate().any(|(i, (_, s))| {
+            !matches!(s, Segment::Circle { .. })
+                && l.members.binary_search(&i).is_err()
+                && other.members.binary_search(&i).is_err()
+                && [s.start_point(), s.end_point()]
+                    .into_iter()
+                    .any(|p| l.outline.edges.iter().any(|e| e.segment.distance(p) < JOIN))
+        })
+    };
+    for i in 0..loops.len() {
+        for j in i + 1..loops.len() {
+            if loops[i].dropped {
+                break;
+            }
+            if loops[j].dropped
+                || !near_box(&loops[i], &loops[j])
+                || !same_outline(&loops[i].outline, &loops[j].outline)
+            {
+                continue;
+            }
+            let gone = if !joined(&loops[j], &loops[i]) {
+                j
+            } else if !joined(&loops[i], &loops[j]) {
+                i
+            } else {
+                continue;
+            };
+            loops[gone].dropped = true;
+            for &m in &loops[gone].members {
+                drop[m] = true;
+            }
+        }
+    }
+    drop
+}
+
+/// 円弧 `s` の両端を `a`・`b` にした円弧。中心をいちばん近い所へ動かす。端どうしが近い大きな円弧の
+/// ように、端の動きより大きく形が変わる時は、中心と半径を変えずに範囲だけを合わせる。
+fn with_ends(s: &Segment, a: P2, b: P2) -> Segment {
+    let Some((c, r, Some((_, sweep)))) = circle_of(s) else {
+        return match s {
+            Segment::Line { .. } => Segment::Line { a, b },
+            _ => s.clone(),
+        };
+    };
+    let moved = dist(s.start_point(), a).max(dist(s.end_point(), b));
+    let around = |center: P2, radius: f64| {
+        let angle = |p: P2| (p[1] - center[1]).atan2(p[0] - center[0]);
+        let start = angle(a);
+        let turn = (angle(b) - start).rem_euclid(TAU);
+        // 元の中心角にいちばん近い回り方
+        let turn = if turn - sweep > std::f64::consts::PI {
+            turn - TAU
+        } else if sweep - turn > std::f64::consts::PI {
+            turn + TAU
+        } else {
+            turn
+        };
+        Segment::Arc {
+            center,
+            radius,
+            start,
+            end: start + turn,
+        }
+    };
+    let chord = sub(b, a);
+    let len2 = chord[0] * chord[0] + chord[1] * chord[1];
+    if len2 > 0.0 {
+        let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let k = ((c[0] - m[0]) * chord[0] + (c[1] - m[1]) * chord[1]) / len2;
+        let center = [c[0] - chord[0] * k, c[1] - chord[1] * k];
+        let fitted = around(center, dist(center, a));
+        if dist(middle(&fitted), middle(s)) <= 4.0 * moved && arc_length_ok(&fitted) {
+            return fitted;
+        }
+    }
+    around(c, r)
+}
+
+/// 円弧の中心角が 0 より大きく 1 周までか。
+fn arc_length_ok(s: &Segment) -> bool {
+    matches!(s, Segment::Arc { start, end, .. } if end > start && end - start <= TAU)
+}
+
+/// 円弧 `s` と `t` が重なる長さ(`t` の円の上で測る)。
+fn shared_length(s: &Segment, t: &Segment) -> f64 {
+    let (Some((_, _, sr)), Some((_, r, tr))) = (circle_of(s), circle_of(t)) else {
+        return 0.0;
+    };
+    let ((sa, sw), (ta, tw)) = (sr.unwrap_or((0.0, TAU)), tr.unwrap_or((0.0, TAU)));
+    if sw >= TAU || tw >= TAU {
+        return r * sw.min(tw);
+    }
+    // `s` の始まりを `t` の始まりから測り、1 周ずらした範囲とも重ねる
+    let o = (sa - ta).rem_euclid(TAU);
+    let part = |lo: f64| (tw.min(lo + sw) - lo.max(0.0)).max(0.0);
+    r * (part(o) + part(o - TAU))
+}
+
+/// 円弧 `s` を、ほぼ重なる長い方の `t` に乗せるか。円がどこでも近似の許容差より近くて一部が重なるか、
+/// 同じ側へ曲がる `s` の全体が `t` から近似の許容差より離れない時。
+fn lies_on(s: &Segment, t: &Segment) -> bool {
+    let (Some((c, r, range)), Some((d, q, _))) = (circle_of(s), circle_of(t)) else {
+        return false;
+    };
+    let tol = crate::ARC_TOLERANCE;
+    if dist(c, d) + (r - q).abs() < tol {
+        return shared_length(s, t) > tol;
+    }
+    let Some((start, sweep)) = range else {
+        return false;
+    };
+    // 中心から中心への向きと、その反対で、円の隔たりがいちばん大きくなる
+    let toward = (d[1] - c[1]).atan2(d[0] - c[0]);
+    let mid = middle(s);
+    dist(mid, d) > EPS
+        && (mid[0] - c[0]) * (mid[0] - d[0]) + (mid[1] - c[1]) * (mid[1] - d[1]) > 0.0
+        && [0.0, sweep / 2.0, sweep]
+            .into_iter()
+            .chain([toward, toward + TAU / 2.0].map(|a| (a - start).rem_euclid(TAU)))
+            .filter(|&o| o <= sweep)
+            .all(|o| t.distance(part(s, o, sweep.max(o)).start_point()) < tol)
+}
+
+/// ほぼ重なる円と円弧を、長い方の円に乗せる。端の点が動くので、そこにつながる線の端も動かす。乗せた後は
+/// ちょうど重なる区間になり、間に細い切れ端や薄い壁ができない。曲線を近づけた円弧(`spans`)は動かさない
+/// (短い円弧が、曲線の触れるだけの円に乗ってしまう)。
+fn seat_arcs(segs: &mut [(EntityId, Segment)], spans: &[Option<Span>], names: &[String]) {
+    let mut order: Vec<usize> = (0..segs.len())
+        .filter(|&i| spans[i].is_none() && circle_of(&segs[i].1).is_some())
+        .collect();
+    order.sort_by(|&a, &b| {
+        let len = |i: usize| segment_length(&segs[i].1);
+        len(b)
+            .total_cmp(&len(a))
+            .then_with(|| natural_key(&names[a]).cmp(&natural_key(&names[b])))
+    });
+    let mut seats: Vec<usize> = Vec::new();
+    // 乗せた円弧の端(乗せた先の番号と位置)。ほかの円弧の端が近ければ同じ点にし、間に短い切れ端を残さない
+    let mut posts: Vec<(usize, P2)> = Vec::new();
+    for i in order {
+        let s = segs[i].1.clone();
+        let Some(&seat) = seats.iter().find(|&&t| lies_on(&s, &segs[t].1)) else {
+            seats.push(i);
+            continue;
+        };
+        let t = segs[seat].1.clone();
+        let Some((center, radius, _)) = circle_of(&t) else {
+            continue;
+        };
+        if matches!(s, Segment::Circle { .. }) {
+            segs[i].1 = t;
+            continue;
+        }
+        if !matches!(t, Segment::Circle { .. }) {
+            posts.extend([(seat, t.start_point()), (seat, t.end_point())]);
+        }
+        let near = posts.clone();
+        // `t` の円の上のいちばん近い点。`t` に乗せた円弧や `t` の端が近ければその端
+        let onto = |p: P2| {
+            let post = near.iter().filter(|(k, _)| *k == seat).map(|(_, e)| *e);
+            let post = post.min_by(|a, b| dist(*a, p).total_cmp(&dist(*b, p)));
+            if let Some(e) = post.filter(|e| dist(*e, p) < crate::ARC_TOLERANCE) {
+                return e;
+            }
+            let far = dist(p, center);
+            let k = radius / far;
+            [
+                center[0] + (p[0] - center[0]) * k,
+                center[1] + (p[1] - center[1]) * k,
+            ]
+        };
+        let (a, b) = (s.start_point(), s.end_point());
+        let (na, nb) = (onto(a), onto(b));
+        posts.extend([(seat, na), (seat, nb)]);
+        if dist(a, na).max(dist(b, nb)) < 1e-9 && dist(middle(&s), onto(middle(&s))) < 1e-9 {
+            continue;
+        }
+        let angle = |p: P2| (p[1] - center[1]).atan2(p[0] - center[0]);
+        let sweep = segment_length(&s) / circle_of(&s).map_or(1.0, |(_, r, _)| r);
+        let turn = (angle(nb) - angle(na)).rem_euclid(TAU);
+        let turn = if sweep - turn > TAU / 2.0 {
+            turn + TAU
+        } else {
+            turn
+        };
+        if turn <= 0.0 || (turn - sweep).abs() > TAU / 4.0 {
+            seats.push(i);
+            continue;
+        }
+        segs[i].1 = Segment::Arc {
+            center,
+            radius,
+            start: angle(na),
+            end: angle(na) + turn,
+        };
+        for (k, (_, other)) in segs.iter_mut().enumerate() {
+            if k == i || k == seat || matches!(other, Segment::Circle { .. }) {
+                continue;
+            }
+            let carried = |p: P2| {
+                if dist(p, a) < JOIN {
+                    na
+                } else if dist(p, b) < JOIN {
+                    nb
+                } else if s.distance(p) < JOIN {
+                    onto(p)
+                } else {
+                    p
+                }
+            };
+            let (p, q) = (other.start_point(), other.end_point());
+            let (np, nq) = (carried(p), carried(q));
+            if np != p || nq != q {
+                *other = with_ends(other, np, nq);
+            }
+        }
+    }
+}
+
 /// 同じ 2 つの頂点をつなぎ、頂点をまとめる距離より離れない区間か。頂点が 1 つにまとまるので、間に
 /// 領域は作れない。別の区間として残すと同じ向きの半辺が 2 本になり、輪郭をたどる順が決まらない。
 fn same_piece(a: &Piece, b: &Piece) -> bool {
@@ -658,6 +1010,39 @@ fn leaving(s: &Segment, forward: bool) -> (f64, f64) {
         a = 0.0;
     }
     (a, curv)
+}
+
+/// 頂点に来る区間(向きの順。元の線の番号の並び)が、交わらずに触れるだけか。同じ線の 2 つの区間を 1 本と
+/// 見て、残りが 2 つならそれも 1 本と見る。組が決まらなければ `false`。
+fn meets_without_crossing(around: &[&[usize]]) -> bool {
+    let n = around.len();
+    let mut strand: Vec<Option<usize>> = vec![None; n];
+    let mut rest = Vec::new();
+    for i in 0..n {
+        let mates: Vec<usize> = (0..n)
+            .filter(|&j| j != i && around[i].iter().any(|s| around[j].contains(s)))
+            .collect();
+        match mates[..] {
+            [] => rest.push(i),
+            [j] => strand[i] = Some(i.min(j)),
+            _ => return false,
+        }
+    }
+    match rest[..] {
+        [] => {}
+        [i, j] => (strand[i], strand[j]) = (Some(i), Some(i)),
+        _ => return false,
+    }
+    // 1 周する間に、開いた物から順に閉じれば交わらない
+    let mut open = Vec::new();
+    for s in strand {
+        if open.last() == Some(&s) {
+            open.pop();
+        } else {
+            open.push(s);
+        }
+    }
+    open.is_empty()
 }
 
 /// 描いた閉じた輪(端どうしでつながって閉じた線の並びと円)と、成分の外まわりの入れ子。重なって交わる
@@ -698,89 +1083,26 @@ impl Nesting {
         let mut drawn = Vec::new();
         let mut loops: Vec<Vec<(Segment, bool)>> = Vec::new();
         let mut looped = vec![false; segs.len()];
-        // 端の点(近い点は 1 つ)
-        let mut ends: Vec<P2> = Vec::new();
-        let mut at = |p: P2| match ends.iter().position(|q| dist(*q, p) < JOIN) {
-            Some(k) => k,
-            None => {
-                ends.push(p);
-                ends.len() - 1
-            }
-        };
-        let mut edges: Vec<(usize, usize, usize)> = Vec::new();
-        for (i, (_, s)) in segs.iter().enumerate() {
-            if matches!(s, Segment::Circle { .. }) {
-                if let Some(c) = comp_of_seg[i] {
-                    let pts = s.polyline(64);
-                    drawn.push((pts.clone(), polygon_area(&pts).abs(), c));
-                    loops.push(vec![(s.clone(), false)]);
-                    looped[i] = true;
-                }
-            } else {
-                edges.push((i, at(s.start_point()), at(s.end_point())));
-            }
-        }
-        let mut deg = vec![0usize; ends.len()];
-        for &(_, a, b) in &edges {
-            deg[a] += 1;
-            deg[b] += 1;
-        }
-        // 頂点がどれも 2 本の線をつなぐ、つながりを 1 周たどれる物だけを輪にする(枝分かれは見ない)
-        let mut used = vec![false; edges.len()];
-        for start in 0..edges.len() {
-            if used[start] {
+        for path in closed_loops(segs, JOIN) {
+            let Some(c) = comp_of_seg[path[0].0] else {
+                continue;
+            };
+            let pts: Vec<P2> = path
+                .iter()
+                .flat_map(|&(i, back)| walked(&segs[i].1, back))
+                .collect();
+            if pts.len() < 3 || path.iter().any(|&(i, _)| comp_of_seg[i] != Some(c)) {
                 continue;
             }
-            let (first, v0, _) = edges[start];
-            let mut pts: Vec<P2> = Vec::new();
-            let mut members = Vec::new();
-            let mut path = Vec::new();
-            let (mut e, mut v) = (start, v0);
-            let closed = loop {
-                if used[e] {
-                    break false;
-                }
-                used[e] = true;
-                members.push(edges[e].0);
-                let (i, a, b) = edges[e];
-                let seg = &segs[i].1;
-                let mut line = seg.polyline(64);
-                path.push((seg.clone(), a != v));
-                let next = if a == v {
-                    b
-                } else {
-                    line.push(seg.end_point());
-                    line.reverse();
-                    line.pop();
-                    a
-                };
-                pts.extend(line);
-                if deg[next] != 2 {
-                    break false;
-                }
-                if next == v0 {
-                    break true;
-                }
-                let Some(k) = (0..edges.len())
-                    .find(|&k| k != e && (edges[k].1 == next || edges[k].2 == next))
-                else {
-                    break false;
-                };
-                (e, v) = (k, next);
-            };
-            let comp = comp_of_seg[first];
-            if closed
-                && let Some(c) = comp
-                && members.iter().all(|&m| comp_of_seg[m] == Some(c))
-                && pts.len() >= 3
-            {
-                let area = polygon_area(&pts).abs();
-                drawn.push((pts, area, c));
-                loops.push(path);
-                for m in members {
-                    looped[m] = true;
-                }
+            for &(i, _) in &path {
+                looped[i] = true;
             }
+            drawn.push((pts.clone(), polygon_area(&pts).abs(), c));
+            loops.push(
+                path.into_iter()
+                    .map(|(i, back)| (segs[i].1.clone(), back))
+                    .collect(),
+            );
         }
         Nesting {
             drawn,
@@ -903,15 +1225,14 @@ impl Arrangement {
     }
 
     /// 区間 `segs` と、区間ごとの元の曲線 `spans`(同じ数)から作る。
-    fn with_curves(segs: &[(EntityId, Segment)], spans: &[Option<Span>]) -> Arrangement {
-        let n = segs.len();
+    fn with_curves(all: &[(EntityId, Segment)], spans: &[Option<Span>]) -> Arrangement {
         // 区間の名前。1 つの要素が何区間にもなる(自由曲線の近似)なら、`e5.0`、`e5.1` と番号を付ける
         let mut count: HashMap<EntityId, usize> = HashMap::new();
-        for (id, _) in segs {
+        for (id, _) in all {
             *count.entry(*id).or_default() += 1;
         }
         let mut seen: HashMap<EntityId, usize> = HashMap::new();
-        let names: Vec<String> = segs
+        let names: Vec<String> = all
             .iter()
             .map(|(id, _)| {
                 if count[id] > 1 {
@@ -923,6 +1244,24 @@ impl Arrangement {
                 }
             })
             .collect();
+        // 2 度描いた輪は 1 つにし、ほぼ重なる円と円弧は同じ円に乗せてから、交点を探す
+        let again = drawn_again(all, &names);
+        let keep = |i: &usize| !again[*i];
+        let mut segs: Vec<(EntityId, Segment)> = (0..all.len())
+            .filter(keep)
+            .map(|i| all[i].clone())
+            .collect();
+        let spans: Vec<Option<Span>> = (0..all.len())
+            .filter(keep)
+            .map(|i| spans[i].clone())
+            .collect();
+        let names: Vec<String> = (0..all.len())
+            .filter(keep)
+            .map(|i| names[i].clone())
+            .collect();
+        seat_arcs(&mut segs, &spans, &names);
+        let segs = &segs[..];
+        let n = segs.len();
         // 交点と端点を、区間ごとの位置にする
         let mut cuts: Vec<Vec<P2>> = vec![Vec::new(); n];
         for (i, (_, s)) in segs.iter().enumerate() {
@@ -1158,13 +1497,15 @@ impl Arrangement {
             }
         }
 
-        // 端がまとめた頂点から離れた線分は、頂点どうしを結ぶ線分にする。離れたままだと、ほとんど重なる
+        // 端がまとめた頂点から離れた区間は、端を頂点に合わせる。離れたままだと、ほとんど重なる
         // 平行な 2 本が同じ頂点に来た時にどちらが左か決まらず、輪郭の区間どうしもつながらない
         for p in pieces.iter_mut().filter(|p| p.alive) {
-            if let (Segment::Line { a, b }, Some((va, vb))) = (&mut p.segment, p.ends)
-                && (dist(*a, verts[va]) > EPS || dist(*b, verts[vb]) > EPS)
-            {
-                (*a, *b) = (verts[va], verts[vb]);
+            if let Some((va, vb)) = p.ends {
+                let (a, b) = (verts[va], verts[vb]);
+                let off = dist(p.segment.start_point(), a).max(dist(p.segment.end_point(), b));
+                if off > EPS / 2.0 {
+                    p.segment = with_ends(&p.segment, a, b);
+                }
             }
         }
 
@@ -1356,23 +1697,67 @@ impl Arrangement {
                         .is_some_and(|p| nesting.between_loops(p, cycles[i].1, outside[i], cut))
             })
             .collect();
-        // 成分の入れ子の段(偶数の段を塗る)。外の成分と同じ輪郭を 2 度描いた成分は、段を増やさない。
-        // 穴の段の輪に挟まれた領域は穴の外と同じ段なので、その中の成分の段も 1 つ減る
-        let level = |mut comp: usize| {
-            let mut n = 0;
+        // 閉じた輪が点で触れ合うだけの成分。輪が交わらないので、線をまたぐたびに内と外が入れ替わる
+        let touching: std::collections::HashSet<usize> = {
+            let source = |name: &str| {
+                let at = |n: &str| names.iter().position(|m| m == n);
+                at(name).or_else(|| at(name.rsplit_once('.')?.0))
+            };
+            let from: Vec<Vec<usize>> = pieces
+                .iter()
+                .map(|p| p.sources.iter().filter_map(|s| source(s)).collect())
+                .collect();
+            let mut only: HashMap<usize, bool> = HashMap::new();
+            for (v, list) in out.iter().enumerate().filter(|(_, l)| l.len() > 2) {
+                let comp = root(&mut comp_of_vert, v);
+                let kinds: Vec<&[usize]> = list.iter().map(|h| &from[h / 2][..]).collect();
+                *only.entry(comp).or_insert(true) &= meets_without_crossing(&kinds);
+            }
+            only.into_iter()
+                .filter(|&(c, only)| {
+                    only && outer_of.get(&c).is_some_and(|&o| outside[o] == Some(true))
+                })
+                .map(|(c, _)| c)
+                .collect()
+        };
+        // 外の成分の無い、触れ合う輪に囲まれてどの輪の中でもない領域は、輪の中と同じに塗る
+        let gap: Vec<bool> = (0..cycles.len())
+            .map(|i| {
+                let alone = Region {
+                    outer: cycles[i].0.clone(),
+                    holes: Vec::new(),
+                };
+                let comp = cycles[i].1;
+                areas[i] > tiny
+                    && touching.contains(&comp)
+                    && !parent_of.contains_key(&comp)
+                    && interior_point(&alone)
+                        .is_some_and(|p| nesting.between_loops(p, comp, outside[i], cut))
+            })
+            .collect();
+        // 領域 `f` を塗るか。`base` は、その成分の輪の中を塗るか
+        let paint = |f: usize, base: bool| {
+            if touching.contains(&cycles[f].1) {
+                gap[f] || base == (outside[f] == Some(false))
+            } else {
+                between[f] || base
+            }
+        };
+        // 成分の輪の中を塗るか。塗る領域の中の成分は穴、塗らない領域の中の成分は島。外の成分と同じ
+        // 輪郭を 2 度描いた成分は、外の成分と同じに塗る
+        let base_of = |mut comp: usize| {
             let mut chain = Vec::new();
             while let Some(&f) = parent_of.get(&comp) {
                 chain.push((comp, f));
                 comp = cycles[f].1;
             }
+            let mut base = true;
             for (inner, f) in chain.into_iter().rev() {
                 let outer = cycles[f].1;
                 let twice = same_outline(&cycles[outer_of[&inner]].0, &cycles[outer_of[&outer]].0);
-                if !(twice || between[f] && n % 2 == 1) {
-                    n += 1;
-                }
+                base = if twice { base } else { !paint(f, base) };
             }
-            n
+            base
         };
         let mut out_faces: Vec<Face> = faces
             .into_iter()
@@ -1390,10 +1775,12 @@ impl Arrangement {
                 let mut holes: Vec<ProfileLoop> = it.map(|l| canonical_loop(l, false)).collect();
                 holes.sort_by_key(|h| h.edges.iter().map(|e| natural_key(&e.name)).min());
                 let region = Region { outer, holes };
+                let comp = cycles[i].1;
+                let alone = touching.contains(&comp) && !parent_of.contains_key(&comp);
                 let filled = interior_point(&region)
-                    .filter(|_| !between[i])
-                    .and_then(|p| nesting.filled(p, cycles[i].1))
-                    .unwrap_or_else(|| between[i] || level(cycles[i].1) % 2 == 0);
+                    .filter(|_| !between[i] && !alone)
+                    .and_then(|p| nesting.filled(p, comp))
+                    .unwrap_or_else(|| paint(i, base_of(comp)));
                 Face {
                     key,
                     region,
@@ -1412,6 +1799,8 @@ impl Arrangement {
         let mut unused: Vec<String> = Vec::new();
         let mut ids: Vec<EntityId> = segs.iter().map(|(id, _)| *id).collect();
         ids.dedup();
+        // 2 度描いた輪の線は、残した輪で使っている
+        ids.retain(|id| !again.iter().zip(all).any(|(a, (k, _))| *a && k == id));
         for id in ids {
             let name = format!("e{}", id.0);
             let used = pieces.iter().any(|p| {

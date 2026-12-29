@@ -1,5 +1,6 @@
 //! 確かめること: 接する円弧・長穴・1 点で接する穴・重なる輪・線の多い輪郭が、閉じた領域として拾える。
 //! ほぼ同じ線を 2 度描いても大きい方の領域が残り、触れ合う穴に挟まれた所は塗られたまま残る。
+//! 外形の縁に内側から接する穴は抜け、円とほぼ重なる円弧は細い領域を作らない。
 
 use super::*;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -371,4 +372,82 @@ fn a_hole_crossed_by_its_own_lines_is_not_taken_for_a_gap_between_holes() {
     plate.extend(rect(11, [-10.0, -5.0, 10.0, 5.0]));
     plate.push(line(20, [0.0, -5.0], [0.0, 5.0]));
     assert!(!painted(&plate, [-5.0, 0.0]) && !painted(&plate, [5.0, 0.0]));
+}
+
+#[test]
+fn a_hole_touching_the_rim_from_inside_is_not_filled() {
+    let frame = || rect(1, [0.0, 0.0, 40.0, 20.0]);
+    let with = |more: Vec<(EntityId, Segment)>| [frame(), more].concat();
+    let hole = with(vec![circle(11, [20.0, 15.0], 5.0)]);
+    assert!(!painted(&hole, [20.0, 15.0]) && painted(&hole, [5.0, 5.0]));
+    near(picked(&hole).0, 800.0 - 25.0 * PI);
+    // 穴の中の島は、穴の縁に接していても離れていても塗る
+    for y in [15.0, 17.0] {
+        let island = with(vec![
+            circle(11, [20.0, 15.0], 5.0),
+            circle(12, [20.0, y - 1.0], 2.0),
+        ]);
+        assert!(painted(&island, [20.0, y - 1.0]), "島 {y}");
+        assert!(!painted(&island, [16.5, 15.0]), "島のまわり {y}");
+    }
+    let corner = [[20.0, 20.0], [15.0, 15.0], [20.0, 10.0], [25.0, 15.0]];
+    let square = (0..4).map(|i| line(11 + i as u32, corner[i], corner[(i + 1) % 4]));
+    near(picked(&with(square.collect())).0, 750.0);
+    // どの向きで接しても抜ける
+    for i in 0..48 {
+        let a = TAU * f64::from(i) / 48.0 + 0.01;
+        let c = [15.0 * a.cos(), 15.0 * a.sin()];
+        let disc = [circle(1, [0.0, 0.0], 20.0), circle(2, c, 5.0)];
+        assert!(!painted(&disc, c), "向き {a}");
+        near(picked(&disc).0, 375.0 * PI);
+    }
+}
+
+#[test]
+fn shapes_that_only_touch_from_outside_stay_filled() {
+    let two = [
+        rect(1, [0.0, 0.0, 10.0, 10.0]),
+        rect(11, [10.0, 10.0, 20.0, 20.0]),
+    ];
+    near(picked(&two.concat()).0, 200.0);
+    let discs = [circle(1, [0.0, 0.0], 5.0), circle(2, [10.0, 0.0], 5.0)];
+    near(picked(&discs).0, 50.0 * PI);
+    // 縁を共有する四角は仕切られた 2 つの領域で、どちらも塗る
+    let shared = [
+        rect(1, [0.0, 0.0, 40.0, 20.0]),
+        rect(11, [15.0, 10.0, 25.0, 20.0]),
+    ];
+    near(picked(&shared.concat()).0, 800.0);
+}
+
+#[test]
+fn an_arc_nearly_on_a_circle_makes_no_thin_region() {
+    let closed = |id: u32, c: P2, r: f64| {
+        let at = |t: f64| [c[0] + r * t.cos(), c[1] + r * t.sin()];
+        [arc(id, c, r, 0.2, 2.5), line(id + 1, at(2.5), at(0.2))]
+    };
+    for g in [1e-6, 1e-5, 1.3e-5, 1e-4, 1e-3] {
+        for (what, more, faces) in [
+            ("円弧だけ", vec![arc(2, [0.0, 0.0], 10.0 - g, 0.2, 1.8)], 1),
+            ("小さい D 形", closed(2, [0.0, 0.0], 10.0 - g).to_vec(), 2),
+            ("大きい D 形", closed(2, [0.0, 0.0], 10.0 + g).to_vec(), 2),
+            (
+                "ずれた D 形",
+                closed(2, [g / 2.0, -g / 2.0], 10.0).to_vec(),
+                2,
+            ),
+        ] {
+            let segs = [vec![circle(1, [0.0, 0.0], 10.0)], more].concat();
+            let a = Arrangement::new(&segs);
+            assert_eq!(a.faces.len(), faces, "{what} {g:e}");
+            assert!(a.faces.iter().all(|f| f.filled), "{what} {g:e}");
+            near(picked(&segs).0, 100.0 * PI);
+        }
+    }
+    // 近似の許容差より離れた物は、描いたとおりの薄い壁
+    let wall = [
+        vec![circle(1, [0.0, 0.0], 10.0)],
+        closed(2, [0.0, 0.0], 9.95).to_vec(),
+    ];
+    assert!(!painted(&wall.concat(), [0.0, 9.0]));
 }
