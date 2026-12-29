@@ -6,7 +6,9 @@
 //! `#0` … が付く)。加工はこの名前で、部品の縦の穴のうちどれがその穴の機能のものかを見分ける
 //! ([`hole_face`])。
 
-use kmb_core::{FeatureId, Payload};
+use crate::body_move::{carried, moved_cylinder};
+use kmb_core::kernel::{Matrix4, P3, Plane};
+use kmb_core::{Context, FeatureId, InputRef, Payload, Value};
 use serde::{Deserialize, Serialize};
 
 /// 穴の情報を入れる出力の名前。
@@ -47,8 +49,11 @@ pub struct HoleInfo {
     pub thread_depth: Option<f64>,
     /// 穴の径
     pub diameter: f64,
-    /// 穴の数(点の数)
+    /// 穴の数(同じ位置に重なった点は 1 つと数える)
     pub count: usize,
+    /// 穴の軸の向き(長さ 1。大きさを変えたボディで、径と深さの倍率を分けるのに使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<P3>,
     /// ザグリの径と深さ(ザグリの穴だけ)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counterbore: Option<(f64, f64)>,
@@ -59,6 +64,35 @@ pub struct HoleInfo {
 
 impl Payload for HoleInfo {
     const TYPE: &'static str = "hole.info@1";
+}
+
+impl HoleInfo {
+    /// ボディと一緒に行列 `m` で動かした穴の情報。大きさが変われば寸法を同じ倍率で変え、規格の呼びの
+    /// 穴ではなくなるので、径だけの穴にする。穴が円でなくなれば `None`。軸の向きの無い情報は変えない。
+    pub fn moved(&self, m: &Matrix4) -> Option<HoleInfo> {
+        let mut h = self.clone();
+        let Some(axis) = self.axis else {
+            return Some(h);
+        };
+        let c = moved_cylinder(m, axis, Plane::from_point_normal([0.0; 3], axis).x_axis)?;
+        h.axis = Some(c.axis);
+        let same = |v: f64| (v - 1.0).abs() < 1e-9;
+        if same(c.radial) && same(c.along) {
+            return Some(h);
+        }
+        h.tap = Tap::Simple;
+        h.size = None;
+        h.thread_depth = None;
+        h.diameter *= c.radial;
+        h.counterbore = h
+            .counterbore
+            .map(|(d, deep)| (d * c.radial, deep * c.along));
+        h.countersink = h.countersink.map(|(d, angle)| {
+            let half = ((angle / 2.0).tan() * c.radial / c.along).atan();
+            (d * c.radial, 2.0 * half)
+        });
+        Some(h)
+    }
 }
 
 /// 穴のどの部分を削るか。
@@ -115,6 +149,55 @@ pub fn hole_face(face: &str, hole: FeatureId) -> Option<(u32, HolePart)> {
     };
     let n: u32 = num.strip_prefix('p')?.parse().ok()?;
     Some((n, part))
+}
+
+/// 機能が読むボディの上での、穴の機能 1 つ。
+pub struct HoleAt {
+    /// そのボディに穴の面があるか(面の名前で見る)
+    pub present: bool,
+    /// そのボディでの寸法。穴を開けた後に大きさを変えて、円でなくなっていれば `None`
+    pub info: Option<HoleInfo>,
+}
+
+/// 穴の機能 `hole` の情報 `info` を、機能 `reader` が読むボディ `body`(その手前での最新の形)で見る。
+pub fn hole_at(
+    cx: &Context<'_>,
+    hole: FeatureId,
+    info: HoleInfo,
+    reader: FeatureId,
+    body: FeatureId,
+) -> HoleAt {
+    let slot = |feature| InputRef::Output {
+        feature,
+        slot: "body".into(),
+    };
+    let shape = |input: &InputRef| match input {
+        InputRef::Output { feature, slot } => match cx.output(*feature, slot)? {
+            Value::Shape(h) => Some(*h),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(to) = shape(&cx.report.bodies.resolve(reader, &slot(body))) else {
+        return HoleAt {
+            present: false,
+            info: Some(info),
+        };
+    };
+    let prefix = face_prefix(hole);
+    let present = cx
+        .kernel
+        .faces(to)
+        .is_ok_and(|fs| fs.iter().any(|f| f.name.starts_with(&prefix)));
+    let root = kmb_core::body_root(cx.data, cx.registry, hole);
+    let moved = shape(&slot(hole)).and_then(|from| carried(cx, root, from, to));
+    HoleAt {
+        present,
+        info: match moved {
+            Some(m) => info.moved(&m),
+            None => Some(info),
+        },
+    }
 }
 
 #[cfg(test)]

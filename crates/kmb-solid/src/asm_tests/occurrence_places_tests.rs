@@ -507,7 +507,8 @@ fn thread_xs(t: &Bench) -> std::collections::BTreeMap<FeatureId, Vec<f64>> {
         .collect();
     let sources: Vec<kmb_interchange::MarkSource<'_>> =
         marks.iter().map(|(r, h, m)| (*r, *h, m)).collect();
-    kmb_interchange::marks_by_body(&*t.k, &shown, &sources)
+    let cx = kmb_core::Context::new(data, &t.report, &t.reg, &t.k);
+    kmb_interchange::marks_by_body(&cx, &shown, &sources)
         .into_iter()
         .map(|(last, m)| {
             let mut xs: Vec<f64> = m.iter().map(|k| k.start[0]).collect();

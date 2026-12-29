@@ -16,7 +16,8 @@ use crate::holes::{self, Need, PlannedOp};
 use crate::{DRILL, Drill};
 use kmb_cam_setup::{OpBase, SETUP, Setup};
 use kmb_cam_tool::{TOOLS, TOOLS_V1, ToolKind, ToolLibrary};
-use kmb_core::{Action, Context, Edit, Extension, FeatureId, Outcome, Payload, Place, Value};
+use kmb_core::{Action, Context, Edit, Extension, FeatureId, Outcome, Payload, Place};
+use kmb_interchange::hole::HoleAt;
 use kmb_interchange::{HOLE_OUTPUT, HoleInfo, HolePart};
 use std::sync::Arc;
 
@@ -74,22 +75,19 @@ fn hole_features(cx: &Context<'_>) -> Vec<(FeatureId, HoleInfo)> {
         .collect()
 }
 
-/// 穴の機能をセットアップのボディが持っているか(面の名前で見る)。
-fn in_body(cx: &Context<'_>, setup: FeatureId, hole: FeatureId) -> bool {
-    let Some(s) = cx
+/// 穴の機能 `hole` が、セットアップの読むボディにあるかと、そこでの寸法。
+fn hole_at(cx: &Context<'_>, setup: FeatureId, hole: FeatureId, info: HoleInfo) -> HoleAt {
+    match cx
         .data
         .feature(setup)
         .and_then(|f| serde_json::from_value::<Setup>(f.data.clone()).ok())
-    else {
-        return false;
-    };
-    let Some(Value::Shape(h)) = cx.output(s.body, "body") else {
-        return false;
-    };
-    let prefix = kmb_interchange::hole::face_prefix(hole);
-    cx.kernel
-        .faces(*h)
-        .is_ok_and(|fs| fs.iter().any(|f| f.name.starts_with(&prefix)))
+    {
+        Some(s) => kmb_interchange::hole::hole_at(cx, hole, info, setup, s.body),
+        None => HoleAt {
+            present: false,
+            info: Some(info),
+        },
+    }
 }
 
 /// 削る順の段: ザグリ、もみつけ、穴、皿。
@@ -109,12 +107,25 @@ struct Group {
     ops: Vec<PlannedOp>,
 }
 
-fn groups(cx: &Context<'_>, lib: &ToolLibrary, only: &dyn Fn(FeatureId) -> bool) -> Vec<Group> {
+/// 穴の機能のまとまりと、円でなくなって穴あけで削れない穴の機能。`check_body` なら、セットアップの
+/// ボディにある穴だけを見る。
+fn groups(
+    cx: &Context<'_>,
+    lib: &ToolLibrary,
+    setup: FeatureId,
+    check_body: bool,
+) -> (Vec<Group>, Vec<FeatureId>) {
     let mut out: Vec<Group> = Vec::new();
+    let mut oval = Vec::new();
     for (id, h) in hole_features(cx) {
-        if !only(id) {
+        let at = hole_at(cx, setup, id, h);
+        if check_body && !at.present {
             continue;
         }
+        let Some(h) = at.info else {
+            oval.push(id);
+            continue;
+        };
         let plan = holes::plan(&h, lib);
         if let Some(g) = out
             .iter_mut()
@@ -129,7 +140,7 @@ fn groups(cx: &Context<'_>, lib: &ToolLibrary, only: &dyn Fn(FeatureId) -> bool)
             });
         }
     }
-    out
+    (out, oval)
 }
 
 /// セットアップの穴あけのうち、穴の機能 `hole` の部分 `part`(V ならもみつけ)を削るもの。
@@ -160,18 +171,22 @@ fn covering(
 struct Proposal {
     edits: Vec<Edit>,
     needs: Vec<Need>,
+    /// 円でなくなって穴あけで削れない穴の機能の名前
+    oval: Vec<String>,
 }
 
 fn propose(cx: &Context<'_>, setup: FeatureId, tools: FeatureId, check_body: bool) -> Proposal {
     let mut p = Proposal {
         edits: vec![],
         needs: vec![],
+        oval: vec![],
     };
     let Some(lib) = library(cx, tools) else {
         return p;
     };
-    let only = |id: FeatureId| !check_body || in_body(cx, setup, id);
-    let gs = groups(cx, &lib, &only);
+    let (gs, oval) = groups(cx, &lib, setup, check_body);
+    let name = |id: &FeatureId| cx.data.feature(*id).map(|f| f.name.clone());
+    p.oval = oval.iter().filter_map(name).collect();
     let mut steps: Vec<(u8, usize, usize)> = Vec::new();
     for (gi, g) in gs.iter().enumerate() {
         for (oi, op) in g.ops.iter().enumerate() {
@@ -368,7 +383,12 @@ fn run(id: &str, cx: &Context<'_>) -> Option<Result<Outcome, kmb_core::Problem>>
             HOLE_OPS => {
                 let p = propose(cx, setup, tools, true);
                 if p.edits.is_empty() {
-                    return Err(if p.needs.is_empty() {
+                    return Err(if !p.oval.is_empty() {
+                        format!(
+                            "{} は、ボディの X・Y・Z の尺度が違うため円でなくなり、穴あけでは削れません",
+                            p.oval.join("・")
+                        )
+                    } else if p.needs.is_empty() {
                         "穴の加工はもう揃っています(穴の機能を足すか直してから押す)".into()
                     } else {
                         format!(

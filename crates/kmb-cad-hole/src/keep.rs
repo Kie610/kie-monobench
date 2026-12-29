@@ -57,7 +57,7 @@ pub fn keep_threads_elsewhere(
     let kernel = cx.kernel.as_ref();
     let mut edits = Vec::new();
     for m in made.iter().filter(|m| leaving.contains(&m.root)) {
-        let seen = marks_by_body(kernel, &shown, &[(m.root, m.body, &m.marks)]);
+        let seen = marks_by_body(cx, &shown, &[(m.root, m.body, &m.marks)]);
         let staying = || {
             shown
                 .iter()
@@ -110,7 +110,9 @@ fn thread_of<'a>(
             && near(o.pitch, mark.pitch)
             && near(o.length, mark.length)
     };
-    thread(m.feature).or_else(|| {
+    // 付けた後に大きさを変えた面には、同じ呼びのねじは付け直せない
+    let own = thread(m.feature).filter(|_| m.marks.marks.iter().any(same));
+    own.or_else(|| {
         made.iter()
             .filter(|o| o.marks.marks.iter().any(same))
             .find_map(|o| thread(o.feature))

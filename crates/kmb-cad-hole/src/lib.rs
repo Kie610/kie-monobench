@@ -602,6 +602,9 @@ fn revolved(parts: &[shape::Part], center: k::P3, x: k::P3, n: k::P3) -> Recipe 
     }
 }
 
+/// 同じ位置とみなす点の隔たり(mm)。形状カーネルが点を同じとみなす許容差と同じ
+const SAME_POINT: f64 = 1e-6;
+
 /// 穴の道具の作り方。部品が 1 つ(まっすぐな穴)なら押し出しそのもの。
 fn recipe(
     s: &Section,
@@ -724,12 +727,22 @@ impl Feature for Hole {
                     .into(),
             ));
         }
-        let mut centers = Vec::new();
+        let mut centers: Vec<(&PointId, k::P2)> = Vec::new();
+        let mut stacked = 0;
         for p in points {
             let c = sol.points.get(p).ok_or_else(|| {
                 EvalError::InvalidData(format!("穴の位置の点 {p} がスケッチにありません"))
             })?;
-            centers.push((p, if flip { [c[0], -c[1]] } else { *c }));
+            let c = if flip { [c[0], -c[1]] } else { *c };
+            // 同じ位置の点は 1 つの穴にする。並びの先の点を残し、面の名前(点の番号から作る)を変えない
+            if centers
+                .iter()
+                .any(|(_, o)| (o[0] - c[0]).hypot(o[1] - c[1]) <= SAME_POINT)
+            {
+                stacked += 1;
+            } else {
+                centers.push((p, c));
+            }
         }
         let (depth, stop, thread_limit) = match &self.depth {
             _ if self.extent == HoleExtent::ToFace => {
@@ -777,6 +790,10 @@ impl Feature for Hole {
             .get("recipe")
             .and_then(Recipe::from_value)
             .and_then(|r| self.info(&r, thread_depth))
+            .map(|i| kmb_interchange::HoleInfo {
+                axis: Some(k::scale(k::normalize(plane.normal()), -1.0)),
+                ..i
+            })
         {
             out.insert(
                 kmb_interchange::HOLE_OUTPUT.into(),
@@ -873,6 +890,14 @@ impl Feature for Hole {
                 )
             };
             kmb_core::add_warnings(&mut out, vec![warning]);
+        }
+        if stacked > 0 {
+            kmb_core::add_warnings(
+                &mut out,
+                vec![format!(
+                    "同じ位置に重なった点が {stacked} つ余分にあります。重なった点は 1 つの穴として開けました"
+                )],
+            );
         }
         Ok(out)
     }

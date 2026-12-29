@@ -893,3 +893,146 @@ fn a_hole_that_changes_the_number_of_pieces_warns() {
     let w = warnings(&mut doc);
     assert!(w.iter().any(|w| w.contains("丸ごと")), "{w:?}");
 }
+
+/// 板の上の面の同じ所 (15, 10) に、一致の拘束で重ねた単独の点を `n` 個描き、点を選ばずに穴をあける
+/// 文書と、その点の番号。
+fn stacked_points(n: usize, hole: &dyn Fn(Hole) -> Hole) -> (Document, Vec<u32>) {
+    let mut b = DocBuilder::new();
+    let s = rect_sketch(&mut b, SketchPlane::Xy, 0.0, 0.0, 30.0, 20.0);
+    let plate = b.feature(
+        EXTRUDE,
+        "板",
+        Extrude {
+            profile: Some(s),
+            distance: "10 mm".into(),
+            ..Default::default()
+        },
+    );
+    let mut s = SketchBuilder::new(SketchPlane::face(plate, format!("f{}:end", plate.0)));
+    let o = s.fixed_point(0.0, 0.0);
+    let first = s.point_from(o, "15 mm", "10 mm", [15.0, 10.0]);
+    let mut ids = vec![first.0];
+    for i in 1..n {
+        let p = s.point(15.0 + i as f64, 10.5);
+        s.constrain(kmb_sketch::ConstraintKind::Coincident { a: first, b: p });
+        ids.push(p.0);
+    }
+    let points = b.feature(kmb_sketch::SKETCH, "穴の位置", s.build());
+    b.feature(HOLE, "穴", hole(Hole::new(plate, points)));
+    (b.finish("重なった点の穴"), ids)
+}
+
+/// 確かめること: 一致の拘束で重なった点に置いた穴は、体積・穴の数・ねじの印の数・壁の面が 1 つの点の
+/// 時と同じになり、壁の名前は並びの先の点から付き、重なった点の数を注意で知らせる。
+#[test]
+fn a_hole_on_stacked_points_is_one_hole() {
+    use kmb_core::Payload;
+    let k = TestKernel::new();
+    let through = |h: Hole| Hole {
+        diameter: "5 mm".into(),
+        ..h
+    };
+    let blind = |h: Hole| Hole {
+        depth: Some("6 mm".into()),
+        ..through(h)
+    };
+    let counterbore = |h: Hole| Hole {
+        kind: HoleKind::Counterbore,
+        counterbore_diameter: Some("9 mm".into()),
+        counterbore_depth: Some("3 mm".into()),
+        ..through(h)
+    };
+    let countersink = |h: Hole| Hole {
+        kind: HoleKind::Countersink,
+        countersink_diameter: Some("9 mm".into()),
+        ..through(h)
+    };
+    let tapped = |h: Hole| Hole {
+        tap: Tap::Tapped,
+        size: Some("M6".into()),
+        ..h
+    };
+    let modeled = |h: Hole| Hole {
+        form: kmb_cad_hole::thread::Form::Modeled,
+        ..tapped(h)
+    };
+    let result = |n: usize, hole: &dyn Fn(Hole) -> Hole| {
+        let (mut doc, ids) = stacked_points(n, hole);
+        let report = doc.recompute(&registry(), &*k);
+        let outputs = match &report.features.last().unwrap().status {
+            FeatureStatus::Ok { outputs, .. } => outputs.clone(),
+            s => panic!("{n} 点: {s:?}"),
+        };
+        let kmb_core::Value::Shape(body) = outputs["body"] else {
+            panic!("ボディ");
+        };
+        let count = kmb_interchange::HoleInfo::from_value(&outputs[kmb_interchange::HOLE_OUTPUT])
+            .unwrap()
+            .count;
+        let marks = outputs
+            .get(kmb_interchange::THREAD_MARKS_OUTPUT)
+            .and_then(kmb_interchange::ThreadMarks::from_value)
+            .map_or(0, |m| m.marks.len());
+        let mut faces = k.face_names(body).unwrap();
+        faces.sort();
+        let warnings = kmb_core::warnings_of(&outputs);
+        (k.volume(body).unwrap(), count, marks, faces, warnings, ids)
+    };
+    let kinds: [(&str, &dyn Fn(Hole) -> Hole); 6] = [
+        ("貫通", &through),
+        ("止まり", &blind),
+        ("ザグリ", &counterbore),
+        ("皿", &countersink),
+        ("ねじ穴", &tapped),
+        ("山を作るねじ穴", &modeled),
+    ];
+    for (name, hole) in kinds {
+        // truck は円すい・ねじ山とのブーリアンが安定しないので、SMLib だけで見る
+        if k.is_truck() && ["皿", "山を作るねじ穴"].contains(&name) {
+            continue;
+        }
+        let one = result(1, hole);
+        let three = result(3, hole);
+        assert!((one.0 - three.0).abs() < 1e-6, "{name}: {one:?} {three:?}");
+        assert_eq!((one.1, one.2), (three.1, three.2), "{name}: {three:?}");
+        assert_eq!(one.1, 1, "{name}");
+        // 番号の並びは 1 点の時と同じなので、面の名前がそのまま比べられる
+        assert_eq!(one.5[0], three.5[0]);
+        assert_eq!(one.3, three.3, "{name}");
+        let told = |w: &[String]| w.iter().any(|w| w.contains("重なった点"));
+        assert!(told(&three.4) && !told(&one.4), "{name}: {three:?}");
+    }
+}
+
+/// 確かめること: 少しでも離れた点は別の穴のまま。選んだ点に同じ番号が 2 度あっても 1 つの穴になる。
+#[test]
+fn only_points_at_the_same_place_are_joined_into_one_hole() {
+    let k = TestKernel::new();
+    let hole = |t, s, points: Vec<kmb_core::PointId>| Hole {
+        points,
+        diameter: "2 mm".into(),
+        ..Hole::new(t, s)
+    };
+    let count = |doc: &mut Document| {
+        let report = doc.recompute(&registry(), &*k);
+        let FeatureStatus::Ok { outputs, .. } = &report.features.last().unwrap().status else {
+            return None;
+        };
+        <kmb_interchange::HoleInfo as kmb_core::Payload>::from_value(
+            &outputs[kmb_interchange::HOLE_OUTPUT],
+        )
+        .map(|i| i.count)
+    };
+    let mut apart = plate_with_hole(&[[10.0, 10.0], [13.0, 10.0]], hole, false);
+    assert_eq!(count(&mut apart), Some(2));
+    // 0.01 mm だけ離れた 2 点は、カーネルが足し合わせられずに誤りになっても、黙って 1 つにはしない
+    let mut near = plate_with_hole(&[[10.0, 10.0], [10.01, 10.0]], hole, false);
+    assert_ne!(count(&mut near), Some(1));
+    let mut twice = plate_with_hole(
+        &[[10.0, 10.0]],
+        |t, s, p| hole(t, s, vec![p[0], p[0]]),
+        false,
+    );
+    assert_eq!(count(&mut twice), Some(1));
+    assert!(close(removed(&mut twice, &k), cyl(1.0, 10.0), 1e-2));
+}
