@@ -2729,7 +2729,7 @@ mod extrude_fallback_tests {
             ],
         };
         let _g = ffi::lock().unwrap();
-        let b = extrude_regions_one_by_one(&profile, 0.0, 5.0).unwrap();
+        let b = extrude_regions_one_by_one(&profile, 0.0, 5.0, false).unwrap();
         let (manifold, solids, voids) = b.check().unwrap();
         assert!(
             manifold && solids == 1 && voids == 0,

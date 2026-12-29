@@ -282,8 +282,11 @@ fn a_hole_just_off_the_rim_or_over_it_is_unchanged() {
     }
 }
 
+/// 描き方の名前と、スケッチに描く手順。
+type Drawing = (&'static str, Box<dyn Fn(&mut SketchBuilder)>);
+
 /// 直径 20 mm の円に、`g` だけずれた円弧を重ねる描き方。
-fn nearly_the_same_circle(g: f64) -> Vec<(&'static str, Box<dyn Fn(&mut SketchBuilder)>)> {
+fn nearly_the_same_circle(g: f64) -> Vec<Drawing> {
     let whole = |s: &mut SketchBuilder| circle(s, 0.0, 0.0, 10.0);
     let with_chord = move |s: &mut SketchBuilder, c: [f64; 2], r: f64| {
         let [p, q] = arc(s, c, r, 0.2, 2.5);
