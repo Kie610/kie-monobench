@@ -25,6 +25,9 @@ pub struct BodyMass {
     pub props: Option<MassProps>,
     #[serde(flatten)]
     pub sheet: Option<SheetFacts>,
+    /// 測れなかった理由。この時、体積・質量などの測定値は無い
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// 付けた物理材料
     #[serde(skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,

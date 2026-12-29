@@ -1,8 +1,9 @@
 //! 幾つもの道具をまとめて切り取り・結合した時に、対象に届いていない道具を見分ける。
-//! ブーリアン(道具のボディごと)と押し出し(押し出した形の塊ごと)が使う。
+//! ブーリアン(道具のボディごと)と、押し出し・回転(作った形の塊ごと)が使う。
 
-use crate::{Operation, checked_boolean, piece_count, unchanged};
-use kmb_core::{BooleanOp, Kernel, ShapeHandle};
+use crate::{Operation, Recipe, checked_boolean, piece_count, unchanged};
+use kmb_core::kernel::P3;
+use kmb_core::{BooleanOp, Kernel, Mesh, ShapeHandle, WarningArg, WarningMessage};
 
 /// 道具 `tools` のうち、元の対象 `target` に届いていない物の番号(小さい順)。
 ///
@@ -64,4 +65,90 @@ fn apart(kernel: &dyn Kernel, target: ShapeHandle, tools: &[ShapeHandle]) -> Vec
         left = rest;
     }
     left.into_iter().map(|i| i - 1).collect()
+}
+
+/// まとめて作った `count` 個の塊のうち、対象 `before` に届いていない塊の数。塊が 1 つの時と、結合・
+/// 切り取りでない時は 0。塊の形を作れず確かめられない時は `None`。
+///
+/// - `detached`: 結合した後に離れた塊が残ったか([`crate::detached_join`])
+/// - `surely(i, 網)`: 塊 `i` が対象の形を変えると、対象の網を見るだけで言い切れるか([`point_changes`])。
+///   言い切れた塊は、1 つずつ当てるブーリアンを省く
+/// - `tool(i)`: 塊 `i` だけの形
+pub fn missed_lumps(
+    kernel: &dyn Kernel,
+    op: Operation,
+    before: ShapeHandle,
+    count: usize,
+    detached: bool,
+    surely: impl Fn(usize, &Mesh) -> bool,
+    tool: impl Fn(usize) -> Option<ShapeHandle>,
+) -> Option<usize> {
+    if count < 2 || !matches!(op, Operation::Join | Operation::Cut) {
+        return Some(0);
+    }
+    let doubtful: Vec<usize> = match kernel.mesh(before, 0.05) {
+        Ok(mesh) => (0..count).filter(|i| !surely(*i, &mesh)).collect(),
+        Err(_) => (0..count).collect(),
+    };
+    if doubtful.is_empty() && !detached {
+        return Some(0);
+    }
+    // 離れた塊が残った時は塊どうしのつながりも見るので全部を、そうでなければ疑わしい塊だけを作る
+    let (wanted, doubtful): (Vec<usize>, Vec<usize>) = if detached {
+        ((0..count).collect(), doubtful)
+    } else {
+        let all = (0..doubtful.len()).collect();
+        (doubtful, all)
+    };
+    let tools = wanted.into_iter().map(tool).collect::<Option<Vec<_>>>()?;
+    Some(missed_tools(kernel, op, before, &tools, doubtful, detached).len())
+}
+
+/// 道具の中の点 `p` があるだけで、切り取り・結合が対象の形を変えると言えるか(切り取りは対象の中の点、
+/// 結合は対象の外の点)。`target` は対象の網。
+pub fn point_changes(op: Operation, target: &Mesh, p: P3) -> bool {
+    target.contains(p) == (op == Operation::Cut)
+}
+
+/// 押し出し・回転の作り方を、輪郭の領域ごとに新しいボディとして作る作り方へ分ける。ほかの作り方は
+/// 入れない。
+pub fn region_lumps(recipe: &Recipe) -> Vec<Recipe> {
+    let parts = match recipe {
+        Recipe::Many { parts } => parts.as_slice(),
+        one => std::slice::from_ref(one),
+    };
+    let mut out = Vec::new();
+    for part in parts {
+        let (Recipe::Extrude { profile, .. } | Recipe::Revolve { profile, .. }) = part else {
+            continue;
+        };
+        for r in &profile.regions {
+            let mut one = part.clone();
+            if let Recipe::Extrude {
+                operation, profile, ..
+            }
+            | Recipe::Revolve {
+                operation, profile, ..
+            } = &mut one
+            {
+                *operation = Operation::New;
+                profile.regions = vec![r.clone()];
+            }
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// まとめて作った `total` 個の形のうち `missed` 個が対象に届いていない注意。`id` は訳の鍵、`made` は
+/// 訳が無い時の文の頭(「押し出した」など)。
+pub fn lumps_unreached(id: &str, made: &str, total: usize, missed: usize) -> WarningMessage {
+    let n = |v: usize| WarningArg::Number(v as f64);
+    WarningMessage {
+        id: id.into(),
+        fallback: format!(
+            "{made} {total} 個の形のうち {missed} 個が、対象のボディに届いていません。位置か大きさを見直してください"
+        ),
+        args: [("total".into(), n(total)), ("missed".into(), n(missed))].into(),
+    }
 }

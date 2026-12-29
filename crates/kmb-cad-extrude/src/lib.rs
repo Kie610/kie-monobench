@@ -733,28 +733,10 @@ impl Built {
                 .map(|f| Lump::Face(f, self.range))
                 .collect();
         }
-        let parts = match &self.recipe {
-            Recipe::Many { parts } => parts.as_slice(),
-            one => std::slice::from_ref(one),
-        };
-        let mut out = Vec::new();
-        for part in parts {
-            let Recipe::Extrude { profile, .. } = part else {
-                continue;
-            };
-            for r in &profile.regions {
-                let mut one = part.clone();
-                if let Recipe::Extrude {
-                    operation, profile, ..
-                } = &mut one
-                {
-                    *operation = Operation::New;
-                    profile.regions = vec![r.clone()];
-                }
-                out.push(Lump::Region(Box::new(one)));
-            }
-        }
-        out
+        kmb_cad::reach::region_lumps(&self.recipe)
+            .into_iter()
+            .map(|r| Lump::Region(Box::new(r)))
+            .collect()
     }
 }
 
@@ -807,20 +789,8 @@ impl Lump<'_> {
         const POINTS: usize = 5;
         (0..POINTS).any(|i| {
             let h = lo + (hi - lo) * (i as f64 + 0.5) / POINTS as f64;
-            target.contains([0, 1, 2].map(|k| o[k] + n[k] * h)) == (op == Operation::Cut)
+            kmb_cad::reach::point_changes(op, target, [0, 1, 2].map(|k| o[k] + n[k] * h))
         })
-    }
-}
-
-/// 押し出した `total` 個の形のうち `missed` 個が対象に届いていない注意。
-fn lumps_unreached(total: usize, missed: usize) -> kmb_core::WarningMessage {
-    let n = |v: usize| kmb_core::WarningArg::Number(v as f64);
-    kmb_core::WarningMessage {
-        id: "feature-extrude-some-unreached-warning".into(),
-        fallback: format!(
-            "押し出した {total} 個の形のうち {missed} 個が、対象のボディに届いていません。位置か大きさを見直してください"
-        ),
-        args: [("total".into(), n(total)), ("missed".into(), n(missed))].into(),
     }
 }
 
@@ -1133,50 +1103,31 @@ impl Extrude {
         before: ShapeHandle,
         detached: bool,
     ) -> Option<kmb_core::WarningMessage> {
-        if !matches!(self.operation, Operation::Join | Operation::Cut) {
-            return None;
-        }
         let lumps: Vec<Lump<'_>> = built.iter().flat_map(Built::lumps).collect();
-        if lumps.len() < 2 {
-            return None;
-        }
-        let kernel = ctx.kernel();
-        let doubtful: Vec<usize> = match kernel.mesh(before, 0.05) {
-            Ok(mesh) => (0..lumps.len())
-                .filter(|i| !lumps[*i].surely_changes(self.operation, &mesh))
-                .collect(),
-            Err(_) => (0..lumps.len()).collect(),
-        };
-        if doubtful.is_empty() && !detached {
-            return None;
-        }
-        // 離れた塊が残った時は塊どうしのつながりも見るので全部を、そうでなければ疑わしい塊だけを作る
-        let (wanted, doubtful): (Vec<usize>, Vec<usize>) = if detached {
-            ((0..lumps.len()).collect(), doubtful)
-        } else {
-            let all = (0..doubtful.len()).collect();
-            (doubtful, all)
-        };
         let tag = tag(ctx);
-        let mut tools = Vec::with_capacity(wanted.len());
-        for l in wanted.into_iter().map(|i| &lumps[i]) {
-            tools.push(match l {
-                Lump::Region(recipe) => apply_recipe(ctx, recipe, None, &tag).ok()?,
-                Lump::Face(name, (from, to)) => self
-                    .face_tool(ctx, std::slice::from_ref(*name), *from, *to)
-                    .ok()??,
-            });
-        }
-        let missed = kmb_cad::reach::missed_tools(
-            kernel,
+        let missed = kmb_cad::reach::missed_lumps(
+            ctx.kernel(),
             self.operation,
             before,
-            &tools,
-            doubtful,
+            lumps.len(),
             detached,
-        )
-        .len();
-        (missed > 0).then(|| lumps_unreached(lumps.len(), missed))
+            |i, mesh| lumps[i].surely_changes(self.operation, mesh),
+            |i| match &lumps[i] {
+                Lump::Region(recipe) => apply_recipe(ctx, recipe, None, &tag).ok(),
+                Lump::Face(name, (from, to)) => self
+                    .face_tool(ctx, std::slice::from_ref(*name), *from, *to)
+                    .ok()
+                    .flatten(),
+            },
+        )?;
+        (missed > 0).then(|| {
+            kmb_cad::reach::lumps_unreached(
+                "feature-extrude-some-unreached-warning",
+                "押し出した",
+                lumps.len(),
+                missed,
+            )
+        })
     }
 
     /// 薄い押し出しの壁の厚さ。

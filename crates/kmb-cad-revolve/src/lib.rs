@@ -10,6 +10,7 @@ use serde_json::json;
 
 pub const REVOLVE: &str = "solid.revolve@1";
 
+mod reach;
 mod redundant;
 
 /// 回転で使う、網による輪郭の近似の許容差(mm)。
@@ -449,7 +450,9 @@ impl Feature for Revolve {
         } else {
             Recipe::Many { parts }
         };
-        let mut out = finish(ctx, recipe, self.target)?;
+        let mut out = finish_checked(ctx, recipe, self.target, |recipe, before, detached| {
+            reach::some_unreached(ctx, recipe, before, detached)
+        })?;
         // 足すだけ(前からの注意は add_warnings が残す。型付きの注意を文字で重ねない)
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)
