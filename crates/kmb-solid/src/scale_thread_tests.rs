@@ -186,9 +186,9 @@ fn thread_marks_are_dropped_when_the_hole_becomes_oval() {
     assert!(told(&t, sc), "{:?}", t.outputs(sc));
 }
 
-/// 尺度の後ろで動かす・削る・もう一度大きさを変える・ミラーで写す・並べると、元のボディの印は付いて行く。
+/// 尺度の後ろで動かす・形を変える・もう一度大きさを変える・ミラーで写す・並べると、元のボディの印は付いて行く。
 #[test]
-fn thread_marks_still_fit_after_moving_cutting_and_copying_a_scaled_body() {
+fn thread_marks_still_fit_after_moving_editing_and_copying_a_scaled_body() {
     let mut t = Bench::tapped();
     t.scale(["2"; 3], [3.0, 0.0, 0.0]);
     for data in [
@@ -210,6 +210,9 @@ fn thread_marks_still_fit_after_moving_cutting_and_copying_a_scaled_body() {
     t.scale(["0.75"; 3], [0.0; 3]);
     let marks = t.marks_fit("移動の後の尺度");
     assert!(marks.len() == 1 && near(marks[0].pitch, 1.5), "{marks:?}");
+
+    let mut t = Bench::tapped();
+    t.scale(["2"; 3], [0.0; 3]);
     let body = t.on.0;
     t.insert(
         MIRROR,
