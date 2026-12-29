@@ -832,20 +832,25 @@ fn is_closed_solid(brep: &ffi::Brep) -> Result<bool, KernelError> {
 /// 2 つの輪が触れるとみなす距離(mm)。スケッチが線の端をまとめる距離より広い。
 const LOOPS_TOUCH: f64 = 1e-4;
 
-/// 2 つの輪が点で触れるか。角が相手の線に乗る所と、円弧が相手の線に接する所を見る。
-fn loops_touch(a: &ProfileLoop, b: &ProfileLoop) -> bool {
-    let on =
-        |l: &ProfileLoop, p: [f64; 2]| l.edges.iter().any(|e| e.segment.distance(p) < LOOPS_TOUCH);
-    let corner = |a: &ProfileLoop, b: &ProfileLoop| a.edges.iter().any(|e| on(b, e.from_point()));
+/// 外周に触れる穴を寄せる量(mm)。スケッチが点を同じとみなす距離。
+const HOLE_NUDGE: f64 = 1e-6;
+
+/// 2 つの輪が点で触れる所。角が相手の線に乗る所と、円弧が相手の線に接する所を見る。
+fn touches<'a>(a: &'a ProfileLoop, b: &'a ProfileLoop) -> impl Iterator<Item = [f64; 2]> + 'a {
+    let corners = |a: &'a ProfileLoop, b: &'a ProfileLoop| {
+        let on = move |p: &[f64; 2]| b.edges.iter().any(|e| e.segment.distance(*p) < LOOPS_TOUCH);
+        a.edges.iter().map(|e| e.from_point()).filter(on)
+    };
     // 円弧の中心から相手の線へいちばん近い向きの、円弧の上の点
-    let tangent = |a: &ProfileLoop, b: &ProfileLoop| {
-        a.edges.iter().any(|e| {
+    let tangent = |a: &'a ProfileLoop, b: &'a ProfileLoop| {
+        a.edges.iter().flat_map(move |e| {
             let (Segment::Arc { center, radius, .. } | Segment::Circle { center, radius }) =
                 e.segment
             else {
-                return false;
+                return Vec::new();
             };
-            b.edges.iter().any(|f| {
+            let mut found = Vec::new();
+            for f in &b.edges {
                 let q = match f.segment {
                     Segment::Line { a, b } => {
                         let d = [b[0] - a[0], b[1] - a[1]];
@@ -857,20 +862,73 @@ fn loops_touch(a: &ProfileLoop, b: &ProfileLoop) -> bool {
                 };
                 let (dx, dy) = (q[0] - center[0], q[1] - center[1]);
                 let far = dx.hypot(dy).max(f64::MIN_POSITIVE);
-                [1.0, -1.0].into_iter().any(|side| {
+                found.extend([1.0, -1.0].into_iter().find_map(|side| {
                     let k = side * radius / far;
                     let p = [center[0] + dx * k, center[1] + dy * k];
-                    f.segment.distance(p) < LOOPS_TOUCH && e.segment.distance(p) < LOOPS_TOUCH
-                })
-            })
+                    let on = |s: &Segment| s.distance(p) < LOOPS_TOUCH;
+                    (on(&f.segment) && on(&e.segment)).then_some(p)
+                }));
+            }
+            found
         })
     };
-    corner(a, b) || corner(b, a) || tangent(a, b)
+    corners(a, b).chain(corners(b, a)).chain(tangent(a, b))
 }
 
-/// 領域の穴どうしが触れるか。
+/// 2 つの輪が点で触れるか。
+fn loops_touch(a: &ProfileLoop, b: &ProfileLoop) -> bool {
+    touches(a, b).next().is_some()
+}
+
+/// 穴が外周に触れる所(最初の 1 つ)。
+fn hole_on_rim(profile: &Profile) -> Option<[f64; 2]> {
+    let mut regions = profile.regions.iter();
+    regions.find_map(|r| r.holes.iter().find_map(|h| touches(&r.outer, h).next()))
+}
+
+/// 外周に触れる穴を、触れる所から離れる向きへ [`HOLE_NUDGE`] だけ寄せた物。丸めの分だけ外周の外へ出た
+/// 穴は、交わりの線がつながらず引けないことがある。
+fn nudged_hole(outer: &ProfileLoop, hole: &ProfileLoop) -> ProfileLoop {
+    let points = hole.polyline();
+    let n = points.len().max(1) as f64;
+    let sum = points
+        .iter()
+        .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+    let mid = [sum[0] / n, sum[1] / n];
+    let mut by = [0.0, 0.0];
+    let mut seen: Vec<[f64; 2]> = Vec::new();
+    for p in touches(outer, hole) {
+        let far = |q: &[f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+        if seen.iter().any(|q| far(q) < LOOPS_TOUCH * 100.0) {
+            continue;
+        }
+        let d = far(&mid).max(f64::MIN_POSITIVE);
+        by = [
+            by[0] + (mid[0] - p[0]) / d * HOLE_NUDGE,
+            by[1] + (mid[1] - p[1]) / d * HOLE_NUDGE,
+        ];
+        seen.push(p);
+    }
+    let moved = |p: [f64; 2]| [p[0] + by[0], p[1] + by[1]];
+    let mut out = hole.clone();
+    for e in &mut out.edges {
+        // 元の曲線は動かさないので、動かした辺には添えない
+        e.curve = None;
+        match &mut e.segment {
+            Segment::Line { a, b } => (*a, *b) = (moved(*a), moved(*b)),
+            Segment::Arc { center, .. } | Segment::Circle { center, .. } => {
+                *center = moved(*center)
+            }
+        }
+    }
+    out
+}
+
+/// 領域の穴どうし、または穴と外周が触れるか。
 fn holes_touch(r: &k::Region) -> bool {
-    (0..r.holes.len()).any(|i| (0..i).any(|j| loops_touch(&r.holes[i], &r.holes[j])))
+    (0..r.holes.len()).any(|i| {
+        loops_touch(&r.outer, &r.holes[i]) || (0..i).any(|j| loops_touch(&r.holes[i], &r.holes[j]))
+    })
 }
 
 /// 輪が囲む面積(符号なし)。円弧を折れ線で近づけず、弦と、弦と弧の間に分けて足す。
@@ -906,12 +964,14 @@ fn holes_are_cut(brep: &ffi::Brep, profile: &Profile, height: f64) -> Result<boo
     Ok((got / height - want).abs() < holes().fold(f64::MAX, f64::min) / 2.0)
 }
 
-/// 輪郭の領域(外形と穴)を 1 つずつ押し出し、足して 1 つの形にする。穴どうしが触れる領域は、外形を
-/// 押し出してから穴を 1 つずつ引く。呼ぶ側が SMLib の錠を持つ。
+/// 輪郭の領域(外形と穴)を 1 つずつ押し出し、足して 1 つの形にする。穴どうしや穴と外周が触れる
+/// 領域は、外形を押し出してから穴を 1 つずつ引く。`nudge` なら、外周に触れる穴を丸めの分だけ中へ寄せる。
+/// 呼ぶ側が SMLib の錠を持つ。
 fn extrude_regions_one_by_one(
     profile: &Profile,
     from: f64,
     to: f64,
+    nudge: bool,
 ) -> Result<ffi::Brep, KernelError> {
     let plane = jc_plane(&profile.plane);
     let prism = |loops: &[&ProfileLoop]| {
@@ -923,7 +983,8 @@ fn extrude_regions_one_by_one(
         let b = if holes_touch(r) {
             let mut b = prism(&[&r.outer])?;
             for h in &r.holes {
-                b.boolean(prism(&[h])?, 1)
+                let moved = nudge.then(|| nudged_hole(&r.outer, h));
+                b.boolean(prism(&[moved.as_ref().unwrap_or(h)])?, 1)
                     .map_err(failed("触れ合う穴の切り取り"))?;
             }
             b
@@ -1161,13 +1222,21 @@ impl Kernel for SmlibKernel {
         } else {
             // 領域ごとに押し出して足し、それでも駄目なら止める。触れ合う所は 1 本の辺を 4 つの面が
             // 分け合うので、辺が 2 つの面だけの物であることは求めない(ブーリアンの結果と同じ)
-            let apart = if many || touching {
-                Some(extrude_regions_one_by_one(profile, from, to))
-            } else {
-                None
-            };
+            let rim = hole_on_rim(profile);
+            let apart = (many || touching).then(|| {
+                extrude_regions_one_by_one(profile, from, to, false).or_else(|e| match rim {
+                    Some(_) => extrude_regions_one_by_one(profile, from, to, true),
+                    None => Err(e),
+                })
+            });
             match (apart, whole) {
                 (Some(Ok(b)), _) if b.check().map_err(failed("立体の検査"))?.1 >= 1 => b,
+                _ if rim.is_some() => {
+                    let [x, y] = rim.unwrap_or_default();
+                    return Err(KernelError::Failed(format!(
+                        "穴が外形の縁に点 ({x:.2}, {y:.2}) で接していて、押し出せませんでした。穴を縁から 0.01 mm 以上離すか、縁をまたぐ所まで動かしてください"
+                    )));
+                }
                 (_, Err(e)) => return Err(e),
                 _ => {
                     return Err(KernelError::Failed(
@@ -2660,7 +2729,7 @@ mod extrude_fallback_tests {
             ],
         };
         let _g = ffi::lock().unwrap();
-        let b = extrude_regions_one_by_one(&profile, 0.0, 5.0).unwrap();
+        let b = extrude_regions_one_by_one(&profile, 0.0, 5.0, false).unwrap();
         let (manifold, solids, voids) = b.check().unwrap();
         assert!(
             manifold && solids == 1 && voids == 0,
