@@ -25,8 +25,10 @@ const UNIT_REST2: f64 = 1e-12;
 /// 行を入れた後の残りがこの倍数 × 0 と見なす大きさ以下なら、距離を求め直して確かめる
 const SUSPECT: f64 = 1e3;
 
+/// 行を入れる間に変えた R の行の元の値(並べた位置、行、右辺)。
+type Undo = (usize, Option<Row>, f64);
+
 /// 疎な行列の行ごとの QR 分解。
-#[derive(Clone)]
 pub struct Factor {
     n: usize,
     /// 0 と見なす大きさ
@@ -42,8 +44,28 @@ pub struct Factor {
     /// 入れた行ごとに、空間を広げたか
     grew: Vec<bool>,
     rank: usize,
+    /// 行を入れるために触った R の行の数([`Self::work`])
+    work: usize,
     /// R Rᵀ のコレスキー分解(R の転置の QR 分解の上三角)。初めに使う時に作る
     s: Option<Vec<Option<Row>>>,
+}
+
+/// 写すと R の行を全部触るので、手間([`Factor::work`])に数える。
+impl Clone for Factor {
+    fn clone(&self) -> Self {
+        Self {
+            n: self.n,
+            tol: self.tol,
+            pos: self.pos.clone(),
+            col: self.col.clone(),
+            r: self.r.clone(),
+            z: self.z.clone(),
+            grew: self.grew.clone(),
+            rank: self.rank,
+            work: self.work + self.rank,
+            s: self.s.clone(),
+        }
+    }
 }
 
 /// 2 つの疎な行の回転: (c a + s b, -s a + c b)。`skip` の列は b から消す(打ち消した所)。
@@ -97,7 +119,7 @@ fn insert(
     mut w: Row,
     mut zw: f64,
     tol: f64,
-    mut log: Option<&mut Vec<(usize, Option<Row>, f64)>>,
+    mut log: Option<&mut Vec<Undo>>,
 ) -> Option<f64> {
     let eps = DROP * norm(&w).max(1.0);
     // R の先頭の値は eps より大きく保つ(回転の後も先頭が消えない)
@@ -179,6 +201,7 @@ impl Factor {
             z: vec![0.0; n],
             grew: Vec::with_capacity(rows.len()),
             rank: 0,
+            work: 0,
             s: None,
         }
     }
@@ -189,27 +212,30 @@ impl Factor {
     /// 何倍かになって残る)。残りが `tol` の [`SUSPECT`] 倍以下なら、入れる前の分解に戻して
     /// 行の空間への写しで距離を求め直し、それが `tol` 以下なら広げない。
     fn insert_row(&mut self, row: &Row, zw: f64, tol: f64) -> bool {
+        self.insert_row_logged(row, zw, tol, &mut vec![])
+    }
+
+    /// [`Self::insert_row`] と同じに入れ、変えた R の行の元の値を順に `log` へ足す。
+    fn insert_row_logged(&mut self, row: &Row, zw: f64, tol: f64, log: &mut Vec<Undo>) -> bool {
         let mut w: Row = row
             .iter()
             .filter(|(_, v)| *v != 0.0)
             .map(|&(c, v)| (self.pos[c], v))
             .collect();
         w.sort_unstable_by_key(|e| e.0);
-        let mut log = vec![];
-        let grew = match insert(&mut self.r, &mut self.z, w.clone(), zw, tol, Some(&mut log)) {
+        let before = log.len();
+        let grew = match insert(&mut self.r, &mut self.z, w.clone(), zw, tol, Some(log)) {
             Some(rest) if rest <= SUSPECT * tol => {
-                for (p, a, za) in log.into_iter().rev() {
-                    self.r[p] = a;
-                    self.z[p] = za;
-                }
+                self.restore(log, before);
                 if self.distance(&w) <= tol {
                     false
                 } else {
-                    insert(&mut self.r, &mut self.z, w, zw, tol, None).is_some()
+                    insert(&mut self.r, &mut self.z, w, zw, tol, Some(log)).is_some()
                 }
             }
             got => got.is_some(),
         };
+        self.work += log.len() - before;
         self.grew.push(grew);
         if grew {
             self.rank += 1;
@@ -218,8 +244,17 @@ impl Factor {
         grew
     }
 
+    /// `log` の `keep` 番目より後の変更を戻す。
+    fn restore(&mut self, log: &mut Vec<Undo>, keep: usize) {
+        for (p, a, za) in log.drain(keep..).rev() {
+            self.r[p] = a;
+            self.z[p] = za;
+        }
+    }
+
     /// 行 `w`(中の列の番号は並べた位置)の、R の行の空間からの距離(2 回外して丸めの誤差を抑える)。
     fn distance(&mut self, w: &Row) -> f64 {
+        self.work += self.rank;
         let mut v = vec![0.0; self.n];
         for &(q, x) in w {
             v[q] = x;
@@ -251,6 +286,36 @@ impl Factor {
         }
         let unit: Row = row.iter().map(|&(c, v)| (c, v / len)).collect();
         self.insert_row(&unit, 0.0, rest)
+    }
+
+    /// 行を長さ 1 にして全部足す。どれも空間を広げる時だけ足して true を返し、1 本でも広げなければ
+    /// 足す前に戻して false を返す(0 と見なす大きさは [`Self::add_unit`] と同じ)。変えた行だけを
+    /// 戻すので、断る候補が多くても分解の全部を写さない。
+    pub fn add_units_if_all_grow(&mut self, rows: &[&Row], rest: f64) -> bool {
+        let (rank, count) = (self.rank, self.grew.len());
+        let mut log = vec![];
+        for row in rows {
+            let len = norm(row);
+            let grew = len >= 1e-12 && {
+                let unit: Row = row.iter().map(|&(c, v)| (c, v / len)).collect();
+                self.insert_row_logged(&unit, 0.0, rest, &mut log)
+            };
+            if !grew {
+                self.restore(&mut log, 0);
+                self.grew.truncate(count);
+                if self.rank != rank {
+                    self.rank = rank;
+                    self.s = None;
+                }
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 行を入れる・写すために触った R の行の数(計算の量の目安。時計に頼らずに増え方を見る)。
+    pub fn work(&self) -> usize {
+        self.work
     }
 
     /// 階数。
@@ -449,5 +514,39 @@ mod tests {
         for (x, y) in d.iter().zip(dense.iter()) {
             assert!((x - y).abs() < 1e-12, "{d:?} と {dense}");
         }
+    }
+
+    /// まとめて足して断った行は、足す前の分解をそのまま残す。行ごとの判定は、分解を写して
+    /// 1 本ずつ足した時と同じになる。
+    #[test]
+    fn refused_rows_leave_the_factor_as_it_was() {
+        let rows: [Row; 6] = [
+            vec![(0, 1.0), (1, -1.0)],
+            vec![(1, 1.0), (2, -1.0)],
+            vec![(0, 2.0), (2, -2.0)], // 前の 2 本の和
+            vec![(2, 1.0), (3, 0.5)],
+            vec![], // 長さ 0
+            vec![(3, 1.0)],
+        ];
+        let groups: [&[usize]; 5] = [&[0], &[1, 2], &[1], &[3, 4], &[3, 5]];
+        let mut a = Factor::empty(&rows, 4);
+        let mut b = a.clone();
+        let mut taken = vec![];
+        for g in groups {
+            let set: Vec<&Row> = g.iter().map(|&i| &rows[i]).collect();
+            let before = a.clone();
+            let all = a.add_units_if_all_grow(&set, 1e-6);
+            let mut trial = b.clone();
+            assert_eq!(all, set.iter().all(|r| trial.add_unit(r, 1e-6)), "{g:?}");
+            if all {
+                b = trial;
+            } else {
+                assert_eq!((&a.r, &a.z, &a.grew), (&before.r, &before.z, &before.grew));
+            }
+            assert_eq!((a.rank(), &a.r), (b.rank(), &b.r), "{g:?}");
+            taken.push(all);
+        }
+        assert_eq!(taken, [true, false, true, false, true]);
+        assert_eq!(a.rank(), 4);
     }
 }

@@ -2054,6 +2054,8 @@ pub(crate) struct Independent {
     /// 候補を足す前と、残した物を足した後の自由度
     pub dof_before: usize,
     pub dof_after: usize,
+    /// 候補を試すために触った分解の行の数([`Factor::work`])
+    pub work: usize,
 }
 
 /// 候補の拘束(寸法なら今の形で測った値と組)を渡した順に 1 つずつ試し、足すと式の数だけ
@@ -2091,16 +2093,17 @@ pub(crate) fn independent(
     }
     let dof_before = n - space.rank();
     let mut kept = Vec::new();
-    for (k, id) in ids.iter().enumerate() {
-        let rows: Vec<usize> = (0..sys.equations.len())
-            .filter(|&i| sys.equations[i].0 == Some(*id))
-            .collect();
-        if rows.is_empty() {
-            continue;
+    let mut rows: BTreeMap<ConstraintId, Vec<&kmb_sketch_solver::sparse::Row>> = BTreeMap::new();
+    for ((tag, _), row) in sys.equations.iter().zip(&j) {
+        if let Some(id) = tag.filter(|t| is_candidate(Some(*t))) {
+            rows.entry(id).or_default().push(row);
         }
-        let mut trial = space.clone();
-        if rows.iter().all(|&i| trial.add_unit(&j[i], INDEPENDENT_TOL)) {
-            space = trial;
+    }
+    for (k, id) in ids.iter().enumerate() {
+        if rows
+            .get(id)
+            .is_some_and(|rows| space.add_units_if_all_grow(rows, INDEPENDENT_TOL))
+        {
             kept.push(k);
         }
     }
@@ -2108,6 +2111,7 @@ pub(crate) fn independent(
         kept,
         dof_before,
         dof_after: n - space.rank(),
+        work: space.work(),
     })
 }
 

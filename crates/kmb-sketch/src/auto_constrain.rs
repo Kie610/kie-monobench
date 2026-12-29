@@ -16,7 +16,7 @@
 //! 選ばず、付けた寸法を自動で名前付きのパラメータにしない。
 
 use crate::dimension::measure;
-use crate::ends::{on_curve, tied_groups, to_curve};
+use crate::ends::{on_curve, tied_groups, to_entity};
 use crate::geom::{len, sub};
 use crate::model::{ConstraintId, ConstraintKind as K, Entity, EntityId, Sketch};
 use crate::solver::{SketchError, Solution, independent};
@@ -143,6 +143,12 @@ pub fn auto_constrain(
         .map(|(_, k)| (k.clone(), k.value().and_then(|_| measure(&s, sol, k))))
         .collect();
     let picked = independent(&s, values, &pairs)?;
+    log::debug!(
+        "自動拘束: 候補 {}、残した {}、触った行 {}",
+        pairs.len(),
+        picked.kept.len(),
+        picked.work
+    );
     // 付けた後に解き直して確かめることはしない(ソルバは拘束ごとに SVD をし直すので、線が数十本の
     // 図で遅い)。行を外す時の許容(`INDEPENDENT_TOL`)はソルバの階数の許容より厳しいので、
     // 残した物がソルバに余分と見られることはない
@@ -270,7 +276,7 @@ fn candidates(s: &Sketch, sol: &Solution, o: &AutoOptions) -> Vec<(AutoGroup, K)
             if (!target(p) && !target(cid)) || c.points().contains(&p) {
                 continue;
             }
-            if to_curve(s, sol, cid, pp).is_some_and(|d| d <= o.gap) {
+            if to_entity(c, sol, pp).is_some_and(|d| d <= o.gap) {
                 out.push((AutoGroup::OnCurve, on_curve(s, p, cid)));
             }
         }
