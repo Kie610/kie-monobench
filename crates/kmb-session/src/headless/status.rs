@@ -25,7 +25,8 @@ impl Headless {
     }
 
     /// 残ったボディごとの体積(mm³)、表面積(mm²)、外形(mm)、重心と質量(g。材料の無いボディは既定の材料の鋼)、
-    /// 求められれば重心のまわりの慣性(kg·mm²)と主軸。
+    /// 求められれば重心のまわりの慣性(kg·mm²)と主軸。測れないボディは理由(`error`)の付いた行にして
+    /// 残りを返し、1 つも測れない時だけ最初の理由の誤りにする。
     pub fn mass(&self) -> Result<Vec<BodyMass>, String> {
         self.bodies()?;
         let data = self.doc.data();
@@ -33,14 +34,20 @@ impl Headless {
         let bodies = kmb_core::visible_bodies(data, reg, &self.report);
         let ids: Vec<FeatureId> = bodies.iter().map(|(id, _)| *id).collect();
         let names = kmb_core::body_labels(data, reg, &ids);
-        bodies
+        let rows: Vec<BodyMass> = bodies
             .into_iter()
             .zip(names)
             .map(|((id, h), name)| {
-                let facts = kmb_measure::BodyFacts::of(self.modules.kernel.as_ref(), h, None)
-                    .map_err(|e| e.to_string())?;
-                let props = (!facts.sheet).then_some(facts.props);
-                let sheet = facts.sheet.then_some(super::SheetFacts {
+                let (facts, error) =
+                    match kmb_measure::BodyFacts::of(self.modules.kernel.as_ref(), h, None) {
+                        Ok(facts) => (Some(facts), None),
+                        Err(e) => {
+                            log::warn!("ボディ「{name}」を測れない: {e}");
+                            (None, Some(e.to_string()))
+                        }
+                    };
+                let props = facts.as_ref().filter(|f| !f.sheet).map(|f| f.props);
+                let sheet = facts.filter(|f| f.sheet).map(|facts| super::SheetFacts {
                     body_kind: kmb_core::kernel::BodyKind::Sheet,
                     description: "面のボディ(体積なし)".into(),
                     area: facts.props.area,
@@ -61,11 +68,12 @@ impl Headless {
                 let principal = mass_inertia
                     .as_ref()
                     .map(kmb_core::kernel::principal_inertia);
-                Ok(BodyMass {
+                BodyMass {
                     name,
                     root,
                     props,
                     sheet,
+                    error,
                     mass: props
                         .and_then(|p| density.map(|d| kmb_look::material::mass_of(p.volume, d))),
                     material,
@@ -73,9 +81,13 @@ impl Headless {
                     mass_inertia,
                     principal_moments: principal.map(|p| p.moments),
                     principal_axes: principal.map(|p| p.axes),
-                })
+                }
             })
-            .collect()
+            .collect();
+        match rows.first().and_then(|r| r.error.clone()) {
+            Some(first) if rows.iter().all(|r| r.error.is_some()) => Err(first),
+            _ => Ok(rows),
+        }
     }
 
     /// 文書の目の状態(区画の無い文書は、後の機能が使っているスケッチと作業平面などを隠した状態)。
@@ -413,5 +425,103 @@ mod sheet_tests {
         assert_eq!(json["body_kind"], "sheet");
         assert_eq!(json["area"], 100.0);
         assert_eq!(json["max"], json!([10., 10., 0.]));
+    }
+}
+
+#[cfg(test)]
+mod unmeasured_tests {
+    use super::*;
+    use kmb_core::{
+        EvalCtx, EvalError, Feature, InputRef, Kernel, KernelError, MassProps, Outputs, ShapeHandle,
+    };
+
+    struct Body(u64);
+    impl Feature for Body {
+        fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
+            Ok(vec![])
+        }
+        fn evaluate(&self, _: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+            Ok([("body".into(), Value::Shape(ShapeHandle(self.0)))].into())
+        }
+    }
+
+    /// 形 2 の体積だけを求められないカーネル。
+    struct Broken;
+    impl Kernel for Broken {
+        fn name(&self) -> &str {
+            "broken-test"
+        }
+        fn mass(&self, h: ShapeHandle) -> Result<MassProps, KernelError> {
+            if h.0 == 2 {
+                return Err(KernelError::Failed("体積を積分できません".into()));
+            }
+            Ok(MassProps {
+                volume: 1000.0,
+                area: 600.0,
+                min: [0.0; 3],
+                max: [10.0; 3],
+                centroid: Some([5.0; 3]),
+                inertia: None,
+            })
+        }
+    }
+
+    fn work(shapes: &[u64]) -> Headless {
+        let module = kmb_core::Module::new("broken-test", |r| {
+            r.register_described(
+                kmb_core::Descriptor::new("test.body@1", kmb_core::category::SOLID, "立体"),
+                |d| Ok(Box::new(Body(d["shape"].as_u64().unwrap()))),
+            )
+        });
+        let modules = kmb_core::Modules::assemble(vec![module], std::sync::Arc::new(Broken));
+        let mut doc = kmb_core::Document::new();
+        for shape in shapes {
+            let id = doc.alloc_feature_id();
+            doc.apply(kmb_core::Transaction::new(
+                "立体",
+                vec![kmb_core::Op::InsertFeature {
+                    index: None,
+                    entry: kmb_core::FeatureEntry {
+                        id,
+                        type_id: "test.body@1".into(),
+                        name: format!("立体{shape}"),
+                        data: json!({"shape": shape}),
+                        suppressed: false,
+                        pin_bodies: false,
+                    },
+                }],
+            ))
+            .unwrap();
+        }
+        Headless::with_document(modules, doc, None)
+    }
+
+    /// 確かめること: 測れないボディがあっても残りの値は出て、測れないボディは名前と理由の行になる。
+    #[test]
+    fn a_body_that_cannot_be_measured_keeps_the_others() {
+        let mass = work(&[1, 2, 3]).mass().unwrap();
+        assert_eq!(mass.len(), 3);
+        for i in [0, 2] {
+            assert!((mass[i].mass.unwrap() - 7.85).abs() < 0.1, "{:?}", mass[i]);
+            let row = serde_json::to_value(&mass[i]).unwrap();
+            assert!(row.get("error").is_none(), "{row}");
+        }
+        let row = serde_json::to_value(&mass[1]).unwrap();
+        assert!(!row["name"].as_str().unwrap().is_empty());
+        assert!(
+            row["error"]
+                .as_str()
+                .unwrap()
+                .contains("体積を積分できません"),
+            "{row}"
+        );
+        assert!(row.get("volume").is_none() && row.get("mass").is_none());
+    }
+
+    /// 確かめること: 1 つも測れなければ誤りにする。
+    #[test]
+    fn no_measurable_body_is_an_error() {
+        let e = work(&[2]).mass().unwrap_err();
+        assert!(e.contains("体積を積分できません"), "{e}");
     }
 }

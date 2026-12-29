@@ -1028,6 +1028,17 @@ pub fn finish(
     recipe: Recipe,
     target: Option<FeatureId>,
 ) -> Result<Outputs, EvalError> {
+    finish_checked(ctx, recipe, target, |_, _, _| None)
+}
+
+/// [`finish`] と同じ。対象の形が変わった時は、一部だけが届いていないかを `some_unreached` に聞く。
+/// 渡すのは作り方・効かせる前の対象の形・結合の後に離れた塊が残ったか([`detached_join`])。
+pub fn finish_checked(
+    ctx: &EvalCtx<'_>,
+    recipe: Recipe,
+    target: Option<FeatureId>,
+    some_unreached: impl FnOnce(&Recipe, ShapeHandle, bool) -> Option<kmb_core::WarningMessage>,
+) -> Result<Outputs, EvalError> {
     let target = match target {
         Some(t) if recipe.operation() != Operation::New => Some(boolean_target(ctx, t)?),
         _ => None,
@@ -1038,16 +1049,17 @@ pub fn finish(
         ("recipe".to_string(), kmb_core::Payload::to_value(&recipe)),
     ]
     .into();
-    if let Some(t) = target
-        && recipe.operation() == Operation::Join
-        && let Some(w) = detached_join(ctx.kernel(), t, body)
-    {
-        kmb_core::add_warnings(&mut out, vec![w]);
-    }
-    if let Some(t) = target
-        && let Some(m) = unreached(ctx.kernel(), recipe.operation(), t, body)
-    {
-        kmb_core::add_warning_messages(&mut out, vec![m]);
+    if let Some(t) = target {
+        let op = recipe.operation();
+        let detached = (op == Operation::Join)
+            .then(|| detached_join(ctx.kernel(), t, body))
+            .flatten();
+        let message = unreached(ctx.kernel(), op, t, body)
+            .or_else(|| some_unreached(&recipe, t, detached.is_some()));
+        kmb_core::add_warnings(&mut out, detached.into_iter().collect());
+        if let Some(m) = message {
+            kmb_core::add_warning_messages(&mut out, vec![m]);
+        }
     }
     Ok(out)
 }

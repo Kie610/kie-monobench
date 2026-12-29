@@ -238,9 +238,9 @@ fn tools_that_miss_the_body_are_named_when_others_reach_it() {
     assert_eq!(got[0].id, "feature-boolean-unreached-warning");
 }
 
-/// 押し出しの一部だけが届かない時の注意の、(全部の数, 届いていない数)。注意が無ければ `None`。
-/// ほかの注意があれば、その訳の鍵で落とす。
-fn missed_lumps(b: DocBuilder, f: FeatureId, what: &str) -> Option<(f64, f64)> {
+/// 押し出し・回転の一部だけが届かない時の注意(訳の鍵 `id`)の、(全部の数, 届いていない数)。注意が
+/// 無ければ `None`。ほかの注意があれば、その訳の鍵で落とす。
+fn missed_lumps(b: DocBuilder, f: FeatureId, id: &str, what: &str) -> Option<(f64, f64)> {
     let k = TestKernel::new();
     let mut doc = b.finish("まとめた押し出し");
     let report = doc.recompute(&registry(), &*k);
@@ -257,7 +257,7 @@ fn missed_lumps(b: DocBuilder, f: FeatureId, what: &str) -> Option<(f64, f64)> {
     if m.id == "feature-boolean-unreached-warning" {
         return Some((0.0, 0.0));
     }
-    assert_eq!(m.id, "feature-extrude-some-unreached-warning", "{what}");
+    assert_eq!(m.id, id, "{what}");
     let n = |key: &str| match &m.args[key] {
         kmb_core::WarningArg::Number(n) => *n,
         other => panic!("{other:?}"),
@@ -310,6 +310,9 @@ fn top_faces(b: DocBuilder, id: FeatureId) -> Vec<kmb_core::Ref> {
         .collect()
 }
 
+const SOME_EXTRUDED: &str = "feature-extrude-some-unreached-warning";
+const SOME_REVOLVED: &str = "feature-revolve-some-unreached-warning";
+
 const HIT: (f64, f64) = (10.0, 5.0);
 const HIT2: (f64, f64) = (40.0, 5.0);
 const EDGE: (f64, f64) = (97.0, 40.0);
@@ -351,7 +354,7 @@ fn an_extrusion_tells_how_many_of_its_lumps_miss_the_body() {
                     ..Default::default()
                 },
             );
-            assert_eq!(missed_lumps(b, f, &what), want, "{what}");
+            assert_eq!(missed_lumps(b, f, SOME_EXTRUDED, &what), want, "{what}");
         }
         // 箱の下に並べた柱の上の面を、箱の中まで伸ばす
         let what = format!("{op:?} {xs:?} 面");
@@ -386,7 +389,7 @@ fn an_extrusion_tells_how_many_of_its_lumps_miss_the_body() {
                 ..Default::default()
             },
         );
-        assert_eq!(missed_lumps(b, f, &what), want, "{what}");
+        assert_eq!(missed_lumps(b, f, SOME_EXTRUDED, &what), want, "{what}");
     }
 }
 
@@ -438,6 +441,77 @@ fn faces_with_curved_rims_are_counted_one_by_one() {
                 ..Default::default()
             },
         );
-        assert_eq!(missed_lumps(b, f, &format!("{xs:?}")), want, "{xs:?}");
+        assert_eq!(
+            missed_lumps(b, f, SOME_EXTRUDED, &format!("{xs:?}")),
+            want,
+            "{xs:?}"
+        );
+    }
+}
+
+/// 確かめること: 1 つの回転が幾つもの塊に分かれる時も、対象に届いていない塊の数を知らせる。全部
+/// 届いていれば出さず、全部外れれば塊が 1 つの時と同じ注意だけを出す。スケッチの領域と、ほかの
+/// ボディの平らな面のどちらでも、一周でも途中まででも同じ。
+#[test]
+fn a_revolution_tells_how_many_of_its_lumps_miss_the_body() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は離れた塊をまとめた道具のブーリアンに失敗する");
+    }
+    for (op, xs, want) in [
+        (Operation::Cut, vec![HIT, MISS, HIT2], Some((3.0, 1.0))),
+        (Operation::Cut, vec![MISS, EDGE, MISS2], Some((3.0, 2.0))),
+        (Operation::Cut, vec![HIT, EDGE, HIT2], None),
+        (Operation::Cut, vec![MISS, MISS2], ALL),
+        (Operation::Join, vec![HIT, HIT2, EDGE], None),
+        (Operation::Join, vec![HIT, MISS, HIT2], Some((3.0, 1.0))),
+        // 離れた塊のまま入った注意(文だけの注意)に、数の注意を重ねない
+        (Operation::Join, vec![MISS, MISS2], None),
+    ] {
+        // 箱の下の面の高さに描いた四角(か、そこで終わる柱の上の面)を、箱の下の辺に沿う X 軸で回す
+        for (faces, angle) in [(false, "360 deg"), (false, "200 deg"), (true, "360 deg")] {
+            let what = format!("{op:?} {xs:?} 面 {faces} {angle}");
+            let start = || {
+                let mut b = DocBuilder::new();
+                let target = long_box(&mut b);
+                let s = row(&mut b, if faces { -4.0 } else { 0.0 }, &xs, false);
+                let posts = faces.then(|| {
+                    b.feature(
+                        EXTRUDE,
+                        "柱",
+                        Extrude {
+                            profile: Some(s),
+                            distance: "4 mm".into(),
+                            ..Default::default()
+                        },
+                    )
+                });
+                (b, target, s, posts)
+            };
+            let picked = match start() {
+                (b, _, _, Some(posts)) => top_faces(b, posts),
+                _ => vec![],
+            };
+            assert_eq!(picked.len(), if faces { xs.len() } else { 0 }, "{what}");
+            let (mut b, target, s, _) = start();
+            let f = b.feature(
+                REVOLVE,
+                "まとめて",
+                Revolve {
+                    profile: (!faces).then_some(s),
+                    source: if faces {
+                        kmb_cad_revolve::Source::Faces
+                    } else {
+                        kmb_cad_revolve::Source::Sketch
+                    },
+                    faces: picked,
+                    axis: Axis::OriginX,
+                    angle: angle.into(),
+                    operation: op,
+                    target: Some(target),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(missed_lumps(b, f, SOME_REVOLVED, &what), want, "{what}");
+        }
     }
 }

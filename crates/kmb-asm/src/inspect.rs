@@ -1,6 +1,7 @@
 //! 干渉の確認と部品表。どちらも見えているボディ(ジョイントで動かした位置)で調べる。
 
 use crate::fastener::{FASTENER_BODY, fastener_of, name_of};
+use crate::mass::Uncounted;
 use kmb_core::kernel::{
     BooleanOp, Kernel, KernelError, Mesh, P2, P3, Plane, dot, polygon_area, sub,
 };
@@ -474,6 +475,22 @@ pub fn bom_rows(cx: &Context<'_>) -> Vec<BomRow> {
 pub fn bom_rows_with_sources(
     cx: &Context<'_>,
 ) -> (Vec<BomRow>, std::collections::BTreeMap<BomSource, usize>) {
+    let bom = bom(cx);
+    (bom.rows, bom.sources)
+}
+
+/// 部品表の中身。
+pub struct Bom {
+    pub rows: Vec<BomRow>,
+    /// 行にした部品・ボディ → `rows` の番号
+    pub sources: std::collections::BTreeMap<BomSource, usize>,
+    /// 測れないので体積と質量に入れていないボディ。部品のボディが 1 つも測れなければ、その部品は
+    /// 行にもならない
+    pub uncounted: Vec<Uncounted>,
+}
+
+/// 部品表を作る。
+pub fn bom(cx: &Context<'_>) -> Bom {
     let data = cx.data;
     let bodies = cx.visible_bodies();
     let ids: Vec<FeatureId> = bodies.iter().map(|b| b.0).collect();
@@ -532,6 +549,7 @@ pub fn bom_rows_with_sources(
     let mut rows: Vec<BomRow> = Vec::new();
     // 部品(出現なら元の部品)→ 数えた行
     let mut row_of: Vec<(u64, usize)> = Vec::new();
+    let mut uncounted = Vec::new();
     for (((name, kind, shapes, fallback), key), source) in items.into_iter().zip(keys).zip(sources)
     {
         if let Some(&(_, i)) = key.and_then(|k| row_of.iter().find(|(c, _)| *c == k)) {
@@ -548,7 +566,18 @@ pub fn bom_rows_with_sources(
         let mut mass = Some(0.0);
         let mut materials: Vec<String> = Vec::new();
         for (h, root) in &shapes {
-            let Ok(m) = cx.kernel.mass(*h) else { continue };
+            let m = match cx.kernel.mass(*h) {
+                Ok(m) => m,
+                Err(e) => {
+                    uncounted.push(Uncounted {
+                        name: (0..bodies.len())
+                            .find(|i| bodies[*i].1 == *h && roots[*i] == *root)
+                            .map_or_else(|| name.clone(), |i| labels[i].clone()),
+                        reason: e.to_string(),
+                    });
+                    continue;
+                }
+            };
             for i in 0..3 {
                 lo[i] = lo[i].min(m.min[i]);
                 hi[i] = hi[i].max(m.max[i]);
@@ -608,7 +637,11 @@ pub fn bom_rows_with_sources(
             }),
         }
     }
-    (rows, source_rows)
+    Bom {
+        rows,
+        sources: source_rows,
+        uncounted,
+    }
 }
 
 fn fmt_mass(m: Option<f64>) -> String {

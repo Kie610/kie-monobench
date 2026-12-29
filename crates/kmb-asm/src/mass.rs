@@ -80,8 +80,40 @@ pub struct MassRow {
     pub skipped: usize,
 }
 
-/// 見えているボディの質量(材料の無いボディは既定の材料の鋼。部品表と同じ)。
-fn body_masses(cx: &Context<'_>) -> Vec<(FeatureId, String, Option<Mass>)> {
+/// 質量・体積の表で数えなかったボディと、その理由。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Uncounted {
+    /// ブラウザと同じボディの名前
+    pub name: String,
+    pub reason: String,
+}
+
+/// 数えなかったボディの数・名前・理由の文(無ければ `None`)。表の注記と、書き出しの注意に使う。
+pub fn uncounted_text(uncounted: &[Uncounted]) -> Option<String> {
+    let list: Vec<String> = uncounted
+        .iter()
+        .map(|u| format!("「{}」({})", u.name, u.reason))
+        .collect();
+    (!list.is_empty()).then(|| {
+        format!(
+            "数えなかったボディ {} 個(体積と質量に入っていません): {}",
+            list.len(),
+            list.join("、")
+        )
+    })
+}
+
+/// 表の下の注記に、数えなかったボディを足す(無ければそのまま)。
+pub fn with_uncounted(mut table: Table, uncounted: &[Uncounted]) -> Table {
+    if let Some(text) = uncounted_text(uncounted) {
+        table.note = format!("{}\n{text}", table.note);
+        table.empty = "測れるボディがありません".into();
+    }
+    table
+}
+
+/// 見えているボディの質量か、数えられない理由(材料の無いボディは既定の材料の鋼。部品表と同じ)。
+fn body_masses(cx: &Context<'_>) -> Vec<(FeatureId, String, Result<Mass, String>)> {
     let data = cx.data;
     let bodies = cx.visible_bodies();
     let ids: Vec<FeatureId> = bodies.iter().map(|b| b.0).collect();
@@ -97,10 +129,13 @@ fn body_masses(cx: &Context<'_>) -> Vec<(FeatureId, String, Option<Mass>)> {
                 .map(str::to_string)
                 .or_else(|| crate::inspect::fastener_item(cx, root).map(|(_, m)| m))
                 .unwrap_or_else(|| kmb_look::material::DEFAULT_MATERIAL.to_string());
-            let m = kmb_look::material::phys_material(&mat).and_then(|p| {
-                let props = cx.kernel.mass(*h).ok()?;
-                Mass::of_body(&props, p.density)
-            });
+            let m = kmb_look::material::phys_material(&mat)
+                .ok_or_else(|| format!("材料「{mat}」が材料の表にありません"))
+                .and_then(|p| {
+                    let props = cx.kernel.mass(*h).map_err(|e| e.to_string())?;
+                    Mass::of_body(&props, p.density)
+                        .ok_or_else(|| "重心を求められません".to_string())
+                });
             (root, label, m)
         })
         .collect()
@@ -109,14 +144,22 @@ fn body_masses(cx: &Context<'_>) -> Vec<(FeatureId, String, Option<Mass>)> {
 /// 質量特性の行: 組立全体、部品ごと(下の部品のボディも含む。出現の部品も置いた所ごとに 1 行)、
 /// 剛性グループごと、部品に入っていないボディごと。
 pub fn mass_rows(cx: &Context<'_>) -> Vec<MassRow> {
+    mass_rows_with_uncounted(cx).0
+}
+
+/// [`mass_rows`] と、数えなかったボディ。
+pub fn mass_rows_with_uncounted(cx: &Context<'_>) -> (Vec<MassRow>, Vec<Uncounted>) {
     let bodies = body_masses(cx);
     let row = |name: String, kind: &str, roots: &dyn Fn(FeatureId) -> bool| {
-        let picked: Vec<&Option<Mass>> = bodies
+        let picked: Vec<&Result<Mass, String>> = bodies
             .iter()
             .filter(|(r, _, _)| roots(*r))
             .map(|(_, _, m)| m)
             .collect();
-        let parts: Vec<Mass> = picked.iter().filter_map(|m| **m).collect();
+        let parts: Vec<Mass> = picked
+            .iter()
+            .filter_map(|m| m.as_ref().ok().copied())
+            .collect();
         let value = combine(&parts)?;
         Some(MassRow {
             name,
@@ -144,7 +187,11 @@ pub fn mass_rows(cx: &Context<'_>) -> Vec<MassRow> {
             rows.extend(row(label.clone(), "ボディ", &|r| r == *root));
         }
     }
-    rows
+    let uncounted = bodies
+        .into_iter()
+        .filter_map(|(_, name, m)| m.err().map(|reason| Uncounted { name, reason }))
+        .collect();
+    (rows, uncounted)
 }
 
 fn fmt(v: f64, digits: usize) -> String {
@@ -220,3 +267,7 @@ pub fn mass_table(rows: &[MassRow]) -> Table {
         ..Table::default()
     }
 }
+
+#[cfg(test)]
+#[path = "mass_tests.rs"]
+mod uncounted_tests;

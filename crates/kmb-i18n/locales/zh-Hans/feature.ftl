@@ -18,6 +18,7 @@
 # TODO: feature-boolean-unreached-warning
 # TODO: feature-boolean-tools-unreached-warning
 # TODO: feature-extrude-some-unreached-warning
+# TODO: feature-revolve-some-unreached-warning
 
 # feature-mech-cam = Cam
 # feature-mech-cam-tip = Build cam and follower profiles from a displacement diagram and extrude them as separate bodies

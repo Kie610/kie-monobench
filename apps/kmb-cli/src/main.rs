@@ -3,6 +3,7 @@
 //! 文書の扱いとモジュールの操作は、MCP と同じ [`kmb_session::Headless`] に任せる。
 
 mod batch;
+mod mass;
 mod out;
 
 use clap::{Parser, Subcommand};
@@ -867,6 +868,10 @@ fn run(cli: Cli, stdout: &mut Out) -> Result<ExitCode, Problem> {
             w.set_body_material(body.map(kmb_core::FeatureId), &name)?;
             w.save(None)?;
             for b in w.mass()? {
+                if let Some(why) = b.error {
+                    outln!(stdout, "{}: 測れませんでした({why})", b.name)?;
+                    continue;
+                }
                 match (b.material, b.mass) {
                     (Some(m), Some(g)) => outln!(stdout, "{}: {m}、{g:.3} g", b.name)?,
                     _ if b.sheet.is_some() => outln!(stdout, "{}: 面のボディ(体積なし)", b.name)?,
@@ -886,41 +891,7 @@ fn run(cli: Cli, stdout: &mut Out) -> Result<ExitCode, Problem> {
                     serde_json::to_string_pretty(&all).expect("結果は JSON にできる")
                 )?;
             } else {
-                let r3 = |p: [f64; 3]| p.map(|v| (v * 1e3).round() / 1e3 + 0.0);
-                for b in &all {
-                    outln!(stdout, "{}:", b.name)?;
-                    let Some(m) = &b.props else {
-                        if let Some(sheet) = &b.sheet {
-                            outln!(stdout, "  {}", sheet.description)?;
-                            outln!(stdout, "  面積 {:.3} mm²", sheet.area)?;
-                            outln!(
-                                stdout,
-                                "  外形 最小 {:?}、最大 {:?} mm",
-                                r3(sheet.min),
-                                r3(sheet.max)
-                            )?;
-                        }
-                        continue;
-                    };
-                    outln!(stdout, "  体積   {:.3} mm³", m.volume)?;
-                    outln!(stdout, "  表面積 {:.3} mm²", m.area)?;
-                    outln!(
-                        stdout,
-                        "  外形   {:.3} × {:.3} × {:.3} mm(最小 {:?}、最大 {:?})",
-                        m.max[0] - m.min[0],
-                        m.max[1] - m.min[1],
-                        m.max[2] - m.min[2],
-                        r3(m.min),
-                        r3(m.max)
-                    )?;
-                    if let Some(c) = m.centroid {
-                        outln!(stdout, "  重心   {:?} mm", r3(c))?;
-                    }
-                    if let (Some(name), Some(d), Some(g)) = (&b.material, b.density, b.mass) {
-                        outln!(stdout, "  材料   {name}({d} g/cm³)")?;
-                        outln!(stdout, "  質量   {g:.3} g")?;
-                    }
-                }
+                mass::write(stdout, &all)?;
             }
         }
         Command::Pack {

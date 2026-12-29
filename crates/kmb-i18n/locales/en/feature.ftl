@@ -87,6 +87,8 @@ feature-boolean-unreached-warning = The cut or join does not reach the target bo
 feature-boolean-tools-unreached-warning = These tool bodies do not reach the target body: { $names }. Check their position or size.
 # $total: number of extruded shapes, $missed: how many of them miss the target
 feature-extrude-some-unreached-warning = Of the { $total } extruded shapes, the number that do not reach the target body is { $missed }. Check their position or size.
+# $total: number of revolved shapes, $missed: how many of them miss the target
+feature-revolve-some-unreached-warning = Of the { $total } revolved shapes, the number that do not reach the target body is { $missed }. Check their position or size.
 
 feature-mech-cam = Cam
 feature-mech-cam-tip = Build cam and follower profiles from a displacement diagram and extrude them as separate bodies

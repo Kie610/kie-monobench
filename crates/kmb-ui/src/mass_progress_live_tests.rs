@@ -50,6 +50,8 @@ impl Drop for Release {
 struct ReadingKernel {
     gate: Arc<Gate>,
     ui_thread: std::thread::ThreadId,
+    /// 体積を求められない形
+    broken: Option<u64>,
 }
 impl ReadingKernel {
     fn note(&self, name: &'static str) {
@@ -87,6 +89,9 @@ impl Kernel for ReadingKernel {
     }
     fn mass(&self, h: ShapeHandle) -> Result<MassProps, KernelError> {
         self.note("mass");
+        if self.broken == Some(h.0) {
+            return Err(KernelError::Failed("体積を積分できません".into()));
+        }
         if h.0 == 1 && std::thread::current().id() != self.ui_thread {
             self.gate.mass_one.fetch_add(1, Ordering::SeqCst);
         }
@@ -156,9 +161,8 @@ fn call(h: &mut Harness<'static, Workspace>, dir: &Path, tool: &str, args: Value
     assert_eq!(reply["ok"], true, "{reply}");
     h.run_steps(4);
 }
-fn exercise(mode: &str) {
-    let gate = Arc::new(Gate::default());
-    let _release = Release(gate.clone());
+/// 測る体を 2 つ置いた文書を、AI の操作を受ける画面で開く。
+fn open(gate: &Arc<Gate>, broken: Option<u64>) -> (Scratch, Harness<'static, Workspace>) {
     let mut modules = crate::tests::reg();
     Arc::get_mut(&mut modules.registry)
         .expect("作った直後の表")
@@ -168,6 +172,7 @@ fn exercise(mode: &str) {
     modules.kernel = Arc::new(ReadingKernel {
         gate: gate.clone(),
         ui_thread: std::thread::current().id(),
+        broken,
     });
     let mut b = kmb_samples::sample::DocBuilder::new();
     b.feature(BODY, "一つ目", json!({"shape":1}));
@@ -188,6 +193,12 @@ fn exercise(mode: &str) {
         .with_size(egui::vec2(1400.0, 800.0))
         .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
     h.run();
+    (dir, h)
+}
+fn exercise(mode: &str) {
+    let gate = Arc::new(Gate::default());
+    let _release = Release(gate.clone());
+    let (dir, mut h) = open(&gate, None);
     let data = h.state().document().data().clone();
     let depth = h.state().document().undo_depth();
     call(&mut h, &dir.0, "ui_pick", json!({"face":"body1"}));
@@ -272,4 +283,34 @@ fn mass_progress_live_cancel_clears_the_table() {
 #[test]
 fn mass_progress_live_replacing_a_face_rejects_the_old_result() {
     exercise("replace");
+}
+/// 確かめること: 測れないボディの面を選んでも、窓に面の値は残り、理由が画面に出る。続けて選んだ
+/// 別のボディの体積は出る。
+#[test]
+fn a_body_that_cannot_be_measured_keeps_the_face_values_and_the_other_body() {
+    let (dir, mut h) = open(&Arc::new(Gate::default()), Some(1));
+    let settle = |h: &mut Harness<'static, Workspace>| {
+        let began = Instant::now();
+        while h.state().measure_is_waiting() || h.state().cur.work.is_recomputing() {
+            h.step();
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(began.elapsed() < Duration::from_secs(5), "測定の時間切れ");
+        }
+        h.run_steps(4);
+    };
+    let row = |h: &Harness<'static, Workspace>, name: &str| {
+        let rows = &h.state().cur.measure.as_ref().unwrap().report.rows;
+        rows.iter().find(|(k, _)| k == name).map(|r| r.1.clone())
+    };
+    call(&mut h, &dir.0, "ui_pick", json!({"face":"body1"}));
+    call(&mut h, &dir.0, "ui_key", json!({"keys":"I"}));
+    settle(&mut h);
+    assert!(row(&h, "面積").is_some());
+    assert_eq!(row(&h, "ボディの体積"), None);
+    let said = h.state().win.message.clone().unwrap_or_default();
+    assert!(said.contains("体積を積分できません"), "{said}");
+    call(&mut h, &dir.0, "ui_click", json!({"target":"選択をクリア"}));
+    call(&mut h, &dir.0, "ui_pick", json!({"face":"body2"}));
+    settle(&mut h);
+    assert!(row(&h, "ボディの体積").unwrap().starts_with("12"));
 }

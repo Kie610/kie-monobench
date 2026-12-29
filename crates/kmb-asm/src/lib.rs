@@ -46,7 +46,7 @@ pub use inspect::{
 };
 pub use joint::{Frame, How, JOINT, Joint, JointKind, Origin, Snap, TRANSFORM_TYPE};
 pub use link::{LINK, LINK_BODY, Link, LinkBody, LinkCommands};
-pub use mass::{Mass, MassRow, combine, mass_rows, mass_table};
+pub use mass::{Mass, MassRow, Uncounted, combine, mass_rows, mass_table};
 pub use occurrence::{
     DETACH_OCCURRENCE, OCCURRENCE, Occurrence, PLACE_OCCURRENCE, SYNC_OCCURRENCE,
 };
@@ -1515,18 +1515,29 @@ impl Extension for AsmCommands {
             }),
             BOM => Ok(Outcome::Table {
                 title: "部品表".into(),
-                table: bom_table(&bom_rows(cx)),
+                table: {
+                    let bom = inspect::bom(cx);
+                    mass::with_uncounted(bom_table(&bom.rows), &bom.uncounted)
+                },
             }),
             MASS_PROPS => Ok(Outcome::Table {
                 title: "質量特性".into(),
-                table: mass_table(&mass_rows(cx)),
+                table: {
+                    let (rows, uncounted) = mass::mass_rows_with_uncounted(cx);
+                    mass::with_uncounted(mass_table(&rows), &uncounted)
+                },
             }),
             BOM_CSV => {
-                let rows = bom_rows(cx);
+                let bom = inspect::bom(cx);
                 Ok(Outcome::File {
                     suffix: "部品表.csv".into(),
-                    contents: bom_csv(&rows).into_bytes(),
-                    info: json!({"rows": rows.len()}),
+                    contents: bom_csv(&bom.rows).into_bytes(),
+                    info: match mass::uncounted_text(&bom.uncounted) {
+                        Some(text) => {
+                            json!({"rows": bom.rows.len(), (kmb_core::WARNINGS): [text]})
+                        }
+                        None => json!({"rows": bom.rows.len()}),
+                    },
                 })
             }
             _ => return None,
