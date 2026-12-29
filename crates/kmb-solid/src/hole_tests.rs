@@ -928,9 +928,6 @@ fn stacked_points(n: usize, hole: &dyn Fn(Hole) -> Hole) -> (Document, Vec<u32>)
 fn a_hole_on_stacked_points_is_one_hole() {
     use kmb_core::Payload;
     let k = TestKernel::new();
-    if k.is_truck() {
-        kmb_contract::skip!("truck は円すい・ねじ山とのブーリアンが安定しない");
-    }
     let through = |h: Hole| Hole {
         diameter: "5 mm".into(),
         ..h
@@ -990,6 +987,10 @@ fn a_hole_on_stacked_points_is_one_hole() {
         ("山を作るねじ穴", &modeled),
     ];
     for (name, hole) in kinds {
+        // truck は円すい・ねじ山とのブーリアンが安定しないので、SMLib だけで見る
+        if k.is_truck() && ["皿", "山を作るねじ穴"].contains(&name) {
+            continue;
+        }
         let one = result(1, hole);
         let three = result(3, hole);
         assert!((one.0 - three.0).abs() < 1e-6, "{name}: {one:?} {three:?}");
