@@ -1,7 +1,7 @@
 //! 歯車の端の面の、歯の並びと軸。歯の番号で名前の付く辺と角は、歯数を変えると軸のまわりに動くので、
 //! 面に足す物(スケッチの原点・穴の位置の寸法・自動で写す縁)の基準には使わず、軸を使う。
 
-use crate::body_move::{BodyMoves, base_of, body_move_slot, moved_direction};
+use crate::body_move::{BodyMoves, base_of, body_move_slot, moved_cylinder};
 use crate::gear::{GEAR_OUTPUT, GearKind, GearSpec};
 use kmb_core::kernel::{self as k, Matrix4};
 use kmb_core::{Context, EdgeInfo, FeatureId, InputRef, Payload, Plane, ShapeHandle, Value};
@@ -104,18 +104,10 @@ type Slot = (FeatureId, String);
 /// 歯車の諸元を、軸を `m` で動かした物にする。向きごとに違う倍率で、軸に直角な円が円でなくなるか、
 /// 軸に直角でなくなれば、歯車とみなさず `None`。
 fn moved(mut s: GearSpec, m: &Matrix4) -> Option<GearSpec> {
-    let (z, x) = (s.axis.direction, s.axis.reference);
-    let [x, y, z] = [x, k::cross(z, x), z].map(|d| moved_direction(m, d));
-    let size = k::dot(x, x);
-    let near = |v: f64, of: f64| v.abs() < 1e-9 * of;
-    let round = near(k::dot(x, y), size) && near(k::dot(y, y) - size, size);
-    let square = |d| near(k::dot(d, z), (size * k::dot(z, z)).sqrt());
-    if !(round && square(x) && square(y)) {
-        return None;
-    }
+    let c = moved_cylinder(m, s.axis.direction, s.axis.reference)?;
     s.axis.origin = k::transform_point(m, s.axis.origin);
-    s.axis.direction = k::normalize(z);
-    s.axis.reference = k::normalize(x);
+    s.axis.direction = c.axis;
+    s.axis.reference = c.side;
     Some(s)
 }
 

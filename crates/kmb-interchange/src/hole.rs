@@ -6,6 +6,8 @@
 //! `#0` … が付く)。加工はこの名前で、部品の縦の穴のうちどれがその穴の機能のものかを見分ける
 //! ([`hole_face`])。
 
+use crate::body_move::moved_cylinder;
+use kmb_core::kernel::{Matrix4, P3, Plane};
 use kmb_core::{FeatureId, Payload};
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +49,11 @@ pub struct HoleInfo {
     pub thread_depth: Option<f64>,
     /// 穴の径
     pub diameter: f64,
-    /// 穴の数(点の数)
+    /// 穴の数(同じ位置に重なった点は 1 つと数える)
     pub count: usize,
+    /// 穴の軸の向き(長さ 1。大きさを変えたボディで、径と深さの倍率を分けるのに使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<P3>,
     /// ザグリの径と深さ(ザグリの穴だけ)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counterbore: Option<(f64, f64)>,
@@ -59,6 +64,35 @@ pub struct HoleInfo {
 
 impl Payload for HoleInfo {
     const TYPE: &'static str = "hole.info@1";
+}
+
+impl HoleInfo {
+    /// ボディと一緒に行列 `m` で動かした穴の情報。大きさが変われば寸法を同じ倍率で変え、規格の呼びの
+    /// 穴ではなくなるので、径だけの穴にする。穴が円でなくなれば `None`。軸の向きの無い情報は変えない。
+    pub fn moved(&self, m: &Matrix4) -> Option<HoleInfo> {
+        let mut h = self.clone();
+        let Some(axis) = self.axis else {
+            return Some(h);
+        };
+        let c = moved_cylinder(m, axis, Plane::from_point_normal([0.0; 3], axis).x_axis)?;
+        h.axis = Some(c.axis);
+        let same = |v: f64| (v - 1.0).abs() < 1e-9;
+        if same(c.radial) && same(c.along) {
+            return Some(h);
+        }
+        h.tap = Tap::Simple;
+        h.size = None;
+        h.thread_depth = None;
+        h.diameter *= c.radial;
+        h.counterbore = h
+            .counterbore
+            .map(|(d, deep)| (d * c.radial, deep * c.along));
+        h.countersink = h.countersink.map(|(d, angle)| {
+            let half = ((angle / 2.0).tan() * c.radial / c.along).atan();
+            (d * c.radial, 2.0 * half)
+        });
+        Some(h)
+    }
 }
 
 /// 穴のどの部分を削るか。

@@ -7,7 +7,7 @@ use kmb_core::{
     EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Payload, RefKind, Registry,
     Value,
 };
-use kmb_interchange::{BodyMove, BodyMoves, body_move_slot};
+use kmb_interchange::{BodyMove, BodyMoves, body_move_slot, breaks_cylinder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -96,6 +96,19 @@ pub fn scaling(c: P3, s: P3) -> k::Matrix4 {
     m
 }
 
+/// 形 `body` の、一周の円の縁を持つ円筒の面のうち、`m` で円でなくなる面の数。
+fn oval_faces(kernel: &dyn kmb_core::Kernel, body: kmb_core::ShapeHandle, m: &k::Matrix4) -> usize {
+    // 円の辺を挙げられないカーネルでは数えない(知らせるだけなので、形は止めない)
+    let edges = kernel.arc_edges(body).unwrap_or_default();
+    edges
+        .iter()
+        .filter(|e| e.a == e.b)
+        .filter(|e| e.arc.is_some_and(|a| breaks_cylinder(m, a.axis)))
+        .map(|e| &e.faces[1])
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
 impl Feature for ScaleBody {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
         let mut v = vec![output(self.body, "body")];
@@ -121,6 +134,15 @@ impl Feature for ScaleBody {
         if !k::is_rigid(&m) {
             let moved = BodyMove::of_copy(ctx.kernel(), self.body, src, &m);
             out.insert(body_move_slot("body"), BodyMoves(vec![moved]).to_value());
+        }
+        let oval = oval_faces(ctx.kernel(), src, &m);
+        if oval > 0 {
+            kmb_core::add_warnings(
+                &mut out,
+                vec![format!(
+                    "X・Y・Z の尺度が違うため、丸い穴や軸の面 {oval} つが円でなくなりました。その面のねじ山の陰影は消え、穴の加工にも使えません"
+                )],
+            );
         }
         Ok(out)
     }

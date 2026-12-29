@@ -525,9 +525,7 @@ impl Workspace {
         let sources: Vec<kmb_interchange::MarkSource<'_>> =
             marks.iter().map(|(r, h, m)| (*r, *h, m)).collect();
         let mut threads = kmb_ui_view3d::view3d::ThreadMarks::new();
-        for (last, m) in
-            kmb_interchange::marks_by_body(self.cur.work.kernel().as_ref(), &shown, &sources)
-        {
+        for (last, m) in kmb_interchange::marks_by_body(&self.context(), &shown, &sources) {
             threads.entry(last).or_default().extend(m);
         }
         self.cur.scene.set_thread_marks(threads);

@@ -501,7 +501,7 @@ fn spread_threads(cx: &Context<'_>, root: FeatureId, h: ShapeHandle) -> Vec<Thre
         .collect();
     shown.push((root, h, root));
     let sources: Vec<MarkSource<'_>> = made.iter().map(|m| (m.root, m.body, &m.marks)).collect();
-    marks_by_body(cx.kernel.as_ref(), &shown, &sources)
+    marks_by_body(cx, &shown, &sources)
         .remove(&root)
         .unwrap_or_default()
 }

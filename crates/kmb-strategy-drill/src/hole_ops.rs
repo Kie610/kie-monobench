@@ -16,7 +16,10 @@ use crate::holes::{self, Need, PlannedOp};
 use crate::{DRILL, Drill};
 use kmb_cam_setup::{OpBase, SETUP, Setup};
 use kmb_cam_tool::{TOOLS, TOOLS_V1, ToolKind, ToolLibrary};
-use kmb_core::{Action, Context, Edit, Extension, FeatureId, Outcome, Payload, Place, Value};
+use kmb_core::{
+    Action, Context, Edit, Extension, FeatureId, InputRef, Outcome, Payload, Place, ShapeHandle,
+    Value,
+};
 use kmb_interchange::{HOLE_OUTPUT, HoleInfo, HolePart};
 use std::sync::Arc;
 
@@ -74,22 +77,50 @@ fn hole_features(cx: &Context<'_>) -> Vec<(FeatureId, HoleInfo)> {
         .collect()
 }
 
-/// 穴の機能をセットアップのボディが持っているか(面の名前で見る)。
-fn in_body(cx: &Context<'_>, setup: FeatureId, hole: FeatureId) -> bool {
-    let Some(s) = cx
-        .data
-        .feature(setup)
-        .and_then(|f| serde_json::from_value::<Setup>(f.data.clone()).ok())
-    else {
-        return false;
+/// セットアップが読むボディの形(そのセットアップの手前での最新の形)。
+fn setup_shape(cx: &Context<'_>, setup: FeatureId) -> Option<ShapeHandle> {
+    let s: Setup = serde_json::from_value(cx.data.feature(setup)?.data.clone()).ok()?;
+    let body = InputRef::Output {
+        feature: s.body,
+        slot: "body".into(),
     };
-    let Some(Value::Shape(h)) = cx.output(s.body, "body") else {
-        return false;
+    let InputRef::Output { feature, slot } = cx.report.bodies.resolve(setup, &body) else {
+        return None;
     };
+    shape_of(cx, feature, &slot)
+}
+
+fn shape_of(cx: &Context<'_>, feature: FeatureId, slot: &str) -> Option<ShapeHandle> {
+    match cx.output(feature, slot)? {
+        Value::Shape(h) => Some(*h),
+        _ => None,
+    }
+}
+
+/// 穴の機能をセットアップの形が持っているか(面の名前で見る)。
+fn in_body(cx: &Context<'_>, shape: ShapeHandle, hole: FeatureId) -> bool {
     let prefix = kmb_interchange::hole::face_prefix(hole);
     cx.kernel
-        .faces(*h)
+        .faces(shape)
         .is_ok_and(|fs| fs.iter().any(|f| f.name.starts_with(&prefix)))
+}
+
+/// 穴の機能 `hole` の情報 `info` を、セットアップの形 `shape` での寸法にする。穴を開けた後に大きさを
+/// 変えて、穴が円でなくなっていれば `None`。
+fn info_in(
+    cx: &Context<'_>,
+    shape: Option<ShapeHandle>,
+    hole: FeatureId,
+    info: HoleInfo,
+) -> Option<HoleInfo> {
+    let root = kmb_core::body_root(cx.data, cx.registry, hole);
+    let moved = shape_of(cx, hole, "body")
+        .zip(shape)
+        .and_then(|(from, to)| kmb_interchange::carried(cx, root, from, to));
+    match moved {
+        Some(m) => info.moved(&m),
+        None => Some(info),
+    }
 }
 
 /// 削る順の段: ザグリ、もみつけ、穴、皿。
@@ -109,12 +140,23 @@ struct Group {
     ops: Vec<PlannedOp>,
 }
 
-fn groups(cx: &Context<'_>, lib: &ToolLibrary, only: &dyn Fn(FeatureId) -> bool) -> Vec<Group> {
+/// 穴の機能のまとまりと、円でなくなって穴あけで削れない穴の機能。
+fn groups(
+    cx: &Context<'_>,
+    lib: &ToolLibrary,
+    shape: Option<ShapeHandle>,
+    only: &dyn Fn(FeatureId) -> bool,
+) -> (Vec<Group>, Vec<FeatureId>) {
     let mut out: Vec<Group> = Vec::new();
+    let mut oval = Vec::new();
     for (id, h) in hole_features(cx) {
         if !only(id) {
             continue;
         }
+        let Some(h) = info_in(cx, shape, id, h) else {
+            oval.push(id);
+            continue;
+        };
         let plan = holes::plan(&h, lib);
         if let Some(g) = out
             .iter_mut()
@@ -129,7 +171,7 @@ fn groups(cx: &Context<'_>, lib: &ToolLibrary, only: &dyn Fn(FeatureId) -> bool)
             });
         }
     }
-    out
+    (out, oval)
 }
 
 /// セットアップの穴あけのうち、穴の機能 `hole` の部分 `part`(V ならもみつけ)を削るもの。
@@ -160,18 +202,24 @@ fn covering(
 struct Proposal {
     edits: Vec<Edit>,
     needs: Vec<Need>,
+    /// 円でなくなって穴あけで削れない穴の機能の名前
+    oval: Vec<String>,
 }
 
 fn propose(cx: &Context<'_>, setup: FeatureId, tools: FeatureId, check_body: bool) -> Proposal {
     let mut p = Proposal {
         edits: vec![],
         needs: vec![],
+        oval: vec![],
     };
     let Some(lib) = library(cx, tools) else {
         return p;
     };
-    let only = |id: FeatureId| !check_body || in_body(cx, setup, id);
-    let gs = groups(cx, &lib, &only);
+    let shape = setup_shape(cx, setup);
+    let only = |id: FeatureId| !check_body || shape.is_some_and(|h| in_body(cx, h, id));
+    let (gs, oval) = groups(cx, &lib, shape, &only);
+    let name = |id: &FeatureId| cx.data.feature(*id).map(|f| f.name.clone());
+    p.oval = oval.iter().filter_map(name).collect();
     let mut steps: Vec<(u8, usize, usize)> = Vec::new();
     for (gi, g) in gs.iter().enumerate() {
         for (oi, op) in g.ops.iter().enumerate() {
@@ -368,7 +416,12 @@ fn run(id: &str, cx: &Context<'_>) -> Option<Result<Outcome, kmb_core::Problem>>
             HOLE_OPS => {
                 let p = propose(cx, setup, tools, true);
                 if p.edits.is_empty() {
-                    return Err(if p.needs.is_empty() {
+                    return Err(if !p.oval.is_empty() {
+                        format!(
+                            "{} は、ボディの X・Y・Z の尺度が違うため円でなくなり、穴あけでは削れません",
+                            p.oval.join("・")
+                        )
+                    } else if p.needs.is_empty() {
                         "穴の加工はもう揃っています(穴の機能を足すか直してから押す)".into()
                     } else {
                         format!(

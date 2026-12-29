@@ -2,11 +2,12 @@
 //! 3D のビューが読んで、その円筒の面にねじ山の陰影を付ける(形は変えない)。
 //!
 //! 面は名前でなく円筒の幾何(軸・半径・軸の向きの範囲)で示す。後の機能で面の名前が分かれても、
-//! 同じ円筒が残っていれば付いていく。
+//! 同じ円筒が残っていれば付いていく。印を出した後にボディを動かした分・大きさを変えた分は、読む側
+//! ([`marks_by_body`])が掛ける。
 
-use crate::body_move::base_of;
-use kmb_core::kernel::{Matrix4, mat_mul, rigid_inverse, transform_point};
-use kmb_core::{FeatureId, Kernel, Payload, ShapeHandle};
+use crate::body_move::{base_of, carried, moved_cylinder};
+use kmb_core::kernel::{Matrix4, Plane, mat_mul, rigid_inverse, transform_point};
+use kmb_core::{Context, FeatureId, Payload, ShapeHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -40,15 +41,19 @@ impl Payload for ThreadMarks {
 }
 
 impl ThreadMark {
-    /// 行列 `m`(回転・平行移動・鏡映)で動かした印。
-    pub fn moved(&self, m: &Matrix4) -> ThreadMark {
-        let tip = transform_point(m, kmb_core::kernel::add(self.start, self.axis));
-        let start = transform_point(m, self.start);
-        ThreadMark {
-            start,
-            axis: kmb_core::kernel::normalize(kmb_core::kernel::sub(tip, start)),
-            ..*self
-        }
+    /// 行列 `m` で動かした印。大きさを変える行列なら、径・長さ・ピッチも穴やボスと同じ倍率で変わる。
+    /// 向きごとに違う倍率で円筒が円でなくなれば、印を付ける面が無いので `None`。
+    pub fn moved(&self, m: &Matrix4) -> Option<ThreadMark> {
+        let side = Plane::from_point_normal([0.0; 3], self.axis).x_axis;
+        let c = moved_cylinder(m, self.axis, side)?;
+        Some(ThreadMark {
+            start: transform_point(m, self.start),
+            axis: c.axis,
+            length: self.length * c.along,
+            radius: self.radius * c.radial,
+            pitch: self.pitch * c.along,
+            internal: self.internal,
+        })
     }
 }
 
@@ -63,12 +68,13 @@ pub type MarkSource<'a> = (FeatureId, Option<ShapeHandle>, &'a ThreadMarks);
 /// 印は、それを出した機能のボディに付ける。同じ形を置き直したボディ(同じ部品をいくつも置いた物、
 /// 同じ形を写した物。カーネルの置き直した形の元が同じ)にも、置き方の違いだけ動かして付ける。
 /// ねじは部品の形の一部なので、どの置き場所の面に付けても、同じ部品の全部の置き場所に出す。
-/// 印を出した後にボディを動かした分(ジョイントなど)も、形の置き方の違いとして付いて行く。
+/// 印を出した後にボディを動かした分(ジョイントなど)・大きさを変えた分(尺度)も付いて行く。
 pub fn marks_by_body(
-    kernel: &dyn Kernel,
+    cx: &Context<'_>,
     bodies: &[ShownBody],
     sources: &[MarkSource<'_>],
 ) -> BTreeMap<FeatureId, Vec<ThreadMark>> {
+    let kernel = &**cx.kernel;
     let placed: Vec<(ShapeHandle, Matrix4)> = bodies.iter().map(|b| base_of(kernel, b.1)).collect();
     let mut out: BTreeMap<FeatureId, Vec<ThreadMark>> = BTreeMap::new();
     for (root, made, marks) in sources {
@@ -76,13 +82,11 @@ pub fn marks_by_body(
             continue;
         };
         let (base, m) = placed[owner];
-        // 持ち主の今の形の上の印(印を出した形の後に形を変えていれば、出した時の位置のまま)
-        let here: Vec<ThreadMark> = match made.map(|h| base_of(kernel, h)) {
-            Some((b, mf)) if b == base => {
-                let to = mat_mul(&m, &rigid_inverse(&mf));
-                marks.marks.iter().map(|k| k.moved(&to)).collect()
-            }
-            _ => marks.marks.clone(),
+        // 持ち主の今の形の上の印(移り変わりをたどれなければ、出した時の位置のまま)
+        let to = made.and_then(|h| carried(cx, *root, h, bodies[owner].1));
+        let here: Vec<ThreadMark> = match to {
+            Some(to) => marks.marks.iter().filter_map(|k| k.moved(&to)).collect(),
+            None => marks.marks.clone(),
         };
         for (i, b) in bodies.iter().enumerate() {
             if i == owner {
@@ -91,7 +95,7 @@ pub fn marks_by_body(
                 let to = mat_mul(&placed[i].1, &rigid_inverse(&m));
                 out.entry(b.0)
                     .or_default()
-                    .extend(here.iter().map(|k| k.moved(&to)));
+                    .extend(here.iter().filter_map(|k| k.moved(&to)));
             }
         }
     }

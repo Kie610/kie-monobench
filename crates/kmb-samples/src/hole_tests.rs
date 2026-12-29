@@ -272,6 +272,71 @@ fn centers(tp: &Toolpath) -> Vec<[i64; 2]> {
     v
 }
 
+/// 同じ位置に重ねた 2 点の穴は、穴あけの位置も 1 つになる。
+#[test]
+fn stacked_points_are_drilled_once() {
+    let mut p = part(false);
+    // 通し穴の 2 つ目の点を 1 つ目 (30, 25) に重ねる
+    let hole = p.doc.data().feature(p.plain).unwrap().data.clone();
+    let sketch = FeatureId(hole["sketch"].as_u64().unwrap());
+    let mut entities = p.doc.data().feature(sketch).unwrap().data["entities"].clone();
+    entities[1]["x"] = entities[0]["x"].clone();
+    set(&mut p.doc, sketch, "entities", entities);
+    run(&mut p.doc, HOLE_OPS, Some(p.setup)).unwrap();
+    let plain = drills(&p.doc)
+        .into_iter()
+        .find(|(_, n, _)| n == "通し穴: 穴")
+        .unwrap();
+    // セットアップの原点は、板より 2 mm 大きいストックの角
+    assert_eq!(centers(&path(&mut p.doc, plain.0)), vec![[3200, 2700]]);
+}
+
+/// ボディの大きさを尺度で変えた後の「穴から加工を作る」は、変えた後の径で工具を選び、規格のねじの
+/// 下穴とはみなさない。円でなくなった穴は、理由を言って断る。
+#[test]
+fn holes_of_a_scaled_body_are_planned_with_their_new_size() {
+    let scaled = |scale: serde_json::Value| {
+        let mut p = part(false);
+        let mut data = scale;
+        data["body"] = p.counterbore.0.into();
+        let insert = |doc: &mut Document, type_id: &str, data| {
+            let edit = kmb_core::Edit::Insert {
+                type_id: type_id.into(),
+                name: type_id.into(),
+                data,
+            };
+            doc.apply_edits("足す", vec![edit]).unwrap()[0]
+        };
+        let body = insert(&mut p.doc, "solid.scale@1", data);
+        let setup = serde_json::to_value(Setup::new(body)).unwrap();
+        let setup = insert(&mut p.doc, SETUP, setup);
+        (p, setup)
+    };
+    let (mut p, setup) = scaled(serde_json::json!({"factor": "2"}));
+    run(&mut p.doc, HOLE_OPS, Some(setup)).unwrap();
+    assert_eq!(recompute(&mut p.doc).error_count(), 0);
+    let ops: Vec<(String, u32)> = drills(&p.doc)
+        .into_iter()
+        .map(|(_, n, d)| (n, d.base.tool))
+        .collect();
+    // 径は 2 倍: ザグリ 13(平 6)、ネジ穴の下穴だった穴 5(平 3.175)、通し穴 12・ザグリ穴の穴 6.8(平 6)
+    assert_eq!(
+        ops,
+        vec![
+            ("ザグリ穴: ザグリ".to_string(), 1),
+            ("ネジ穴: 穴".to_string(), 2),
+            ("通し穴: 穴".to_string(), 1),
+            ("ザグリ穴: 穴".to_string(), 1),
+        ]
+    );
+    let (mut p, setup) = scaled(serde_json::json!({"mode": "non_uniform", "x": "2"}));
+    let why = run(&mut p.doc, HOLE_OPS, Some(setup)).unwrap_err();
+    assert!(
+        why.contains("ネジ穴") && why.contains("円でなくなり"),
+        "{why}"
+    );
+}
+
 #[test]
 fn holes_become_drilling_operations_that_follow_the_hole() {
     let mut p = part(false);
