@@ -67,8 +67,14 @@ pub(crate) fn to_curve(
     curve: EntityId,
     p: [f64; 2],
 ) -> Option<f64> {
+    to_entity(sketch.entity(curve)?, sol, p)
+}
+
+/// [`to_curve`] の、曲線を番号で探さずに渡す物(点と曲線の全部の組を調べる時に、組ごとに
+/// 要素の全部から探すと、線の数の 3 乗の時間がかかる)。
+pub(crate) fn to_entity(curve: &Entity, sol: &Solution, p: [f64; 2]) -> Option<f64> {
     let at = |id: &EntityId| sol.points.get(id).copied();
-    match sketch.entity(curve)? {
+    match curve {
         Entity::Line { a, b, .. } => {
             let (a, b) = (at(a)?, at(b)?);
             let d = [b[0] - a[0], b[1] - a[1]];

@@ -4,7 +4,7 @@
 use crate::{TEXT, Text};
 use kmb_core::{
     Action, Arg, Context, Curves, Edit, Extension, Gesture, Handle, Input, LineKind, Outcome,
-    Overlay, Place,
+    Overlay, Place, Profile, Segment,
 };
 use kmb_sketch::{SKETCH, Sketch, SketchPlane};
 
@@ -124,9 +124,43 @@ fn selected_text(cx: &Context<'_>) -> Option<(kmb_core::FeatureId, Text)> {
     Some((id, serde_json::from_value(f.data.clone()).ok()?))
 }
 
+/// 輪郭のフォントの字の線 `segments` から、塗った領域 `regions` の縁だけを残す。
+///
+/// 輪郭のフォントには、1 つの字を重なる輪で描く物がある(「口」の枠と下の横棒、「A」の足と横棒)。
+/// 重なる輪をそのままスケッチの線にすると、囲まれた所が全部塗られて字の穴が埋まる。
+pub(crate) fn outline_lines(segments: &[Segment], regions: &[kmb_core::Region]) -> Vec<Segment> {
+    let named: Vec<_> = (1..)
+        .map(kmb_sketch::EntityId)
+        .zip(segments.iter().cloned())
+        .collect();
+    kmb_sketch::outline_within(&named, regions)
+}
+
+/// スケッチに足す形。
+pub(crate) fn shapes_of(segments: &[Segment]) -> Vec<kmb_sketch::Shape> {
+    segments
+        .iter()
+        .map(|s| match *s {
+            Segment::Line { a, b } => kmb_sketch::Shape::Line { a, b },
+            Segment::Arc {
+                center,
+                radius,
+                start,
+                end,
+            } => kmb_sketch::Shape::Arc {
+                center,
+                radius,
+                start,
+                end,
+            },
+            Segment::Circle { center, radius } => kmb_sketch::Shape::Circle { center, radius },
+        })
+        .collect()
+}
+
 /// 文字を線に分解する。
 /// 今の文字の線(`curves`)を、同じ平面の新しいスケッチの線分・円弧にする。字の中でつながる端は
-/// 1 つの点にまとめる。元の文字は抑制する(消さない。抑制を外せば戻る)。文字を使っていた機能は
+/// 1 つの点にまとめる。輪郭のフォントの重なる輪は、塗った形の縁だけにする([`outline_lines`])。元の文字は抑制する(消さない。抑制を外せば戻る)。文字を使っていた機能は
 /// 新しいスケッチを選び直す。
 fn explode_text(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let (id, text) = selected_text(cx).ok_or("文字を選んでいません")?;
@@ -154,27 +188,11 @@ fn explode_text(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             ..Default::default()
         },
     };
-    let shapes: Vec<kmb_sketch::Shape> = curves
-        .segments
-        .iter()
-        .map(|s| match *s {
-            kmb_core::Segment::Line { a, b } => kmb_sketch::Shape::Line { a, b },
-            kmb_core::Segment::Arc {
-                center,
-                radius,
-                start,
-                end,
-            } => kmb_sketch::Shape::Arc {
-                center,
-                radius,
-                start,
-                end,
-            },
-            kmb_core::Segment::Circle { center, radius } => {
-                kmb_sketch::Shape::Circle { center, radius }
-            }
-        })
-        .collect();
+    let segments = match cx.output(id, "profile").and_then(Profile::from_value) {
+        Some(p) if text.outline.is_some() => outline_lines(&curves.segments, &p.regions),
+        _ => curves.segments,
+    };
+    let shapes = shapes_of(&segments);
     let added = sketch.insert_shapes(&shapes, kmb_sketch::Place::default());
     if added.is_empty() {
         return Err("文字の線が短すぎて、分解できる線がありません".into());

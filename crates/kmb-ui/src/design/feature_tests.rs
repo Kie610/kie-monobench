@@ -999,6 +999,42 @@ fn text_is_exploded_into_lines_of_a_new_sketch_on_the_same_face() {
     assert!(ws.cur.work.doc().data().feature(sketch).is_none());
 }
 
+#[test]
+fn exploding_an_outline_letter_keeps_its_hole() {
+    // 「口」は枠と下の横棒の重なる輪で描いてある。重なる輪のまま線にすると穴が埋まる
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kmb-text/tests/fonts/kmb-test-jp.ttf"
+    ))
+    .unwrap();
+    let mut font = kmb_text::OutlineFont::open(&bytes, 0).unwrap();
+    assert!(font.add_glyphs(&bytes, 0, "口").unwrap().is_empty());
+    let mut b = kmb_samples::sample::DocBuilder::new();
+    let text = b.feature(
+        kmb_text::TEXT,
+        "名入れ",
+        kmb_text::Text {
+            text: "口".into(),
+            outline: Some(font),
+            ..Default::default()
+        },
+    );
+    let mut ws = Workspace::new(b.finish("名入れ"), None, reg());
+    let holes = |ws: &Workspace, id| -> Vec<usize> {
+        ws.output(id, "profile")
+            .and_then(kmb_core::Profile::from_value)
+            .expect("領域がある")
+            .regions
+            .iter()
+            .map(|r| r.holes.len())
+            .collect()
+    };
+    ws.select(text);
+    assert_eq!(holes(&ws, text), [1]);
+    let sketch = ws.run_action(kmb_text::EXPLODE_TEXT).expect("分解できる");
+    assert_eq!(holes(&ws, sketch), [1]);
+}
+
 /// パラメータの一覧の、入力欄に出ている文字(上から順)。
 fn param_fields(h: &Harness<'_, Workspace>) -> Vec<String> {
     use egui_kittest::kittest::NodeT;

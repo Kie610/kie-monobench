@@ -238,6 +238,25 @@ pub fn regions_of_segments(segs: &[(EntityId, Segment)], plane: Plane) -> (Profi
     (profile, faces)
 }
 
+/// 線 `segs` で仕切られた一番小さな領域のうち、中の点が `target` のどれかに入る物を合わせた形の縁。
+/// 重なった形の内側の線を除き、残る所は元の線分・円弧のまま(交点で分けて)返す。文字の輪のように、
+/// 重なる輪をどう塗るかが別に決まっている時に使う。
+pub fn outline_within(segs: &[(EntityId, Segment)], target: &[Region]) -> Vec<Segment> {
+    let a = Arrangement::with_curves(segs, &vec![None; segs.len()]);
+    let kept: Vec<&Region> = a
+        .faces
+        .iter()
+        .map(|f| &f.region)
+        .filter(|r| interior_point(r).is_some_and(|p| target.iter().any(|t| region_contains(t, p))))
+        .collect();
+    merge_regions(&kept)
+        .into_iter()
+        .flat_map(|r| std::iter::once(r.outer).chain(r.holes))
+        .flat_map(|l| l.edges)
+        .map(|e| e.segment)
+        .collect()
+}
+
 /// 選べる領域にする。同じ線に囲まれた領域どうしは、名前に側の印を付けて見分ける
 /// ([`kmb_interchange::region_name`])。
 fn named(faces: Vec<Face>) -> Vec<ProfileFace> {

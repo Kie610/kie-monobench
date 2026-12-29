@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fonts::FontIndex;
+use kmb_sketch::Sketch;
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
@@ -259,4 +260,156 @@ fn small_parts_and_large_crossings_of_a_letter_are_kept() {
     // 交わる細い画の先(同じ向きに回る)も残る
     let r = drawn("M 0 0 L 600 0 L 600 5 L 0 5 Z M 598 -300 L 602 -300 L 602 300 L 598 300 Z");
     assert_eq!(r.len(), 1, "{r:?}");
+}
+
+/// 字を線に分解したスケッチ(分解の操作と同じ線)。
+fn exploded(text: &str, f: &OutlineFont) -> Sketch {
+    let style = Style::new(Font::Sans, 10.0);
+    let laid = lay_out_with(text, &style, Some(f), [0.0, 0.0]);
+    let lines = crate::commands::outline_lines(&laid.segments, &regions_of(text, f, &style));
+    let mut s = Sketch::default();
+    s.insert_shapes(&crate::commands::shapes_of(&lines), Default::default());
+    s
+}
+
+fn sketch_regions(s: &Sketch) -> Vec<kmb_core::Region> {
+    let sol = kmb_sketch::solve(s, &Default::default()).unwrap();
+    kmb_sketch::profile_of(s, &sol, kmb_core::Plane::XY)
+        .0
+        .regions
+}
+
+/// 輪の左下と右上。
+fn ring_box(r: &kmb_core::ProfileLoop) -> ([f64; 2], [f64; 2]) {
+    bounds(
+        &r.edges
+            .iter()
+            .map(|e| e.segment.clone())
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn inside(p: [f64; 2], (lo, hi): ([f64; 2], [f64; 2])) -> bool {
+    (0..2).all(|i| p[i] > lo[i] - 1e-6 && p[i] < hi[i] + 1e-6)
+}
+
+/// どこも(両端と途中の点で見る)`within` に入る線。
+fn lines_within(s: &Sketch, within: impl Fn([f64; 2]) -> bool) -> Vec<EntityId> {
+    let sol = kmb_sketch::solve(s, &Default::default()).unwrap();
+    kmb_sketch::entity_segments(s, &sol, false)
+        .into_iter()
+        .filter(|(_, g)| {
+            g.polyline(8)
+                .into_iter()
+                .chain([g.end_point()])
+                .all(&within)
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn removing_a_part_of_exploded_letters_keeps_the_holes_of_the_rest() {
+    let f = font(&jp(), "A8回");
+    let whole = exploded("A8回", &f);
+    let before = sketch_regions(&whole);
+    let mut holes: Vec<_> = before.iter().map(|x| x.holes.len()).collect();
+    holes.sort_unstable();
+    assert_eq!(holes, [1, 1, 1, 2], "A・回の外・回の中・8");
+    // 1 字(回は中の四角だけも)を消すと、残った字は穴ごと元のまま
+    for gone in &before {
+        let gone = ring_box(&gone.outer);
+        let mut s = whole.clone();
+        s.remove_entities(&lines_within(&s, |p| inside(p, gone)));
+        let kept: Vec<_> = before
+            .iter()
+            .filter(|r| {
+                let (lo, hi) = ring_box(&r.outer);
+                !(inside(lo, gone) && inside(hi, gone))
+            })
+            .collect();
+        let after = sketch_regions(&s);
+        assert!(!kept.is_empty());
+        assert_eq!(after.len(), kept.len(), "{gone:?}");
+        for b in kept {
+            let same = after
+                .iter()
+                .any(|a| a.holes.len() == b.holes.len() && (area(a) - area(b)).abs() < 1e-9);
+            assert!(same, "{gone:?} を消すと {:?} が変わる", ring_box(&b.outer));
+        }
+    }
+}
+
+#[test]
+fn cutting_off_the_lower_half_of_an_8_keeps_the_hole_of_the_upper_half() {
+    let f = font(&jp(), "8");
+    let mut s = exploded("8", &f);
+    let before = sketch_regions(&s);
+    assert_eq!((before.len(), before[0].holes.len()), (1, 2));
+    // 2 つの穴の間を通る横線を引き、外の輪の下をトリムする
+    let mut inner: Vec<_> = before[0].holes.iter().map(ring_box).collect();
+    inner.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    let y = (inner[0].1[1] + inner[1].0[1]) / 2.0;
+    let (lo, hi) = ring_box(&before[0].outer);
+    let [a, b] = [lo[0] - 1.0, hi[0] + 1.0].map(|x| s.add_point(x, y));
+    let bar = s.add_line(a, b);
+    let sol = kmb_sketch::solve(&s, &Default::default()).unwrap();
+    let crossing: Vec<_> = kmb_sketch::entity_segments(&s, &sol, false)
+        .into_iter()
+        .filter(|(id, g)| {
+            let (p, q) = (g.start_point(), g.end_point());
+            *id != bar && (p[1] - y) * (q[1] - y) < 0.0
+        })
+        .map(|(id, g)| (id, [g.start_point(), g.end_point()]))
+        .collect();
+    assert_eq!(crossing.len(), 2, "外の輪を左右で切る");
+    for (id, ends) in crossing {
+        let low = if ends[0][1] < y { ends[0] } else { ends[1] };
+        assert!(s.trim(id, low));
+    }
+    let below = lines_within(&s, |p| p[1] < y - 1e-6);
+    // 下の穴の輪を残しても消しても、上の穴は穴のまま
+    let ring = lines_within(&s, |p| inside(p, inner[0]));
+    for keep_ring in [true, false] {
+        let mut t = s.clone();
+        let gone: Vec<_> = below
+            .iter()
+            .copied()
+            .filter(|id| !(keep_ring && ring.contains(id)))
+            .collect();
+        t.remove_entities(&gone);
+        let after = sketch_regions(&t);
+        assert_eq!(after.len(), 1 + usize::from(keep_ring), "{keep_ring}");
+        let upper = after.iter().find(|r| !r.holes.is_empty()).expect("上の穴");
+        assert_eq!(upper.holes.len(), 1);
+        let (p, q) = ring_box(&upper.holes[0]);
+        for i in 0..2 {
+            assert!((p[i] - inner[1].0[i]).abs() < 1e-6, "{p:?}");
+            assert!((q[i] - inner[1].1[i]).abs() < 1e-6, "{q:?}");
+        }
+    }
+}
+
+/// 重なる輪で描く字(「口」の枠と横棒、「A」の足と横棒、輪が自分と交わる「の」)も、線に分解した時に
+/// 穴が埋まらず、文字のまま押し出した時と同じ領域になる。
+#[test]
+fn exploded_letters_have_the_same_regions_as_the_text() {
+    for (bytes, text) in [(jp(), "A8回口のOg"), (cff(), "A8Og")] {
+        for ch in text.chars().map(String::from) {
+            let f = font(&bytes, &ch);
+            let summary = |mut r: Vec<kmb_core::Region>| {
+                r.sort_by(|a, b| area(a).total_cmp(&area(b)));
+                r.iter()
+                    .map(|x| (x.holes.len(), area(x)))
+                    .collect::<Vec<_>>()
+            };
+            let as_text = summary(regions_of(&ch, &f, &Style::new(Font::Sans, 10.0)));
+            let as_lines = summary(sketch_regions(&exploded(&ch, &f)));
+            assert_eq!(as_lines.len(), as_text.len(), "{ch}");
+            for (a, b) in as_lines.iter().zip(&as_text) {
+                assert_eq!(a.0, b.0, "{ch} の穴");
+                assert!((a.1 - b.1).abs() < 1e-2, "{ch}: {} ≠ {}", a.1, b.1);
+            }
+        }
+    }
 }

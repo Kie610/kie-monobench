@@ -102,7 +102,7 @@ pub use pattern::{
 };
 pub use pattern_expr::{COPY_ID_BASE, DirectionExpressions, PatternExpressions};
 pub use profile::{
-    curves_of, entity_segments, faces_of, interior_point, open_ends_of, profile_of,
+    curves_of, entity_segments, faces_of, interior_point, open_ends_of, outline_within, profile_of,
     regions_of_segments, winding,
 };
 pub use reference::{
@@ -717,6 +717,8 @@ mod keep_drawn_tests;
 #[cfg(test)]
 mod keep_shape_tests;
 #[cfg(test)]
+mod kept_after_edit_tests;
+#[cfg(test)]
 mod names_tests;
 #[cfg(test)]
 mod offset_corner_tests;
@@ -728,6 +730,8 @@ mod projected_outline_tests;
 mod region_split_tests;
 #[cfg(test)]
 mod section_tests;
+#[cfg(test)]
+mod short_edge_offset_tests;
 #[cfg(test)]
 mod silhouette_tests;
 #[cfg(test)]

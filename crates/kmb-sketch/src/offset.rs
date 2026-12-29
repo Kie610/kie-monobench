@@ -4,6 +4,7 @@
 use crate::geom::{Curve, EPS, add, angle_of, cross, dot, intersect, len, scale, sub};
 use crate::joints::Joints;
 use crate::model::{ConstraintKind as K, Entity, EntityId, OffsetPart, Sketch};
+use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 
 /// 連なりの 1 つ(線分か円弧)と、たどる向き。
@@ -36,6 +37,11 @@ impl Shifted {
         }
     }
 }
+
+/// ずらすと無くなる時に、飛ばして両隣をつないでよい線分・円弧の長さ(mm)。読み込んだ図や編集で
+/// 残る、見えないほど短い曲線のために輪郭の全部を断らない。これより長い曲線が無くなる時は断る
+/// (見えている辺を黙って消さない)。
+const SHORT_MM: f64 = 0.05;
 
 /// オフセットを断った理由(画面の知らせに出す)。
 pub(crate) const RADIUS_GONE: &str = "内へずらすと円・円弧の半径が 0 以下になります";
@@ -279,6 +285,8 @@ impl Sketch {
         }
     }
 
+    /// 連なり `chain` をずらした写しを作る。[`SHORT_MM`] より短い曲線がずらすと無くなる時は、その
+    /// 両端の角を丸めずに作り直し、それでも無くなるなら飛ばして両隣をつなぐ。
     fn offset_chain(
         &mut self,
         chain: &[Step],
@@ -306,10 +314,65 @@ impl Sketch {
             outward
         };
         let side = if left { 1.0 } else { -1.0 };
+        let whole = (chain[0].from, chain[n - 1].to);
+        let mut chain = chain.to_vec();
+        let mut sharp = BTreeSet::new();
+        loop {
+            let made = self.offset_steps(&chain, closed, side, distance, round, &sharp, parts);
+            let (why, i) = match made {
+                Ok(made) => return Ok(made),
+                Err(e) => e,
+            };
+            let Some(i) = i.filter(|&i| self.is_short(&chain[i])) else {
+                return Err(why);
+            };
+            if round && sharp.insert(chain[i].id) {
+                continue;
+            }
+            chain.remove(i);
+            // 続けて飛ばした所も、合わせて短い間だけつなぐ(細かい線で描いた丸みを全部飛ばさない)
+            let m = chain.len();
+            let far = |p: EntityId, q: EntityId| match (self.pos(p), self.pos(q)) {
+                (Some(p), Some(q)) => len(sub(p, q)) >= SHORT_MM,
+                _ => true,
+            };
+            if m < if closed { 2 } else { 1 }
+                || (!closed && (far(whole.0, chain[0].from) || far(whole.1, chain[m - 1].to)))
+                || (0..m)
+                    .any(|k| (closed || k > 0) && far(chain[(k + m - 1) % m].to, chain[k].from))
+            {
+                return Err(why);
+            }
+        }
+    }
+
+    /// たどる曲線が [`SHORT_MM`] より短いか。
+    fn is_short(&self, st: &Step) -> bool {
+        let mut line = self.trace(st);
+        line.extend(self.pos(st.to));
+        line.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() < SHORT_MM
+    }
+
+    /// 連なり `chain`(`closed` なら閉じている)を、たどる向きの左(`side` が 1)か右(-1)へずらす。
+    /// `sharp` の曲線の両端は `round` でも丸めない。作れなければ何も足さずに、理由と、ずらすと
+    /// 無くなる曲線の番目を返す。
+    #[allow(clippy::too_many_arguments)]
+    fn offset_steps(
+        &mut self,
+        chain: &[Step],
+        closed: bool,
+        side: f64,
+        distance: f64,
+        round: bool,
+        sharp: &BTreeSet<EntityId>,
+        parts: &mut Vec<OffsetPart>,
+    ) -> Result<Vec<EntityId>, (&'static str, Option<usize>)> {
+        let n = chain.len();
+        let stored = self.stored_joints();
         // 各曲線をずらした形と、ずらした両端、たどる向きの両端の接線
         let mut shapes: Vec<(Shifted, [f64; 2], [f64; 2])> = vec![];
         let mut tangents: Vec<([f64; 2], [f64; 2])> = vec![];
-        for st in chain {
+        for (i, st) in chain.iter().enumerate() {
             let (Some(p), Some(q)) = (self.pos(st.from), self.pos(st.to)) else {
                 return Ok(vec![]);
             };
@@ -328,7 +391,7 @@ impl Sketch {
                     let k = if st.reversed { 1.0 } else { -1.0 };
                     let r2 = r + k * side * distance;
                     if r2 <= 1e-6 || r < EPS {
-                        return Err(RADIUS_GONE);
+                        return Err((RADIUS_GONE, Some(i)));
                     }
                     let at = |x: [f64; 2]| add(c, scale(sub(x, c), r2 / r));
                     shapes.push((
@@ -357,25 +420,39 @@ impl Sketch {
             /// 角を丸める円弧(前の曲線の終わり、次の曲線の始まり)
             Round([f64; 2], [f64; 2]),
         }
-        let joint = |i: usize, j: usize| -> Joint {
+        let joint = |i: usize, j: usize| -> Result<Joint, &'static str> {
             let (e, b) = (shapes[i].2, shapes[j].1);
+            let crossing = |mid: [f64; 2]| {
+                intersect(&shapes[i].0.extended(), &shapes[j].0.extended())
+                    .into_iter()
+                    .min_by(|x, y| len(sub(*x, mid)).total_cmp(&len(sub(*y, mid))))
+            };
+            let mid = scale(add(e, b), 0.5);
+            // 間の短い曲線を飛ばした所は、両隣が縮んで交わる所でだけつなぐ(交わらないのに中ほどで
+            // つなぐと線が傾き、ほぼ平行な 2 本を延ばすと遠くまで伸びる)
+            if !stored.same(chain[i].to, chain[j].from) {
+                return crossing(mid)
+                    .filter(|p| {
+                        dot(sub(*p, e), tangents[i].1) <= SHORT_MM * len(tangents[i].1)
+                            && dot(sub(b, *p), tangents[j].0) <= SHORT_MM * len(tangents[j].0)
+                    })
+                    .map(|p| Joint::One(p, false))
+                    .ok_or(LINE_FLIPS);
+            }
             // 別の点でつながる端は位置がわずかに違うことがあるので、その差を除いて比べる
             let gap = match (self.pos(chain[i].to), self.pos(chain[j].from)) {
                 (Some(p), Some(q)) => sub(p, q),
                 _ => [0.0, 0.0],
             };
             if len(sub(sub(e, b), gap)) < 1e-7 * (1.0 + distance) {
-                return Joint::One(e, true);
+                return Ok(Joint::One(e, true));
             }
             // ずらすと開く角(外の角)を丸める: 曲がる向きとずらす向きが逆
-            if round && cross(tangents[i].1, tangents[j].0) * side < 0.0 {
-                return Joint::Round(e, b);
+            let sharp = sharp.contains(&chain[i].id) || sharp.contains(&chain[j].id);
+            if round && !sharp && cross(tangents[i].1, tangents[j].0) * side < 0.0 {
+                return Ok(Joint::Round(e, b));
             }
-            let mid = scale(add(e, b), 0.5);
-            let best = intersect(&shapes[i].0.extended(), &shapes[j].0.extended())
-                .into_iter()
-                .min_by(|x, y| len(sub(*x, mid)).total_cmp(&len(sub(*y, mid))));
-            Joint::One(best.unwrap_or(mid), false)
+            Ok(Joint::One(crossing(mid).unwrap_or(mid), false))
         };
         // 曲線ごとの始まりと終わりの点、なめらかな継ぎ目、丸めた角(継ぎ目の番号、円弧)
         let mut starts: Vec<Option<EntityId>> = vec![None; n];
@@ -383,18 +460,19 @@ impl Sketch {
         let mut smooth: Vec<usize> = vec![];
         let mut rounds: Vec<(usize, [f64; 2], [f64; 2])> = vec![];
         let joints = if closed { n } else { n + 1 };
-        let js: Vec<Joint> = (0..joints)
+        let js = (0..joints)
             .map(|k| {
                 let (prev, next) = (if k == 0 { n - 1 } else { k - 1 }, k % n);
                 if !closed && k == 0 {
-                    Joint::One(shapes[0].1, false)
+                    Ok(Joint::One(shapes[0].1, false))
                 } else if !closed && k == n {
-                    Joint::One(shapes[n - 1].2, false)
+                    Ok(Joint::One(shapes[n - 1].2, false))
                 } else {
                     joint(prev, next)
                 }
             })
-            .collect();
+            .collect::<Result<Vec<Joint>, _>>()
+            .map_err(|why| (why, None))?;
         // 内へずらしすぎて線分・円弧が裏返る(始まりと終わりが入れ替わる)なら作らない
         for (i, st) in chain.iter().enumerate() {
             let start = match js[i] {
@@ -406,7 +484,7 @@ impl Sketch {
             match self.entity(st.id) {
                 Some(Entity::Line { .. }) => {
                     if dot(sub(end, start), tangents[i].0) <= 0.0 {
-                        return Err(LINE_FLIPS);
+                        return Err((LINE_FLIPS, Some(i)));
                     }
                 }
                 Some(Entity::Arc { center, .. }) => {
@@ -427,7 +505,7 @@ impl Sketch {
                     let side = |s: f64| s < PI;
                     if (old - PI).abs() > 1e-3 && (new - PI).abs() > 1e-3 && side(old) != side(new)
                     {
-                        return Err(ARC_FLIPS);
+                        return Err((ARC_FLIPS, Some(i)));
                     }
                 }
                 _ => {}

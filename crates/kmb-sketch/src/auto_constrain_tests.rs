@@ -334,3 +334,28 @@ fn a_point_with_both_coordinates_from_parameters_moves_when_they_change() {
         moved.points[&p]
     );
 }
+
+/// 線を何百本に増やしても、候補 1 つを試す手間は線の数で増えない(全部の候補で分解の全体を
+/// 触ると、線 800 本で何十秒も待たせる)。時計でなく、触った分解の行の数で見る。
+#[test]
+fn trying_a_candidate_costs_the_same_in_a_drawing_of_hundreds_of_lines() {
+    let effort = |n: usize| {
+        let s = many_rects(n);
+        let sol = solve(&s, &HashMap::new()).unwrap();
+        let r = auto_constrain(&s, &sol, &HashMap::new(), &AutoOptions::default()).unwrap();
+        assert_eq!(r.dof_after, 2 * n * n, "長方形ごとに位置だけが残る");
+        let picks: Vec<_> = r
+            .suggestions
+            .iter()
+            .map(|x| (x.kind.clone(), crate::measure(&s, &sol, &x.kind)))
+            .collect();
+        // 残した候補をもう 1 度ずつ並べる(後の半分は全部断られる)
+        let twice = [picks.clone(), picks.clone()].concat();
+        let again = crate::solver::independent(&s, &HashMap::new(), &twice).unwrap();
+        assert_eq!(again.kept.len(), picks.len());
+        again.work as f64 / twice.len() as f64
+    };
+    let (small, large) = (effort(3), effort(8));
+    eprintln!("候補 1 つあたり触る行: 線 36 本 {small:.2}、線 256 本 {large:.2}");
+    assert!(large < 1.5 * small + 1.0, "{small} → {large}");
+}
