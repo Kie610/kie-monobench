@@ -40,6 +40,7 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -1330,12 +1331,271 @@ static bool volume_is_consistent(const SmBrep* brep)
     return std::fabs(volume[1] - volume[0]) <= 1e-5 * size * size * size;
 }
 
+// 面から離れた所にある、点だけの縁(辺の無い輪)を消す。触れ合う 2 つの形のブーリアンは、触れた点を
+// 関係の無い面に残すことがある。三角形の網は面の内側の点として読むので、穴を埋めたり面をはみ出したりする
+static void drop_stray_points(SmBrep* brep)
+{
+    const double off_over = 1e-2; // mm
+    const SmTArray<SmFace*> faces = faces_of(brep);
+    for (ULONG i = 0; i < faces.GetSize(); ++i)
+    {
+        SmTArray<SmLoop*> loops;
+        faces[i]->GetLoops(loops);
+        // 0 番は外側の輪
+        for (ULONG j = 1; j < loops.GetSize(); ++j)
+        {
+            if (!loops[j]->GetLoopuse()->IsVertexLoopuse())
+                continue;
+            SmTArray<SmVertex*> points;
+            loops[j]->GetVertices(points);
+            const SmSurface* surface = faces[i]->GetSurface();
+            SmBoolean found = FALSE, many = FALSE;
+            SmPoint2d uv;
+            double gap = 0;
+            if (points.GetSize() == 1 &&
+                surface->DropPoint(points[0]->GetPoint(), surface->GetNaturalUVDomain(), nullptr, found, uv, gap,
+                                   many) == SM_SUCCESS &&
+                found && gap > off_over)
+                check(SmApiStatus(faces[i]->DeleteInnerLoop(loops[j])), "面から離れた点を消す処理");
+        }
+    }
+}
+
+// 縁 a が縁 b に重なっているか(途中の点がすべて near より近い)
+static bool lies_on(const SmEdge* a, const SmEdge* b, double near)
+{
+    for (const double t : {0.25, 0.5, 0.75})
+    {
+        SmPoint3d p;
+        SmBoolean found = FALSE;
+        double at = 0, gap = 0;
+        if (a->GetCurve()->EvaluatePoint(a->GetInterval().Evaluate(t), p) != SM_SUCCESS ||
+            b->GetCurve()->DropPointSTEP(b->GetInterval(), p, near, nullptr, found, at, gap) != SM_SUCCESS || !found ||
+            gap > near)
+            return false;
+    }
+    return true;
+}
+
+// 面の内側に張り付いた、幅の無い面を消す。ほぼ接する形のブーリアンは、重なった 2 本の縁だけで囲まれた面を
+// 残すことがある。その縁が別の面の穴になると、穴の面積が 0 なので、三角形の網はその面を作れない
+static void drop_flat_fins(SmBrep* brep)
+{
+    const double near = 1e-2; // mm
+    SmTemporaryChangeValue<SmBoolean> edit(brep->m_bEditingEnabled, TRUE);
+    for (bool again = true; again;)
+    {
+        again = false;
+        const SmTArray<SmFace*> faces = faces_of(brep);
+        for (ULONG i = 0; i < faces.GetSize() && !again; ++i)
+        {
+            SmTArray<SmLoop*> loops;
+            faces[i]->GetLoops(loops);
+            // 0 番は外側の輪
+            for (ULONG j = 1; j < loops.GetSize() && !again; ++j)
+            {
+                SmTArray<SmEdge*> hole;
+                loops[j]->GetEdges(hole);
+                if (hole.GetSize() != 2)
+                    continue;
+                SmTArray<SmFace*> beside[2];
+                hole[0]->GetFaces(beside[0]);
+                hole[1]->GetFaces(beside[1]);
+                SmFace* fin = nullptr;
+                for (ULONG k = 0; k < beside[0].GetSize(); ++k)
+                    if (beside[0][k] != faces[i])
+                        fin = beside[0][k];
+                ULONG at = 0;
+                if (!fin || beside[0].GetSize() != 2 || beside[1].GetSize() != 2 || !beside[1].FindElement(fin, at) ||
+                    !beside[1].FindElement(faces[i], at))
+                    continue;
+                SmTArray<SmEdge*> rim;
+                fin->GetEdges(rim);
+                SmTArray<SmVertex*> ends;
+                loops[j]->GetVertices(ends);
+                bool alone = rim.GetSize() == 2 && lies_on(hole[0], hole[1], near);
+                for (ULONG k = 0; k < ends.GetSize(); ++k)
+                {
+                    SmTArray<SmFace*> touching;
+                    ends[k]->GetFaces(touching);
+                    alone = alone && touching.GetSize() == 2;
+                }
+                if (!alone)
+                    continue;
+                // 中身の側と外の側を 1 つにまとめない(すぐ後で穴も消えて、立体はまた閉じる)
+                check(SmApiStatus(brep->DeleteFace(fin, FALSE, FALSE)), "幅の無い面を消す処理");
+                check(SmApiStatus(faces[i]->DeleteInnerLoop(loops[j])), "幅の無い穴を消す処理");
+                again = true;
+            }
+        }
+    }
+}
+
+// 許容差が大きすぎる縁を、元の許容差に戻して測り直す。ブーリアンの途中で縁を面に写すのに 1 度失敗すると、
+// 外れた長さの 2 倍(何 mm にもなる)が縁と端の点の許容差に残り、写し直しても戻らない。三角形の網は
+// 端の点の許容差より近い所で縁を分けないので、丸い縁が 1 本の線になる
+static void reset_loose_edges(SmBrep* brep)
+{
+    const double loose_over = 1e-2; // mm
+    SmTArray<SmEdge*> edges;
+    brep->GetEdges(edges);
+    std::vector<SmEdge*> loose;
+    std::set<SmVertex*> ends;
+    for (ULONG i = 0; i < edges.GetSize(); ++i)
+        if (edges[i]->GetTolerance() > loose_over)
+            loose.push_back(edges[i]);
+    SmTArray<SmVertex*> vertices;
+    brep->GetVertices(vertices);
+    for (ULONG i = 0; i < vertices.GetSize(); ++i)
+        if (vertices[i]->GetTolerance() > loose_over)
+            ends.insert(vertices[i]);
+    const double base = brep->GetTolerance();
+    for (SmEdge* e : loose)
+        e->SetTolerance(base, FALSE, FALSE);
+    for (SmVertex* v : ends)
+    {
+        // 端の点は、つながる縁の端がすべて入る大きさにする
+        double gap = 0;
+        SmTArray<SmEdge*> around;
+        v->GetEdges(around);
+        for (ULONG i = 0; i < around.GetSize(); ++i)
+        {
+            const SmExtent1d on_edge = around[i]->GetInterval();
+            SmPoint3d p, q;
+            if (around[i]->GetCurve()->EvaluatePoint(on_edge.GetMin(), p) == SM_SUCCESS &&
+                around[i]->GetCurve()->EvaluatePoint(on_edge.GetMax(), q) == SM_SUCCESS)
+                gap = std::max(gap, std::min(p.DistanceBetween(v->GetPoint()), q.DistanceBetween(v->GetPoint())));
+        }
+        v->SetTolerance(std::max(base, 2 * gap), FALSE);
+    }
+    // 写し直す。面の UV の範囲も、写すのに失敗した縁から決まっていると 1 点につぶれているので、曲面の全体に
+    // 広げてから写し、後で元の範囲と縁の範囲を合わせた大きさにする(外形の箱は面の範囲から出す)。
+    // 本当に離れている縁は、写し直す時に離れた長さから許容差が決まる
+    std::map<SmFace*, SmExtent2d> before;
+    for (SmEdge* e : loose)
+    {
+        SmTArray<SmEdgeuse*> uses;
+        e->GetEdgeuses(uses);
+        for (ULONG i = 0; i < uses.GetSize(); ++i)
+        {
+            SmFace* face = uses[i]->GetFace();
+            if (!face || uses[i]->GetOrientation() != SM_OT_SAME)
+                continue;
+            before.emplace(face, face->GetUVDomain());
+            face->SetUVDomain(face->GetSurface()->GetNaturalUVDomain());
+            uses[i]->RebuildUVTrimCurve();
+        }
+    }
+    for (const auto& [face, old] : before)
+    {
+        SmExtent2d around;
+        if (face->CalculateUVDomainFromUVTrimCurves(around) != SM_SUCCESS)
+            continue;
+        around.AddPoint2d(old.GetMin());
+        around.AddPoint2d(old.GetMax());
+        face->SetUVDomain(around);
+    }
+}
+
+// 縁の UV の曲線の両端(面の縁を回る向き)。曲線が無ければ作り、その縁を made に足す
+static bool trim_ends(SmEdgeuse* eu, std::vector<SmEdgeuse*>& made, SmPoint3d& start, SmPoint3d& end)
+{
+    if (!eu->GetUVTrimCurve())
+        made.push_back(eu);
+    SmBSplineCurve* uv = nullptr;
+    if (eu->GetOrCreateUVTrimCurve(uv) != SM_SUCCESS || !uv)
+        return false;
+    uv->GetEnds(start, end);
+    if (eu->GetOrientation() != SM_OT_SAME)
+        std::swap(start, end);
+    return true;
+}
+
+// 閉じた向きに 1 周しても動かない点(球の極・円錐の頂点)か
+static bool is_pole(const SmSurface* surface, const SmPoint3d& uv, const SmExtent1d& range, bool along_u)
+{
+    const double half = range.Evaluate(0.5);
+    SmPoint3d here, across;
+    return surface->EvaluatePoint(SmPoint2d(uv.x, uv.y), here) == SM_SUCCESS &&
+           surface->EvaluatePoint(along_u ? SmPoint2d(half, uv.y) : SmPoint2d(uv.x, half), across) == SM_SUCCESS &&
+           here.DistanceBetween(across) < 1e-3; // mm
+}
+
+// 閉じた曲面の継ぎ目に乗った縁の UV の曲線が、前後の縁と反対の側にあれば、つながる側へ移す。
+// 継ぎ目の上の縁はどちらの側にも写せるので、ブーリアンは縁 1 本だけを見て側を選び、間違えることがある。
+// 三角形の網は UV の面で縁をたどるので、間違えると縁が面を横切り、面が欠けるか無くなる。
+// 前後の縁を見るために UV の曲線を作った縁は made に足す
+static bool fix_seam_sides(SmBrep* brep, std::vector<SmEdgeuse*>& made)
+{
+    bool any = false;
+    const SmTArray<SmFace*> faces = faces_of(brep);
+    for (ULONG i = 0; i < faces.GetSize(); ++i)
+    {
+        const SmSurface* surface = faces[i]->GetSurface();
+        if (surface->IsKindOf(SmPlane_TYPE))
+            continue;
+        const SmExtent2d domain = surface->GetNaturalUVDomain();
+        for (const bool along_u : {true, false})
+        {
+            const SmExtent1d range = along_u ? domain.GetUInterval() : domain.GetVInterval();
+            const double period = range.GetLength(), near = 1e-3 * period;
+            const auto side = [&](const SmPoint3d& p) { return along_u ? p.x : p.y; };
+            int closed = -1; // 調べる縁が見つかるまで測らない
+            SmTArray<SmEdgeuse*> eus;
+            faces[i]->GetUpwardFaceuse()->GetEdgeuses(eus);
+            for (ULONG j = 0; j < eus.GetSize(); ++j)
+            {
+                SmBSplineCurve* uv = eus[j]->GetUVTrimCurve();
+                SmPoint3d a, b, mid, before, after, unused;
+                if (!uv || !trim_ends(eus[j], made, a, b) ||
+                    uv->EvaluatePoint(uv->GetNaturalInterval().Evaluate(0.43), mid) != SM_SUCCESS)
+                    continue;
+                const auto all_near = [&](double at) {
+                    return std::fabs(side(a) - at) < near && std::fabs(side(b) - at) < near &&
+                           std::fabs(side(mid) - at) < near;
+                };
+                const bool low = all_near(range.GetMin());
+                if (!low && !all_near(range.GetMax()))
+                    continue;
+                if (closed < 0)
+                    closed = surface->IsClosed(domain, along_u ? SM_SP_U : SM_SP_V) ? 1 : 0;
+                if (!closed)
+                    break;
+                if (!trim_ends(eus[j]->GetCWEdgeuse(), made, unused, before) ||
+                    !trim_ends(eus[j]->GetCCWEdgeuse(), made, after, unused))
+                    continue;
+                const double other = low ? range.GetMax() : range.GetMin();
+                if (std::fabs(side(before) - other) >= near || std::fabs(side(after) - other) >= near)
+                    continue;
+                // 球の極のように 1 点につぶれた所では、反対の側の縁とつながるのが正しい
+                if (is_pole(surface, a, range, along_u) || is_pole(surface, b, range, along_u))
+                    continue;
+                SmBSplineCurve* moved = nullptr;
+                if (uv->Copy(*brep->GetContext(), moved) != SM_SUCCESS || !moved)
+                    continue;
+                const double by = low ? period : -period;
+                SmAxis2Placement shift;
+                shift.SetCanonical(along_u ? SmPoint3d(by, 0, 0) : SmPoint3d(0, by, 0), SmVector3d(1, 0, 0),
+                                   SmVector3d(0, 1, 0));
+                moved->Transform(shift);
+                moved->ConvertTo2D();
+                eus[j]->SetUVTrimCurve(moved, 0.0, TRUE);
+                any = true;
+            }
+        }
+    }
+    return any;
+}
+
 // 面の縁の UV の曲線が 3D の縁から外れていたら作り直す。作り直しても外れたままで、体積が決まらなければ false。
 // 薄く接する形のブーリアンは、辺を分けたりまとめたりした後の UV の曲線を直し損ねることがある。
 // 体積と三角形の網は UV の曲線から出すので、形が正しくても違う値になる
 static bool repair_trims(SmBrep* brep)
 {
     const double rebuild_over = 1e-3, off_over = 1e-2; // mm
+    drop_stray_points(brep);
+    drop_flat_fins(brep);
+    reset_loose_edges(brep);
     bool rebuilt = false, off = false;
     std::vector<SmEdgeuse*> measured; // 測るために UV の曲線を作った縁
     const SmTArray<SmFace*> faces = faces_of(brep);
@@ -1360,6 +1620,7 @@ static bool repair_trims(SmBrep* brep)
                 off = true;
         }
     }
+    rebuilt |= fix_seam_sides(brep, measured);
     // 直す所の無い立体は元のままにする。測るために作った曲線が残ると、三角形の網が面を落とすことがある
     if (!rebuilt)
         for (SmEdgeuse* eu : measured)

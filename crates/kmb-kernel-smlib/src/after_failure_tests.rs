@@ -630,3 +630,112 @@ fn deleting_the_only_edge_of_two_faces_leaves_the_vertex_on_the_kept_face() {
     let _g = ffi::lock_wait();
     assert_eq!(ffi::test_delete_shared_edge(&disc(1.0), &disc(-1.0)), Ok(0));
 }
+
+/// 表示と書き出しに使う三角形の網が囲む体積
+fn mesh_volume(k: &SmlibKernel, h: ShapeHandle) -> f64 {
+    let m = k.mesh(h, 0.001).unwrap();
+    let corner = |i: u32| m.positions[i as usize].map(f64::from);
+    m.triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(corner);
+            (a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
+}
+
+/// 立体の体積が正しく、網も同じ形を囲む。立体と誤りのどちらになるかは版や環境で変わりうるので見ない。
+fn mesh_agrees(k: &SmlibKernel, op: BooleanOp, a: ShapeHandle, b: ShapeHandle, want: f64) {
+    let h = match k.boolean(op, a, b) {
+        Ok(h) => h,
+        Err(e) => return eprintln!("{op:?}: {e}"),
+    };
+    let (_, solids, voids) = k.check(h).unwrap();
+    assert!(solids >= 1 && voids == 0, "立体 {solids} 空洞 {voids}");
+    let (solid, mesh) = (k.volume(h).unwrap(), mesh_volume(k, h));
+    assert!((solid - want).abs() < 0.1, "体積 {solid}(正しくは {want})");
+    // 丸い面を 0.001 mm まで平らに近づける分は、どの組も 0.7 mm³ より小さい
+    assert!(
+        (mesh - solid).abs() < 1.0,
+        "網の体積 {mesh}(立体は {solid})"
+    );
+}
+
+/// 輪の継ぎ目に乗った縁を継ぎ目の反対の側に写すと、縁が面を横切り、網から輪の面が無くなるか欠ける。
+/// 筒と輪の結合。
+#[test]
+fn an_edge_on_the_seam_is_meshed_on_the_side_of_its_neighbours() {
+    let k = SmlibKernel::new();
+    let o = [
+        -10.000000059853802,
+        6.48640631599265e-8,
+        -2.972876999580245e-8,
+    ];
+    let a = tube(&k, tilted(o, 0.0), "a");
+    let o = [
+        14.999999534404962,
+        10.000000842866152,
+        -6.365959697733896e-7,
+    ];
+    let b = ring(&k, tilted(o, 1e-5), "b");
+    mesh_agrees(&k, BooleanOp::Union, a, b, 11017.52);
+    let o = [-3.581168385218271e-6, 4.999997757163815, 14.999995915122184];
+    let a = tube(&k, tilted(o, 0.0), "a");
+    let o = [-10.000000036292827, 14.999999907078232, -10.000000090614408];
+    let b = ring(&k, tilted(o, 0.0), "b");
+    mesh_agrees(&k, BooleanOp::Union, a, b, 11136.22);
+}
+
+/// 縁を面に写すのに途中で失敗すると、縁と端の点の許容差が何 mm にもなる。残ったままだと、網の丸い縁が
+/// 1 本の線になる。筒と輪の交差、円柱どうしの結合。
+#[test]
+fn a_failed_projection_does_not_flatten_round_edges_in_the_mesh() {
+    let k = SmlibKernel::new();
+    let o = [15.000003205538292, 5.000002582958633, 5.000000788367716];
+    let a = tube(&k, tilted(o, 1e-5), "a");
+    let b = ring(&k, tilted([-10.0, 15.0, 15.0], 0.0), "b");
+    mesh_agrees(&k, BooleanOp::Intersect, a, b, 81.77);
+    let o = [15.000002984030669, -9.99999514480041, -9.71981723582709e-7];
+    let a = cylinder(&k, tilted(o, 0.05), 5.0, "a");
+    let o = [14.999999055707107, -9.999999855536007, 10.000000333987273];
+    let b = cylinder(&k, tilted(o, 0.0), 5.0, "b");
+    mesh_agrees(&k, BooleanOp::Union, a, b, 1567.10);
+}
+
+/// 触れ合う 2 つの形のブーリアンが、触れた点を離れた面の縁として残すと、網がその面をはみ出すか穴を埋める。
+/// 円柱と筒の結合と切り取り。
+#[test]
+fn a_touching_point_away_from_a_face_does_not_change_its_mesh() {
+    let k = SmlibKernel::new();
+    let a = cylinder(&k, tilted([0.0, 10.0, 5.0], 1e-5), 5.0, "a");
+    let o = [
+        -9.999997013491745,
+        -4.356410302752193e-6,
+        4.9999954776576665,
+    ];
+    let b = tube(&k, tilted(o, 0.0), "b");
+    mesh_agrees(&k, BooleanOp::Union, a, b, 6709.51);
+    let a = tube(&k, tilted([10.0, 0.0, 15.0], 1e-4), "a");
+    let b = cylinder(&k, tilted([0.0, 5.0, 15.0], 1e-5), 5.0, "b");
+    mesh_agrees(&k, BooleanOp::Subtract, a, b, 5565.04);
+}
+
+/// 重なった 2 本の縁だけで囲まれた幅の無い面が、別の面の穴として残ると、網からその面が無くなる。
+/// 残るかどうかはメモリの置かれ方で変わるので、結合と切り取りを続けて何度か作る。円柱から筒の切り取り。
+#[test]
+fn a_hole_without_width_does_not_remove_its_face_from_the_mesh() {
+    for _ in 0..12 {
+        let k = SmlibKernel::new();
+        let o = [5.000001228603658, 10.000001984827884, -2.461529517316129e-6];
+        let a = cylinder(&k, tilted(o, 1e-4), 5.0, "a");
+        let o = [9.999999724219597, 4.99999962243696, 1.9178885358182084e-7];
+        let b = tube(&k, tilted(o, 1e-4), "b");
+        if let Err(e) = k.boolean(BooleanOp::Union, a, b) {
+            eprintln!("Union: {e}");
+        }
+        mesh_agrees(&k, BooleanOp::Subtract, a, b, 145.21);
+    }
+}
