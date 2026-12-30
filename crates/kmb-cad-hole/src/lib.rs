@@ -2,6 +2,7 @@
 //! ネジ(通し穴・ねじ穴。径を表から決め、ねじ穴は山の形も作れる)を持つ。
 mod illustration;
 mod keep;
+mod overlap;
 mod shape;
 pub mod thread;
 pub use keep::{keep_threads_elsewhere, made_marks};
@@ -602,10 +603,26 @@ fn revolved(parts: &[shape::Part], center: k::P3, x: k::P3, n: k::P3) -> Recipe 
     }
 }
 
+/// 重なり合うか触れ合う 2 つの穴の点(並びの先の 1 組)。ザグリや皿の口どうしの重なりも見る。
+fn overlapping(s: &Section, centers: &[(&PointId, k::P2)]) -> Option<[k::P2; 2]> {
+    let widest = match s.kind {
+        HoleKind::Simple => s.diameter,
+        HoleKind::Counterbore => s.counterbore.0,
+        HoleKind::Countersink => s.countersink.0,
+    };
+    centers.iter().enumerate().find_map(|(i, (_, a))| {
+        centers[i + 1..]
+            .iter()
+            .find(|(_, b)| (a[0] - b[0]).hypot(a[1] - b[1]) <= widest + overlap::TOUCH)
+            .map(|(_, b)| [*a, *b])
+    })
+}
+
 /// 同じ位置とみなす点の隔たり(mm)。形状カーネルが点を同じとみなす許容差と同じ
 const SAME_POINT: f64 = 1e-6;
 
-/// 穴の道具の作り方。部品が 1 つ(まっすぐな穴)なら押し出しそのもの。
+/// 穴の道具の作り方。部品が 1 つ(まっすぐな穴)なら押し出しそのもの。円柱の部品は、重なり合う穴を
+/// 1 つの輪郭に合わせ、触れ合う穴を別の切り取りに分ける([`overlap::joined`])。
 fn recipe(
     s: &Section,
     plane: &k::Plane,
@@ -621,22 +638,18 @@ fn recipe(
                 radius,
                 bottom,
             } => {
-                let regions = centers
+                let circles: Vec<overlap::Circle> = centers
                     .iter()
-                    .map(|(p, c)| Region {
-                        outer: ProfileLoop {
-                            edges: vec![ProfileEdge {
-                                curve: None,
-                                // まっすぐな穴の面の名前は `edge_name` で決まる(後の機能と加工がこの名前で参照する)
-                                name: kmb_interchange::hole::edge_name(p.0, name),
-                                segment: Segment::Circle { center: *c, radius },
-                                reversed: false,
-                            }],
-                        },
-                        holes: vec![],
+                    .map(|(p, c)| overlap::Circle {
+                        // まっすぐな穴の面の名前は `edge_name` で決まる(後の機能と加工がこの名前で参照する)
+                        name: kmb_interchange::hole::edge_name(p.0, name),
+                        center: *c,
                     })
                     .collect();
-                parts.push(Recipe::Extrude {
+                let passes = overlap::joined(&circles, radius).ok_or_else(|| {
+                    EvalError::Kernel("重なり合う穴の輪郭をつなげませんでした".into())
+                })?;
+                parts.extend(passes.into_iter().map(|regions| Recipe::Extrude {
                     operation: Operation::Cut,
                     profile: Profile {
                         plane: *plane,
@@ -647,7 +660,7 @@ fn recipe(
                     through: through && name == "wall",
                     stop: stop.filter(|_| name == "wall"),
                     taper: 0.0,
-                });
+                }));
             }
             shape::Piece::Revolved(section) => {
                 for (_, c) in centers {
@@ -783,6 +796,19 @@ impl Feature for Hole {
                     "穴がボディを丸ごと取り除くため、何も残りません。穴の位置か大きさを見直してください"
                         .into(),
                 ));
+            }
+            // どの穴が原因かを言う: 重なり合う穴は、離して作り直せることが多い
+            Err(EvalError::Kernel(why)) => {
+                let at = |c: k::P2| [c[0], if flip { -c[1] } else { c[1] }];
+                return Err(EvalError::Kernel(match overlapping(&section, &centers) {
+                    Some([a, b]) => {
+                        let ([ax, ay], [bx, by]) = (at(a), at(b));
+                        format!(
+                            "{why}。スケッチの点 ({ax:.3}, {ay:.3}) と ({bx:.3}, {by:.3}) の穴が重なっています"
+                        )
+                    }
+                    None => why,
+                }));
             }
             out => out?,
         };
@@ -934,6 +960,7 @@ impl Hole {
             Recipe::Many { parts } => parts.iter().collect(),
             r => vec![r],
         };
+        let mut walls = std::collections::BTreeSet::new();
         for r in parts {
             match r {
                 Recipe::Extrude {
@@ -941,12 +968,15 @@ impl Hole {
                 } => {
                     for reg in &profile.regions {
                         for e in &reg.outer.edges {
-                            let Segment::Circle { radius, .. } = e.segment else {
+                            // 重なり合う穴の壁は、点ごとの円弧に分かれる
+                            let (Segment::Circle { radius, .. } | Segment::Arc { radius, .. }) =
+                                e.segment
+                            else {
                                 continue;
                             };
                             if x::is_point_name(&e.name) {
                                 i.diameter = radius * 2.0;
-                                i.count += 1;
+                                walls.insert(&e.name);
                             } else if e
                                 .name
                                 .strip_suffix("_counterbore")
@@ -986,6 +1016,7 @@ impl Hole {
                 | Recipe::Marks { .. } => {}
             }
         }
+        i.count = walls.len();
         (i.count > 0).then_some(i)
     }
 }
@@ -1924,6 +1955,30 @@ pub fn module() -> kmb_core::Module {
 #[cfg(test)]
 mod thread_depth_tests {
     use super::*;
+
+    #[test]
+    fn holes_whose_mouths_overlap_are_reported_by_their_points() {
+        let s = Section {
+            diameter: 5.0,
+            depth: 10.0,
+            kind: HoleKind::Counterbore,
+            counterbore: (9.0, 3.0),
+            countersink: (20.0, 1.0),
+            tip: None,
+            above: 0.0,
+        };
+        let ids = [PointId(1), PointId(2), PointId(3)];
+        let centers: Vec<_> = ids
+            .iter()
+            .zip([[0.0, 0.0], [20.0, 0.0], [28.0, 0.0]])
+            .collect();
+        assert_eq!(overlapping(&s, &centers), Some([[20.0, 0.0], [28.0, 0.0]]));
+        let simple = Section {
+            kind: HoleKind::Simple,
+            ..s
+        };
+        assert_eq!(overlapping(&simple, &centers), None);
+    }
 
     #[test]
     fn tapped_thread_depth_is_a_separate_optional_length() {

@@ -40,7 +40,8 @@ click ~OK
 key Return
 click "▶  実行"
 expect "編集パネルを隠す" exists
-until "編集パネルを隠す" missing 300s
+# 遅い CI で 1 本 350 秒ほどかかる。上限は止まった時に抜けるためだけの物(台本の全体は 600 秒まで)
+until "編集パネルを隠す" missing 540s
 key Return
 expect "済み" exists
 expect ~"(11 コマ)" exists

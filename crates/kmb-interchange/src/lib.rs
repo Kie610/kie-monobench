@@ -38,7 +38,7 @@ pub mod thread;
 pub mod visibility;
 pub mod wrap;
 
-pub use body_move::{BodyMove, BodyMoves, body_move_slot, breaks_cylinder, carried};
+pub use body_move::{BodyHistory, BodyMove, BodyMoves, body_move_slot, breaks_cylinder, carried};
 pub use datum::{
     DATUM_OUTPUT, DatumAxis, DatumPlane, DatumPoint, datum_axes, datum_axis, datum_axis_choices,
     datum_choices, datum_plane, datum_planes, datum_point, datum_points, selected_datum,

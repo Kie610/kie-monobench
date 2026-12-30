@@ -1025,9 +1025,13 @@ fn only_points_at_the_same_place_are_joined_into_one_hole() {
     };
     let mut apart = plate_with_hole(&[[10.0, 10.0], [13.0, 10.0]], hole, false);
     assert_eq!(count(&mut apart), Some(2));
-    // 0.01 mm だけ離れた 2 点は、カーネルが足し合わせられずに誤りになっても、黙って 1 つにはしない
+    // 0.01 mm だけ離れた 2 点は、黙って 1 つにはしない
     let mut near = plate_with_hole(&[[10.0, 10.0], [10.01, 10.0]], hole, false);
-    assert_ne!(count(&mut near), Some(1));
+    if k.is_truck() {
+        assert_ne!(count(&mut near), Some(1));
+    } else {
+        assert_eq!(count(&mut near), Some(2));
+    }
     let mut twice = plate_with_hole(
         &[[10.0, 10.0]],
         |t, s, p| hole(t, s, vec![p[0], p[0]]),
@@ -1035,4 +1039,145 @@ fn only_points_at_the_same_place_are_joined_into_one_hole() {
     );
     assert_eq!(count(&mut twice), Some(1));
     assert!(close(removed(&mut twice, &k), cyl(1.0, 10.0), 1e-2));
+}
+
+/// 半径 `r` の円 `n` 個を、間隔 `d` で 1 列に並べて重ねた面積。離れていれば `n` 個分。
+fn row_area(n: usize, r: f64, d: f64) -> f64 {
+    let circle = std::f64::consts::PI * r * r;
+    let lens = if d >= 2.0 * r {
+        0.0
+    } else {
+        2.0 * r * r * (d / (2.0 * r)).acos() - d / 2.0 * (4.0 * r * r - d * d).sqrt()
+    };
+    n as f64 * circle - (n - 1) as f64 * lens
+}
+
+/// 深さ z(0〜10 mm)での半径が `radius(z)` の穴 `n` 個を、間隔 `d` で並べて重ねた体積。`breaks` は
+/// 半径の式が変わる深さ。
+fn row_volume(n: usize, d: f64, breaks: &[f64], radius: impl Fn(f64) -> f64) -> f64 {
+    const STEPS: usize = 2000;
+    breaks
+        .windows(2)
+        .map(|w| {
+            let h = (w[1] - w[0]) / STEPS as f64;
+            (0..STEPS)
+                .map(|i| row_area(n, radius(w[0] + (i as f64 + 0.5) * h), d) * h)
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+/// 確かめること: 重なり合う穴と触れ合う穴は、離れ方によらず点ごとに開く。体積は重なりを 1 度だけ
+/// 数えた値、穴の数は点の数で、どの点の壁の面も点の番号の名前で残る。
+#[test]
+fn overlapping_holes_open_at_any_spacing() {
+    use kmb_core::Payload;
+    let k = TestKernel::new();
+    if k.is_truck() {
+        kmb_contract::skip!("truck は、重なる円弧の壁と円すいのブーリアンが安定しない");
+    }
+    // 径 5 の穴を、厚さ 10 の板に開ける
+    let through = |h: Hole| Hole {
+        diameter: "5 mm".into(),
+        ..h
+    };
+    let blind = |h: Hole| Hole {
+        depth: Some("6 mm".into()),
+        ..through(h)
+    };
+    let pointed = |h: Hole| Hole {
+        tip: kmb_cad_hole::Tip::Angled,
+        tip_angle: Some("90 deg".into()),
+        ..blind(h)
+    };
+    let counterbore = |h: Hole| Hole {
+        kind: HoleKind::Counterbore,
+        counterbore_diameter: Some("9 mm".into()),
+        counterbore_depth: Some("3 mm".into()),
+        ..through(h)
+    };
+    let countersink = |h: Hole| Hole {
+        kind: HoleKind::Countersink,
+        countersink_diameter: Some("9 mm".into()),
+        ..through(h)
+    };
+    type Kind<'a> = (&'a str, &'a dyn Fn(Hole) -> Hole, &'a [(usize, f64)]);
+    // 種類と、確かめる(穴の数, 間隔)。5 は触れ合う間隔、7 と 9 は口だけが重なる・触れ合う間隔
+    let kinds: [Kind; 5] = [
+        (
+            "貫通",
+            &through,
+            &[
+                (2, 0.01),
+                (2, 0.1),
+                (2, 0.5),
+                (2, 2.5),
+                (2, 4.99),
+                (2, 5.0),
+                (3, 0.01),
+                (3, 0.5),
+                (3, 4.99),
+                (3, 5.0),
+            ],
+        ),
+        (
+            "止まり",
+            &blind,
+            &[(2, 0.01), (2, 4.99), (2, 5.0), (3, 0.5)],
+        ),
+        ("ドリルの先", &pointed, &[(2, 0.5)]),
+        (
+            "ザグリ",
+            &counterbore,
+            &[(2, 0.01), (2, 0.5), (2, 7.0), (2, 9.0), (3, 0.5)],
+        ),
+        ("皿", &countersink, &[(2, 0.01), (2, 0.5), (2, 7.0)]),
+    ];
+    for (name, hole, cases) in kinds {
+        for &(n, d) in cases {
+            let at = format!("{name} {n} 個 {d} mm");
+            let points: Vec<[f64; 2]> = (0..n).map(|i| [8.0 + d * i as f64, 10.0]).collect();
+            let mut doc = plate_with_hole(
+                &points,
+                |t, s, points| {
+                    hole(Hole {
+                        points,
+                        ..Hole::new(t, s)
+                    })
+                },
+                false,
+            );
+            let want = match name {
+                "貫通" => row_volume(n, d, &[0.0, 10.0], |_| 2.5),
+                "止まり" => row_volume(n, d, &[0.0, 6.0], |_| 2.5),
+                "ドリルの先" => row_volume(n, d, &[0.0, 6.0, 8.5], |z| (8.5 - z).min(2.5)),
+                "ザグリ" => {
+                    row_volume(n, d, &[0.0, 3.0, 10.0], |z| if z < 3.0 { 4.5 } else { 2.5 })
+                }
+                _ => row_volume(n, d, &[0.0, 2.0, 10.0], |z| (4.5 - z).max(2.5)),
+            };
+            let got = removed(&mut doc, &k);
+            assert!((got - want).abs() < 2e-3, "{at}: {got} と {want}");
+            let report = doc.recompute(&registry(), &*k);
+            let FeatureStatus::Ok { outputs, .. } = &report.features.last().unwrap().status else {
+                panic!("{at}");
+            };
+            let info =
+                kmb_interchange::HoleInfo::from_value(&outputs[kmb_interchange::HOLE_OUTPUT]);
+            assert_eq!(info.map(|i| (i.count, i.diameter)), Some((n, 5.0)), "{at}");
+            let kmb_core::Value::Shape(body) = outputs["body"] else {
+                panic!("{at}");
+            };
+            let feature = report.features.last().unwrap().id;
+            let walls: std::collections::BTreeSet<u32> = k
+                .face_names(body)
+                .unwrap()
+                .iter()
+                .filter_map(|f| kmb_interchange::hole::hole_face(f, feature))
+                .filter(|(_, part)| *part == kmb_interchange::HolePart::Wall)
+                .map(|(point, _)| point)
+                .collect();
+            assert_eq!(walls.len(), n, "{at}: {walls:?}");
+        }
+    }
 }

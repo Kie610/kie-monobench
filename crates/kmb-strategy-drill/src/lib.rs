@@ -47,7 +47,8 @@ use kmb_core::kernel::{Curves, Segment};
 use kmb_core::{
     EvalCtx, EvalError, Feature, FeatureId, InputRef, Outputs, Payload, Points, Registry,
 };
-use kmb_interchange::HolePart;
+use kmb_interchange::hole::info_on;
+use kmb_interchange::{HoleInfo, HolePart};
 use kmb_toolpath::{Move, Toolpath};
 use serde::{Deserialize, Serialize};
 
@@ -190,6 +191,47 @@ fn same_place(a: &Bore, b: &Bore) -> bool {
         && (a.z_max - b.z_max).abs() < 1e-3
 }
 
+/// 削るボディの上での皿。
+struct Sink {
+    /// 穴の径
+    diameter: f64,
+    /// 皿の径と角度
+    cone: (f64, f64),
+}
+
+/// 穴の機能 `hole`(穴を開けた時の情報は `info`)の皿の、セットアップが削るボディごとの寸法。穴を開けた後に
+/// ボディの大きさを変えていれば、変えた後の寸法になる。
+fn countersinks(
+    ctx: &EvalCtx<'_>,
+    p: &Prepared,
+    hole: FeatureId,
+    info: &HoleInfo,
+) -> Result<Vec<Sink>, EvalError> {
+    let sink = |i: &HoleInfo| -> Result<Sink, EvalError> {
+        let cone = i
+            .countersink
+            .ok_or_else(|| invalid(format!("穴の機能 {hole} は皿の穴ではありません")))?;
+        Ok(Sink {
+            diameter: i.diameter,
+            cone,
+        })
+    };
+    let on: Vec<Option<HoleInfo>> = std::iter::once(&p.info.body)
+        .chain(&p.info.more_bodies)
+        .filter_map(|b| info_on(ctx, hole, info, *b))
+        .collect();
+    if on.is_empty() {
+        return Ok(vec![sink(info)?]);
+    }
+    let round: Vec<Sink> = on.iter().flatten().map(sink).collect::<Result<_, _>>()?;
+    if round.is_empty() {
+        return Err(invalid(format!(
+            "穴の機能 {hole} の皿は、ボディの X・Y・Z の尺度が違うため円でなくなり、V ビットの面取りでは削れません"
+        )));
+    }
+    Ok(round)
+}
+
 /// 削り始める高さと送り高さ。
 fn heights(p: &Planner, hole_top: f64, start: Start) -> Heights {
     let stock_top = p.info.stock_max[2];
@@ -325,15 +367,12 @@ impl Drill {
             let section = ctx
                 .output(fid, kmb_interchange::HOLE_OUTPUT)
                 .ok()
-                .and_then(kmb_interchange::HoleInfo::from_value)
+                .and_then(HoleInfo::from_value)
                 .ok_or_else(|| invalid(format!("{fid} は穴の機能ではありません")))?;
-            let countersink =
-                match self.part {
-                    HolePart::Countersink => Some(section.countersink.ok_or_else(|| {
-                        invalid(format!("穴の機能 {fid} は皿の穴ではありません"))
-                    })?),
-                    _ => None,
-                };
+            let sinks = match self.part {
+                HolePart::Countersink => countersinks(ctx, p, fid, &section)?,
+                _ => vec![],
+            };
             let mut found: Vec<(u32, &Bore)> = all
                 .iter()
                 .filter_map(|b| holes::bore_of(b, fid, self.part).map(|n| (n, *b)))
@@ -346,7 +385,10 @@ impl Drill {
             }
             found.sort_by_key(|(n, _)| *n);
             for (n, b) in found {
-                push(&mut out, hole(b, rank + n as usize, countersink));
+                // 大きさの違うボディを並べて削る時は、穴の径がいちばん近い物の皿にする
+                let off = |s: &Sink| (s.diameter - b.diameter()).abs();
+                let sink = sinks.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+                push(&mut out, hole(b, rank + n as usize, sink.map(|s| s.cone)));
             }
             rank += 1 << 20;
         }

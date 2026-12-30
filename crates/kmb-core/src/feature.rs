@@ -585,6 +585,22 @@ impl EvalCtx<'_> {
         Some(tip(a)? == tip(b)?)
     }
 
+    /// ボディの移り変わりの表。読むボディが、どの機能を経て今の形になったかをたどるのに使う
+    /// ([`EvalCtx::on_body_line`])。
+    pub fn bodies(&self) -> &crate::BodyTable {
+        self.bodies
+    }
+
+    /// ボディの移り変わりの中の機能 `feature`(この機能より手前で、ボディを出した物)の出力 `slot`。
+    ///
+    /// 読むボディが通って来た機能の値は、宣言せずに読んでよい。間の機能が変われば読むボディの形も
+    /// 新しくなり、宣言した入力の変化としてこの機能が計算し直されるため。読まないボディの機能の値は、
+    /// 変わっても計算し直されないので、これで読まない。
+    pub fn on_body_line(&self, feature: FeatureId, slot: &str) -> Option<&Value> {
+        self.bodies.body_of(feature)?;
+        self.outputs.get(&feature)?.get(slot)
+    }
+
     /// ボディ `body` が入っている部品(すぐ外側の物)の名前。部品に入っていなければ無し。
     /// [`EvalCtx::body_label`] と同じく、誤りの文だけに使う。
     pub fn component_label(&self, body: FeatureId) -> Option<String> {
