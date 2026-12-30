@@ -143,17 +143,67 @@ impl Sketch {
     }
 }
 
-/// 解いた形で潰れていなかった要素のうち、`after` で潰れた最初の物(要素の順)。
-fn newly(sketch: &Sketch, before: &[EntityId], after: &Solution) -> Option<WarningMessage> {
-    collapsed(sketch, after)
-        .into_iter()
-        .find(|id| !before.contains(id))
-        .map(|id| collapse_reason(sketch, id))
+/// 全長の補助線を持つ長穴([`Sketch::add_overall_slot`])のうち、全長が両端の丸みの直径より短く、
+/// 両端が入れ替わって輪郭が交差した物の補助線。拘束の式は入れ替わった形でも成り立つので、
+/// 解けたかどうかでは分からない。
+fn crossed_slots(sketch: &Sketch, sol: &Solution) -> Vec<EntityId> {
+    let span = |a: EntityId, b: EntityId| {
+        let (p, q) = (sol.points.get(&a)?, sol.points.get(&b)?);
+        Some((q[0] - p[0]).hypot(q[1] - p[1]))
+    };
+    let has = |k: K| sketch.constraints.iter().any(|c| c.kind == k);
+    // 先の点 `tip` が乗る、中心が `line` の上にある円弧の半径
+    let cap = |tip: EntityId, line: EntityId| {
+        sketch.constraints.iter().find_map(|c| match c.kind {
+            K::PointOnCircle { point, circle } if point == tip => match sketch.entity(circle)? {
+                Entity::Arc { center, start, .. } => {
+                    let point = *center;
+                    has(K::PointOnLine { point, line }).then(|| span(point, *start))?
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    let crossed = |line: EntityId, a: EntityId, b: EntityId| {
+        Some(span(a, b)? < cap(a, line)? + cap(b, line)? - COLLAPSE_MM)
+    };
+    sketch
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Line { id, a, b, .. } => crossed(*id, *a, *b)?.then_some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `after`(スケッチ `sketch` を解いた形)で初めて潰れた・飛んだ要素か、初めて輪郭が交差した
+/// 長穴があれば、その最初の物の理由。直す前の形 `old` のスケッチに無い要素は見ない。
+fn newly(
+    (old_sketch, old): (&Sketch, &Solution),
+    sketch: &Sketch,
+    after: &Solution,
+) -> Option<WarningMessage> {
+    let first = |now: Vec<EntityId>, was: Vec<EntityId>| {
+        now.into_iter()
+            .find(|id| old_sketch.entity(*id).is_some() && !was.contains(id))
+    };
+    if let Some(id) = first(collapsed(sketch, after), collapsed(old_sketch, old)) {
+        return Some(collapse_reason(sketch, id));
+    }
+    first(crossed_slots(sketch, after), crossed_slots(old_sketch, old)).map(|_| {
+        message(
+            "feature-sketch-refuse-short-slot",
+            &[],
+            "長穴の全長が幅より短くなるので付けません".into(),
+        )
+    })
 }
 
 /// 拘束 `candidate`(寸法なら値 `value`。長さは mm、角度は rad)を今の形に足すと、
 /// 必ず潰れる選び方か([`Sketch::degenerate_why`])、解いた形で前は無事だった線・円が点に
-/// 潰れる・点が遠くへ飛ぶなら、その理由。前から潰れていた要素は数えない(開いた図を止めない)。
+/// 潰れる・点が遠くへ飛ぶ・長穴の輪郭が交差するなら、その理由。前から潰れていた要素は数えない(開いた図を止めない)。
 /// 足すと解けなくなる場合は、解けない理由の側で知らせるのでここでは `None`。
 pub fn refusal(
     sketch: &Sketch,
@@ -176,11 +226,11 @@ pub fn refusal(
     if matches!(after.status, crate::SolveStatus::Inconsistent { .. }) {
         return None;
     }
-    newly(&s, &collapsed(sketch, &before), &after)
+    newly((sketch, &before), &s, &after)
 }
 
 /// 直す前の `before` と直した後の `after`(それぞれの寸法の値で解く)を比べ、前は無事だった
-/// 要素が潰れた・飛んだなら、その理由。要素を消す・新しく足す変更は、両方にある要素だけを見る。
+/// 要素が潰れた・飛んだ、長穴の輪郭が交差したなら、その理由。要素を消す・新しく足す変更は、両方にある要素だけを見る。
 /// どちらかが解けなければ `None`(解けない理由は別の確かめで出す)。
 pub fn collapse_after(
     before: &Sketch,
@@ -193,11 +243,7 @@ pub fn collapse_after(
     if matches!(new.status, crate::SolveStatus::Inconsistent { .. }) {
         return None;
     }
-    let was_bad = collapsed(before, &old);
-    collapsed(after, &new)
-        .into_iter()
-        .find(|id| before.entity(*id).is_some() && !was_bad.contains(id))
-        .map(|id| collapse_reason(after, id))
+    newly((before, &old), after, &new)
 }
 
 #[cfg(test)]

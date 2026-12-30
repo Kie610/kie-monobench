@@ -243,7 +243,11 @@ impl Sketch {
     }
 
     /// 両端の先 `a`、`b`(長穴の全長)と幅の半分 `w` から長穴を描く。全長が幅より短ければ `None`。
-    /// 足した要素は [`Sketch::add_slot`] と同じ。
+    /// 返す要素は [`Sketch::add_slot`] と同じ。
+    ///
+    /// 両端の先の点を結ぶ補助線(最後に足す)を残し、その長さが全長になる。両端の中心をこの線の
+    /// 上に、先の点を端の円弧の上に拘束するので、幅を変えても先の点は動かない。吸着した点は
+    /// そのまま先の点に使う。
     pub fn add_overall_slot(&mut self, a: Spot, b: Spot, w: f64) -> Option<[EntityId; 4]> {
         let d = sub(b.1, a.1);
         let l = len(d);
@@ -251,7 +255,23 @@ impl Sketch {
             return None;
         }
         let u = scale(d, w / l);
-        self.add_slot((None, add(a.1, u)), (None, sub(b.1, u)), w)
+        let (made, centers) = self.slot_outline((None, add(a.1, u)), (None, sub(b.1, u)), w)?;
+        let tips = [self.spot(a), self.spot(b)];
+        let overall = self.add_line(tips[0], tips[1]);
+        self.set_construction(overall, true);
+        for (tip, cap) in tips.into_iter().zip([made[2], made[3]]) {
+            self.add_constraint(K::PointOnCircle {
+                point: tip,
+                circle: cap,
+            });
+        }
+        for center in centers {
+            self.add_constraint(K::PointOnLine {
+                point: center,
+                line: overall,
+            });
+        }
+        Some(made)
     }
 
     /// 長穴の中心 `center`、片方の端の中心 `end` と幅の半分 `w` から長穴を描く。

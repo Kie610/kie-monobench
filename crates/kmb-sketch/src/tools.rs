@@ -186,6 +186,20 @@ impl Sketch {
     /// 両端の半径は等しい。中心を結ぶ補助線を引く。足した要素を
     /// (線分 2 本、円弧 2 本)の順で返す。中心が重なるか幅が 0 なら `None`。
     pub fn add_slot(&mut self, a: Spot, b: Spot, w: f64) -> Option<[EntityId; 4]> {
+        let (made, [p1, p2]) = self.slot_outline(a, b, w)?;
+        let axis = self.add_line(p1, p2);
+        self.set_construction(axis, true);
+        Some(made)
+    }
+
+    /// 長穴の輪郭だけ(補助線なし)を描く。足した要素([`Sketch::add_slot`] と同じ順)と、
+    /// 両端の中心の点を返す。
+    pub(crate) fn slot_outline(
+        &mut self,
+        a: Spot,
+        b: Spot,
+        w: f64,
+    ) -> Option<([EntityId; 4], [EntityId; 2])> {
         let (c1, c2) = (a.1, b.1);
         let d = sub(c2, c1);
         let l = len(d);
@@ -202,15 +216,13 @@ impl Sketch {
         // 円弧は中心のまわりに反時計回り(右端は -n から +n、左端は +n から -n)
         let right = self.add_arc(p2, q[2], q[1]);
         let left = self.add_arc(p1, q[0], q[3]);
-        let axis = self.add_line(p1, p2);
-        self.set_construction(axis, true);
         for line in [top, bottom] {
             for circle in [left, right] {
                 self.add_constraint(K::Tangent { line, circle });
             }
         }
         self.add_constraint(K::Equal { a: left, b: right });
-        Some([top, bottom, left, right])
+        Some(([top, bottom, left, right], [p1, p2]))
     }
 
     /// 中心 `center` と 1 つの頂点 `corner` から、`n` 角形を描く。辺の長さを等しくし、

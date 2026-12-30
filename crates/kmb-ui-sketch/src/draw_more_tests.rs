@@ -3,7 +3,7 @@
 use crate::Tool;
 use crate::tests::*;
 use egui_kittest::Harness;
-use kmb_sketch::{ConstraintKind, Entity};
+use kmb_sketch::{ConstraintKind, Entity, SolveStatus};
 use kmb_ui::Workspace;
 
 fn kinds(h: &Harness<'static, Workspace>, f: impl Fn(&ConstraintKind) -> bool) -> usize {
@@ -304,12 +304,57 @@ fn corner_defaults_follow_the_display_unit() {
     kmb_core::set_display_unit(kmb_core::LengthUnit::Mm);
 }
 
-/// 全長の長穴と中心からの長穴も、2 つ目の位置を長さを打って決め、寸法が付く(10-25 t8)。
+/// 長穴の両端の先(輪郭の端の丸みから測る。補助線や寸法の付け方に頼らない)。描いた順に始めと終わり。
+fn slot_tips(s: &kmb_sketch::Sketch, sol: &kmb_sketch::Solution) -> [[f64; 2]; 2] {
+    let caps: Vec<([f64; 2], f64)> = s
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Arc { center, start, .. } => {
+                let (c, p) = (sol.points[center], sol.points[start]);
+                Some((c, (p[0] - c[0]).hypot(p[1] - c[1])))
+            }
+            _ => None,
+        })
+        .collect();
+    let [(q, r1), (p, r0)] = caps[..] else {
+        panic!("端の丸みが 2 つでない: {caps:?}");
+    };
+    let d = [q[0] - p[0], q[1] - p[1]];
+    let l = d[0].hypot(d[1]);
+    let u = [d[0] / l, d[1] / l];
+    [
+        [p[0] - u[0] * r0, p[1] - u[1] * r0],
+        [q[0] + u[0] * r1, q[1] + u[1] * r1],
+    ]
+}
+
+/// 端の丸みの寸法(幅)を `w` mm に直して解く。
+fn with_slot_width(
+    mut s: kmb_sketch::Sketch,
+    w: f64,
+) -> (kmb_sketch::Sketch, kmb_sketch::Solution) {
+    for c in &mut s.constraints {
+        if let ConstraintKind::Diameter { value, .. } = &mut c.kind {
+            *value = format!("{w} mm");
+        }
+    }
+    let values = kmb_sketch::dimension_values(&s, &|_| None).unwrap();
+    let sol = kmb_sketch::solve(&s, &values).unwrap();
+    (s, sol)
+}
+
+fn close(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6
+}
+
+/// 全長の長穴と中心からの長穴も、2 つ目の位置を長さを打って決め、寸法が付く。全長の長穴は打った数が
+/// そのまま寸法になり、後で幅を直しても全長が変わらない。
 #[test]
 fn straight_slots_take_a_typed_length() {
-    for (tool, length, centers) in [
-        (Tool::OverallSlot, "30", 24.0),
-        (Tool::CenterSlot, "20", 20.0),
+    for (tool, length, overall, widened) in [
+        (Tool::OverallSlot, "30", 30.0, 30.0),
+        (Tool::CenterSlot, "20", 26.0, 30.0),
     ] {
         let mut h = empty_sketch();
         editor(h.state_mut()).set_tool(tool);
@@ -322,29 +367,53 @@ fn straight_slots_take_a_typed_length() {
         press_enter(&mut h);
         stop(&mut h);
         assert_eq!(arcs(&h), 2, "{tool:?}");
-        assert_eq!(
-            kinds(&h, |k| matches!(k, ConstraintKind::Length { .. })),
-            1,
-            "{tool:?}"
-        );
-        // 両端の中心の間(補助線の長さ)が、打った長さ(全長は幅を引いた長さ)になる
         let s = current_sketch(h.state());
-        let sol = crate::tests::solved(h.state());
-        let axis = s
-            .entities
+        let lengths: Vec<&str> = s
+            .constraints
             .iter()
-            .find_map(|e| match e {
-                Entity::Line {
-                    a,
-                    b,
-                    construction: true,
-                    ..
-                } => Some((*a, *b)),
-                _ => None,
-            })
-            .expect("中心を結ぶ補助線");
-        let (p, q) = (sol.points[&axis.0], sol.points[&axis.1]);
-        let d = (q[0] - p[0]).hypot(q[1] - p[1]);
-        assert!((d - centers).abs() < 1e-6, "{tool:?}: {d}");
+            .filter(|c| matches!(c.kind, ConstraintKind::Length { .. }))
+            .filter_map(|c| c.kind.value())
+            .collect();
+        assert_eq!(lengths, [format!("{length} mm")], "{tool:?}");
+        for (w, want) in [(6.0, overall), (10.0, widened)] {
+            let (s, sol) = with_slot_width(s.clone(), w);
+            let [p, q] = slot_tips(&s, &sol);
+            let l = (q[0] - p[0]).hypot(q[1] - p[1]);
+            assert!((l - want).abs() < 1e-6, "{tool:?} 幅 {w}: 全長 {l}");
+            assert_eq!(sol.status, SolveStatus::UnderConstrained { dof: 3 });
+        }
     }
+}
+
+/// 全長の長穴の先を線の端と線の途中に合わせると、幅を直しても先はその端・その線に付いたまま。
+#[test]
+fn overall_slot_tips_stay_where_they_were_snapped() {
+    let mut h = empty_sketch();
+    let (corner, wall) = ([-2.98, 10.1], 5.36);
+    draw_line(&mut h, [-2.98, 14.8], corner);
+    draw_line(&mut h, [wall, 14.8], [wall, 7.0]);
+    editor(h.state_mut()).set_tool(Tool::OverallSlot);
+    h.run();
+    click_at(&mut h, corner);
+    click_at(&mut h, [wall, 10.1]);
+    type_text(&mut h, "2");
+    press_enter(&mut h);
+    stop(&mut h);
+    let s = current_sketch(h.state());
+    let lines: Vec<_> = s
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Line { a, b, .. } => Some((*a, *b)),
+            _ => None,
+        })
+        .collect();
+    let (s, sol) = with_slot_width(s, 3.0);
+    let [p, q] = slot_tips(&s, &sol);
+    let end = sol.points[&lines[0].1];
+    assert!(close(p, end), "先 {p:?} が線の端 {end:?} から離れた");
+    let (a, b) = (sol.points[&lines[1].0], sol.points[&lines[1].1]);
+    let off = ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]))
+        / (b[0] - a[0]).hypot(b[1] - a[1]);
+    assert!(off.abs() < 1e-6, "先 {q:?} が線から {off} 離れた");
 }
