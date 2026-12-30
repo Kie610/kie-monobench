@@ -8,7 +8,7 @@ use crate::curve::Shape;
 use crate::sparse::{Factor, Row};
 use crate::{ConstraintId, EntityId};
 use nalgebra::{DMatrix, DVector};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub const MAX_ITERATIONS: usize = 200;
@@ -646,6 +646,8 @@ pub struct System {
     pub rounds: Vec<Radius>,
     /// まとまりの拘束(オフセット)の関係の式: (式の番号, 拘束, 関係の番号)
     pub part_rows: Vec<(usize, ConstraintId, usize)>,
+    /// 1 本目から左回りに 1 周で測って、180° 以上の値の向きへ解く角度の寸法
+    pub beyond_half: BTreeSet<ConstraintId>,
 }
 
 /// 形の性質。拘束の式は満たしたまま、形が裏返ったり交差したりした解を見分ける。
@@ -1197,17 +1199,18 @@ impl Near<'_> {
     }
 }
 
+/// 解いた変数の値、反復の回数、形の性質([`Trait`])を保って解けたか。
+pub type Solved = (Vec<f64>, usize, bool);
+
 /// 寸法の値などで解く。まず一度に解き、形の性質が変わったら少しずつ解き直す。
-pub fn solve_values(sys: &System) -> (Vec<f64>, usize) {
-    let (x, iterations, _) = values_following(&sys.equations, &sys.traits, &sys.x0, None);
-    (x, iterations)
+pub fn solve_values(sys: &System) -> Solved {
+    values_following(&sys.equations, &sys.traits, &sys.x0, None)
 }
 
 /// [`solve_values`] を、変数ごとの重み `weight` を付けて(重みの小さい変数ほど動かさずに)解く。
 /// 寸法の値を変えた時に、先に描いた所を据えるのに使う。
-pub fn solve_values_weighted(sys: &System, weight: &[f64]) -> (Vec<f64>, usize) {
-    let (x, iterations, _) = values_following(&sys.equations, &sys.traits, &sys.x0, Some(weight));
-    (x, iterations)
+pub fn solve_values_weighted(sys: &System, weight: &[f64]) -> Solved {
+    values_following(&sys.equations, &sys.traits, &sys.x0, Some(weight))
 }
 
 /// 固定の式([`Residual::Value`])の目標が動いた `sys` を、残りの変数がそれに形を保って付いて行けるように
@@ -1278,7 +1281,7 @@ fn values_following(
     traits: &[Trait],
     x0: &[f64],
     weight: Option<&[f64]>,
-) -> (Vec<f64>, usize, bool) {
+) -> Solved {
     let (x1, f1, mut iterations) = newton(eqs, x0.to_vec(), None, None, weight);
     if max_abs(&f1) <= RESIDUAL_OK && shape_kept(traits, x0, &x1, 0.0) {
         return (x1, iterations, true);

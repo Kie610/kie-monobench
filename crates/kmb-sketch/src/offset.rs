@@ -43,6 +43,11 @@ impl Shifted {
 /// (見えている辺を黙って消さない)。
 const SHORT_MM: f64 = 0.05;
 
+/// 曲がりの正弦がこれより小さい角(約 6°)は、丸めを選んでも円弧を入れず、辺を延ばしてつなぐ。延ばした
+/// 角と丸めた角の差は、ずらす距離の 0.13% までで見分けられない。ボディの丸めの縁を写した線と円弧は、
+/// 接していても数度ずれていて、円弧を入れると、丸めの半径を変えた時にその円弧が裏返って付いて行けない。
+const STRAIGHT_ON: f64 = 0.1;
+
 /// オフセットを断った理由(画面の知らせに出す)。
 pub(crate) const RADIUS_GONE: &str = "内へずらすと円・円弧の半径が 0 以下になります";
 pub(crate) const LINE_FLIPS: &str = "内へずらしすぎて線分が裏返ります(始まりと終わりが入れ替わる)";
@@ -244,6 +249,7 @@ impl Sketch {
             measured: Default::default(),
             copies: Default::default(),
             offset_fault: None,
+            beyond_half: Default::default(),
         };
         self.constraints
             .iter()
@@ -449,7 +455,10 @@ impl Sketch {
             }
             // ずらすと開く角(外の角)を丸める: 曲がる向きとずらす向きが逆
             let sharp = sharp.contains(&chain[i].id) || sharp.contains(&chain[j].id);
-            if round && !sharp && cross(tangents[i].1, tangents[j].0) * side < 0.0 {
+            let (into, out) = (tangents[i].1, tangents[j].0);
+            let bend = cross(into, out);
+            let straight = dot(into, out) > 0.0 && bend.abs() < STRAIGHT_ON * len(into) * len(out);
+            if round && !sharp && !straight && bend * side < 0.0 {
                 return Ok(Joint::Round(e, b));
             }
             Ok(Joint::One(crossing(mid).unwrap_or(mid), false))

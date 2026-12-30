@@ -96,6 +96,9 @@ pub struct Solution {
     /// 写しを作り直せなかった理由(状態は、そのオフセットを満たせない [`SolveStatus::Inconsistent`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_fault: Option<String>,
+    /// 値が 180° を越え、線がその向きにある角度の寸法([`crate::Constraint::beyond_half`])
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub beyond_half: BTreeSet<ConstraintId>,
 }
 
 /// 全体と、自由な要素ごとの自由度。要素が同じ動きを分け合うので、各要素の数は加算できない。
@@ -616,6 +619,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         .collect();
     let mut contacts = ContactState::default();
     let mut part_rows = Vec::new();
+    let mut beyond_half = BTreeSet::new();
     let mut ids = BTreeSet::new();
     // 円周上に乗せた点と、その円・円弧(接線の拘束が、線分のその端で接するかを見る)
     let on_circle: BTreeSet<(EntityId, EntityId)> = sketch
@@ -883,18 +887,27 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
             K::Angle { a, b: l2, .. } => {
                 let ((p, q), (r, s)) = (b.line(o, *a)?, b.line(o, *l2)?);
                 // 角度の寸法は向きのない 2 本の線の角(0〜π で測る)。保存されている位置の向きつきの
-                // 角度 θ0 を、値の変化だけ回した向きを目標にする(30° を 150° にすると、線は 120° 回る。
-                // -30° へ裏返らない)。測った値が 0 と π の境目にあれば、値に近い側で測る
+                // 角度 t0 を、値の変化だけ回した向きを目標にする(30° を 150° にすると、線は 120° 回る。
+                // -30° へ裏返らない)。180° を越える値は 1 本目から左回りに 1 周で測り、その値で解いた
+                // 形からは、180° より小さくする時も 1 周で測る(200° を 170° にすると -30° 回る)
+                use std::f64::consts::{PI, TAU};
+                const EDGE: f64 = 1e-3;
                 let v = value()?;
                 let t0 = turn(p, q, r, s, &x0);
-                let mut m0 = t0.rem_euclid(std::f64::consts::PI);
-                for k in [-1.0, 1.0] {
-                    let m = m0 + k * std::f64::consts::PI;
-                    if (v - m).abs() < 1e-3 && (v - m0).abs() > 1e-3 {
+                let round = c.beyond_half || v > PI + EDGE;
+                let mut m0 = t0.rem_euclid(if round { TAU } else { PI });
+                // 同じ 2 本の線は、半周ずれた角度とも測れる。その測り方で値に合っていれば動かさない
+                // (測った値が 0 と π の境目にある時も同じ)
+                for m in [m0 - PI, m0 + PI] {
+                    if (v - m).abs() < EDGE && (v - m0).abs() > EDGE {
                         m0 = m;
                     }
                 }
-                push(Residual::Angle(p, q, r, s, t0 + (v - m0)));
+                let target = t0 + (v - m0);
+                if v > PI - EDGE && wrap_pi(target - v).abs() < EDGE {
+                    beyond_half.insert(c.id);
+                }
+                push(Residual::Angle(p, q, r, s, target));
             }
             K::PointOnCurve { point, curve } => {
                 let p = b.point(o, *point)?;
@@ -1157,6 +1170,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
             r.into_iter().map(|(_, v)| v).collect()
         },
         part_rows,
+        beyond_half,
     })
 }
 
@@ -1488,7 +1502,7 @@ fn solve_as_drawn(
 ) -> Result<Solution, SketchError> {
     let mut sys = build(sketch, values)?;
     widen_long_arcs(&mut sys);
-    let (x, iterations) = crate::hold::solve_keeping_drawn(sketch, &sys);
+    let (x, iterations) = crate::hold::solve_keeping_drawn(sketch, &mut sys);
     Ok(finish(sketch, &sys, x, iterations))
 }
 
@@ -1959,6 +1973,7 @@ fn finish(sketch: &Sketch, sys: &System, x: Vec<f64>, iterations: usize) -> Solu
         measured: BTreeMap::new(),
         copies: BTreeMap::new(),
         offset_fault: None,
+        beyond_half: sys.beyond_half.clone(),
     };
     sol.measured = sketch
         .constraints

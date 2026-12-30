@@ -749,6 +749,8 @@ mod endpoint_trim_tests;
 #[cfg(test)]
 mod extend_shared_end_tests;
 #[cfg(test)]
+mod follow_change_tests;
+#[cfg(test)]
 mod offset_source_cut_tests;
 #[cfg(test)]
 mod overall_slot_tests;

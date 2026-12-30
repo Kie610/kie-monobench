@@ -1,5 +1,5 @@
 //! 確かめること: 押し出しが領域を選んだ後でスケッチの線を足したり破断したりしても、押し出しが
-//! 元の領域を見失わず、同じ形のまま再計算できる。
+//! 元の領域を見失わず、同じ形のまま再計算できる。使っていた線が無くなれば、別の線を使わずに止まる。
 
 use super::*;
 use kmb_core::{
@@ -86,6 +86,18 @@ fn key_at(doc: &mut Document, modules: &Modules, sketch: FeatureId, at: [f64; 2]
     inside[0].key.clone()
 }
 
+/// 機能 `id` のボディ。
+fn body(doc: &mut Document, modules: &Modules, id: FeatureId) -> kmb_core::ShapeHandle {
+    let report = doc.recompute(&modules.registry, modules.kernel.as_ref());
+    let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(id) else {
+        panic!("{report:?}")
+    };
+    let Value::Shape(body) = outputs["body"] else {
+        panic!("{outputs:?}")
+    };
+    body
+}
+
 /// 押し出しを再計算した体積。失敗した時は誤りの文。
 fn volume(doc: &mut Document, modules: &Modules, extrude: FeatureId) -> Result<f64, String> {
     let report = doc.recompute(&modules.registry, modules.kernel.as_ref());
@@ -153,6 +165,157 @@ fn breaking_an_offset_outline_keeps_the_same_extrusion() {
     let mut after = before.clone();
     assert!(after.break_at(top, [10.0, 15.0]).len() >= 2);
     keeps_region(&before, &after, [10.0, 10.0], 15.0 * 10.0 * 5.0);
+}
+
+/// 選んだ領域を囲む線をトリムで全部消すと、周りや隣の領域・同じ所に描き直した線へ付け替えずに止まる。
+#[test]
+fn trimming_every_line_of_the_picked_region_is_an_error_not_another_region() {
+    let mut before = Sketch::default();
+    rectangle(&mut before, [-10.0, -10.0], [60.0, 40.0]);
+    let inner = rectangle(&mut before, [0.0, 0.0], [20.0, 10.0]);
+    // 内の長方形の右の辺を分け合う隣の領域
+    let (a, b) = before.entity(inner[1]).unwrap().ends().unwrap();
+    let (c, d) = (before.add_point(35.0, 0.0), before.add_point(35.0, 10.0));
+    for (p, q) in [(a, c), (c, d), (d, b)] {
+        before.add_line(p, q);
+    }
+    let trimmed = |ids: &[EntityId]| {
+        let mut s = before.clone();
+        for id in ids {
+            let (a, b) = s.entity(*id).unwrap().ends().unwrap();
+            let (a, b) = (s.pos(a).unwrap(), s.pos(b).unwrap());
+            assert!(s.trim(*id, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]));
+        }
+        s
+    };
+    let own = trimmed(&[inner[0], inner[2], inner[3]]);
+    let all = trimmed(&inner);
+    let mut again = all.clone();
+    rectangle(&mut again, [0.0, 0.0], [20.0, 10.0]);
+    let modules = kmb_bundle::modules();
+    let mut doc = Document::new();
+    let sketch = insert(&mut doc, SKETCH, serde_json::to_value(&before).unwrap());
+    let key = inner
+        .iter()
+        .map(|id| format!("e{}", id.0))
+        .collect::<Vec<_>>();
+    let extrude = insert(
+        &mut doc,
+        EXTRUDE,
+        json!({"profile": sketch.0, "regions": [key.join("+")], "distance": "5 mm"}),
+    );
+    let v = volume(&mut doc, &modules, extrude).unwrap();
+    assert!((v - 1000.0).abs() < 1e-6, "{v}");
+    for (what, after) in [
+        ("隣だけが残る", own),
+        ("周りが残る", all),
+        ("描き直す", again),
+    ] {
+        set(&mut doc, sketch, serde_json::to_value(&after).unwrap());
+        let e = volume(&mut doc, &modules, extrude).unwrap_err();
+        assert!(e.contains("選び直してください"), "{what}: {e}");
+    }
+}
+
+/// 回転の軸に使った線をトリムで消すと、残った別の線を軸にせず、理由を出して止まる。
+#[test]
+fn trimming_the_axis_line_does_not_turn_about_another_line() {
+    let mut before = Sketch::default();
+    rectangle(&mut before, [10.0, 0.0], [20.0, 10.0]);
+    let axis = line(&mut before, [0.0, 0.0], [0.0, 30.0]);
+    line(&mut before, [-30.0, 0.0], [-30.0, 30.0]);
+    let (a, b) = before.entity(axis).unwrap().ends().unwrap();
+    let modules = kmb_bundle::modules();
+    let mut doc = Document::new();
+    let sketch = insert(&mut doc, SKETCH, serde_json::to_value(&before).unwrap());
+    let key = key_at(&mut doc, &modules, sketch, [15.0, 5.0]);
+    let revolve = insert(
+        &mut doc,
+        "solid.revolve@1",
+        json!({
+            "profile": sketch.0, "regions": [key], "angle": "360 deg",
+            "axis": {"kind": "points", "a": a.0, "b": b.0},
+        }),
+    );
+    assert!(volume(&mut doc, &modules, revolve).is_ok());
+    let mut after = before.clone();
+    assert!(after.trim(axis, [0.0, 15.0]));
+    set(&mut doc, sketch, serde_json::to_value(&after).unwrap());
+    let e = volume(&mut doc, &modules, revolve).unwrap_err();
+    assert!(e.contains("スケッチにありません"), "{e}");
+}
+
+/// 丸めた箱の上の面の縁を写してオフセットした輪郭は、箱の丸めの半径を変えても 2 mm 離れたまま付いて来る。
+#[test]
+fn the_offset_of_a_rounded_rim_follows_the_radius_of_the_body() {
+    let modules = kmb_bundle::modules();
+    let k = modules.kernel.as_ref();
+    if k.name() == "truck" {
+        kmb_contract::skip!("truck はフィレットに対応していない");
+    }
+    // (外へずらすか、角を丸めるか、初めの半径、変えた後の半径)
+    for (outward, round, start, radii) in [
+        (true, false, 3.0, [10.0, 0.5]),
+        (true, true, 0.5, [10.0, 0.5]),
+        (false, false, 3.0, [10.0, 2.5]),
+    ] {
+        let mut doc = Document::new();
+        let mut base = Sketch::default();
+        rectangle(&mut base, [0.0, 0.0], [40.0, 24.0]);
+        let base = insert(&mut doc, SKETCH, serde_json::to_value(&base).unwrap());
+        let block = insert(
+            &mut doc,
+            EXTRUDE,
+            json!({"profile": base.0, "distance": "10 mm"}),
+        );
+        let h = body(&mut doc, &modules, block);
+        let upright: Vec<_> = k
+            .edges(h)
+            .unwrap()
+            .into_iter()
+            .filter(|e| (e.a[2] - e.b[2]).abs() > 5.0)
+            .map(|e| json!({"kind": "edge", "feature": block.0, "faces": e.faces}))
+            .collect();
+        assert_eq!(upright.len(), 4);
+        let rounded = |r: f64| json!({"target": block.0, "rows": [{"edges": upright, "radius": format!("{r} mm")}]});
+        let fillet = insert(&mut doc, "solid.fillet@1", rounded(start));
+        let h = body(&mut doc, &modules, fillet);
+        let up = |f: &kmb_core::kernel::FaceInfo| f.planar.is_some_and(|p| p.normal[2] > 0.9);
+        let top = k.faces(h).unwrap().into_iter().find(up).unwrap().name;
+        let origin = default_origin(k, h, &top);
+        let (plane, _) = face_plane(k, h, &top, &origin).unwrap();
+        let mut rim = Sketch {
+            plane: SketchPlane::Face {
+                feature: fillet,
+                face: top.clone(),
+                origin,
+            },
+            ..Default::default()
+        };
+        let source: Vec<_> = body_edge_refs(k, fillet, h, &plane)
+            .iter()
+            .filter(|r| matches!(&r.source, ProjectionSource::Edge { faces, .. } if faces.contains(&top)))
+            .map(|r| rim.add_projection(r))
+            .collect();
+        assert_eq!(source.len(), 8);
+        let copy = rim.offset_corners(&source, 2.0, "2 mm", outward, round);
+        assert_eq!(copy.len(), 8, "接する継ぎ目に円弧を足さない");
+        let rim = insert(&mut doc, SKETCH, serde_json::to_value(&rim).unwrap());
+        let pad = insert(
+            &mut doc,
+            EXTRUDE,
+            json!({"profile": rim.0, "distance": "1 mm", "operation": "new"}),
+        );
+        for r in [start].into_iter().chain(radii) {
+            set(&mut doc, fillet, rounded(r));
+            let d = if outward { 2.0 } else { -2.0 };
+            let (w, h, c) = (40.0 + 2.0 * d, 24.0 + 2.0 * d, r + d);
+            let want = w * h - (4.0 - std::f64::consts::PI) * c * c;
+            let what = format!("外 {outward} 丸め {round} 半径 {start} → {r}");
+            let v = volume(&mut doc, &modules, pad).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!((v - want).abs() < 1e-4 * want, "{what}: {v} ≠ {want}");
+        }
+    }
 }
 
 #[test]

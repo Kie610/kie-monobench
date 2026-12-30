@@ -102,6 +102,9 @@ impl Sketch {
                 _ => {}
             }
         }
+        for c in &mut self.constraints {
+            c.beyond_half = sol.beyond_half.contains(&c.id);
+        }
         self.adopt_copies(&sol.copies);
     }
 

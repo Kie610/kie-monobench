@@ -135,7 +135,7 @@ fn report(name: &str, s: &Sketch, values: &HashMap<ConstraintId, f64>) {
         .count();
     let reps = 3;
     let (t_build, sys) = best(reps, || build(s, values).expect("式を組む"));
-    let (t_values, (x, it)) = best(reps, || solve_values(&sys));
+    let (t_values, (x, it, _)) = best(reps, || solve_values(&sys));
     let (t_finish, sol) = best(reps, || finish(s, &sys, x.clone(), it));
     let j = sparse_jacobian(&sys.equations, &x);
     let (t_jac, _) = best(reps, || sparse_jacobian(&sys.equations, &x));
