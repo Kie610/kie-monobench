@@ -24,7 +24,8 @@ key Return
 click "▶  実行"
 # 解いている間は編集パネルに進み具合が出て、解き終わると閉じる。Enter で開き直して様子を見る
 expect "編集パネルを隠す" exists
-until "編集パネルを隠す" missing 300s
+# 遅い CI で 1 本 350 秒ほどかかる。上限は止まった時に抜けるためだけの物(台本の全体は 600 秒まで)
+until "編集パネルを隠す" missing 540s
 key Return
 expect "済み" exists
 shot 解いた後
