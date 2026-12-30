@@ -1567,11 +1567,11 @@ fn step_of_slot(body: FeatureId, slot: &str) -> Option<CopyName> {
     Some(CopyName::Step(a.parse().ok()?, b.parse().ok()?))
 }
 
-/// パターン `id` が写すボディ(欄の並びの順)。
+/// パターン `id` が写すボディ(欄の並びの順)。1 つだけなら番号だけで書いたデータも読む。
 fn pattern_bodies(cx: &Context<'_>, id: FeatureId) -> Vec<FeatureId> {
     body_pattern(cx, id)
         .and_then(|(_, data)| data.get("bodies").cloned())
-        .and_then(|v| serde_json::from_value(v).ok())
+        .and_then(|v| kmb_core::one_or_many::deserialize(v).ok())
         .unwrap_or_default()
 }
 

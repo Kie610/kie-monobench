@@ -339,7 +339,8 @@ fn split_copies_stay_at_the_same_place() {
         let mut d = DocBuilder::new();
         d.param("n", "3");
         let source = block(&mut d, "ピン", [0.0, 0.0, 4.0, 4.0], 9.0, 0.0);
-        let bodies = json!({"kind": "bodies", "bodies": [source.0], "separate": true});
+        // ボディが 1 つなら、画面は番号だけで保存する
+        let bodies = json!({"kind": "bodies", "bodies": source.0, "separate": true});
         let p = d.feature(LINEAR_PATTERN, "パターン", new_grid(&bodies, &rest));
         let mut b = Bench::new(d.finish("個数と位置"));
         b.recompute();
@@ -401,7 +402,7 @@ fn a_split_copy_that_became_the_body_of_the_pattern_is_not_shown_twice() {
     let mut d = DocBuilder::new();
     d.param("n", "2");
     let source = block(&mut d, "ピン", [0.0, 0.0, 4.0, 4.0], 9.0, 0.0);
-    let bodies = json!({"kind": "bodies", "bodies": [source.0], "separate": true});
+    let bodies = json!({"kind": "bodies", "bodies": source.0, "separate": true});
     let data = new_grid(&bodies, &json!({"count2": "2"}));
     let p = d.feature(LINEAR_PATTERN, "パターン", data);
     let mut b = Bench::new(d.finish("個数と位置"));
