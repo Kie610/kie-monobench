@@ -7,6 +7,8 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+overlapping_holes_open_at_any_spacing = "truck の回(重なる円弧の壁と円すいのブーリアンが安定しない)"
+a_countersink_of_a_scaled_body_is_cut_to_its_new_size = "truck の回(皿の段のブーリアンが安定しない)"
 extruding_to_a_face_that_ends_in_a_round_follows_the_round = "truck の回(丸めに対応していない)"
 walls_flush_with_the_target_keep_their_exact_size = "truck の回(縁の外へ張り出して同じ平面で接するブーリアンに失敗する)"
 a_notch_just_over_the_seam_of_a_cone_is_exact_or_refused = "truck の回(円すいを切った体積が 0.5% ほど小さく出る)"

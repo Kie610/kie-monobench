@@ -6,9 +6,9 @@
 //! `#0` … が付く)。加工はこの名前で、部品の縦の穴のうちどれがその穴の機能のものかを見分ける
 //! ([`hole_face`])。
 
-use crate::body_move::{carried, moved_cylinder};
+use crate::body_move::{BodyHistory, carried_since, moved_cylinder};
 use kmb_core::kernel::{Matrix4, P3, Plane};
-use kmb_core::{Context, FeatureId, InputRef, Payload, Value};
+use kmb_core::{Context, FeatureId, InputRef, Payload, ShapeHandle, Value};
 use serde::{Deserialize, Serialize};
 
 /// 穴の情報を入れる出力の名前。
@@ -151,6 +151,19 @@ pub fn hole_face(face: &str, hole: FeatureId) -> Option<(u32, HolePart)> {
     Some((n, part))
 }
 
+/// 穴の機能 `hole` の情報 `info` を、そのボディの後の形 `to` の上で見る。`to` が穴の機能のボディの後の形で
+/// なければ `None`、大きさを変えて円でなくなっていれば `Some(None)`。
+///
+/// 穴の寸法を読む加工は、画面の操作も経路の計算もこれを通し、今の形に合う寸法を使う。
+pub fn info_on(
+    cx: &impl BodyHistory,
+    hole: FeatureId,
+    info: &HoleInfo,
+    to: ShapeHandle,
+) -> Option<Option<HoleInfo>> {
+    carried_since(cx, hole, to).map(|m| info.moved(&m))
+}
+
 /// 機能が読むボディの上での、穴の機能 1 つ。
 pub struct HoleAt {
     /// そのボディに穴の面があるか(面の名前で見る)
@@ -189,14 +202,9 @@ pub fn hole_at(
         .kernel
         .faces(to)
         .is_ok_and(|fs| fs.iter().any(|f| f.name.starts_with(&prefix)));
-    let root = kmb_core::body_root(cx.data, cx.registry, hole);
-    let moved = shape(&slot(hole)).and_then(|from| carried(cx, root, from, to));
     HoleAt {
         present,
-        info: match moved {
-            Some(m) => info.moved(&m),
-            None => Some(info),
-        },
+        info: info_on(cx, hole, &info, to).unwrap_or(Some(info)),
     }
 }
 

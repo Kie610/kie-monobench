@@ -337,6 +337,119 @@ fn holes_of_a_scaled_body_are_planned_with_their_new_size() {
     );
 }
 
+/// 厚さ 8 mm の板に径 3.4・皿 8 × 90° の穴を開け、尺度 `scale` で大きさを変えたボディを加工する文書。
+/// `joined` なら、大きさを変える前に、その板を別のボディへ結合する。返すのは文書と尺度の機能。
+fn scaled_countersink(scale: serde_json::Value, joined: bool) -> (Document, FeatureId) {
+    let Part {
+        mut doc,
+        counterbore: hole,
+        ..
+    } = part(false);
+    let insert = |doc: &mut Document, type_id: &str, data| {
+        let edit = kmb_core::Edit::Insert {
+            type_id: type_id.into(),
+            name: type_id.into(),
+            data,
+        };
+        doc.apply_edits("足す", vec![edit]).unwrap()[0]
+    };
+    for (key, v) in [
+        ("tap", "simple"),
+        ("kind", "countersink"),
+        ("diameter", "3.4 mm"),
+        ("countersink_diameter", "8 mm"),
+    ] {
+        set(&mut doc, hole, key, v.into());
+    }
+    let mut body = hole;
+    if joined {
+        let mut s = SketchBuilder::new(SketchPlane::Xy);
+        let o = s.fixed_point(70.0, 10.0);
+        s.rectangle(o, "30 mm", "20 mm", [70.0, 10.0, 30.0, 20.0]);
+        let sk = insert(
+            &mut doc,
+            kmb_sketch::SKETCH,
+            serde_json::to_value(s.build()).unwrap(),
+        );
+        let block = Extrude {
+            profile: Some(sk),
+            distance: "4 mm".into(),
+            ..Default::default()
+        };
+        let block = insert(&mut doc, EXTRUDE, serde_json::to_value(&block).unwrap());
+        body = insert(
+            &mut doc,
+            "solid.boolean@1",
+            serde_json::json!({"target": block.0, "tool": body.0, "operation": "join"}),
+        );
+    }
+    let mut data = scale;
+    data["body"] = body.0.into();
+    let scaled = insert(&mut doc, "solid.scale@1", data);
+    let setup = insert(
+        &mut doc,
+        SETUP,
+        serde_json::to_value(Setup::new(scaled)).unwrap(),
+    );
+    run(&mut doc, HOLE_OPS, Some(setup)).unwrap();
+    (doc, scaled)
+}
+
+/// 皿の面取りの経路の、板の上面から刃先のいちばん低い所までの深さと、刃先の回る円の半径。
+fn countersink_cut(doc: &mut Document) -> Result<(f64, f64), String> {
+    let (op, name, _) = drills(doc)
+        .into_iter()
+        .find(|(_, _, d)| d.part == HolePart::Countersink)
+        .unwrap();
+    let report = recompute(doc);
+    if let Some(FeatureStatus::Error { message }) = report.feature(op) {
+        return Err(message.clone());
+    }
+    let all = setups(doc.data(), &report, &modules().registry);
+    let (s, i) = all
+        .iter()
+        .find_map(|s| Some((s, s.paths.iter().position(|p| p.name == name)?)))
+        .unwrap();
+    let moves = &s.generated(i).moves;
+    let low = moves.iter().map(|m| m.to()[2]).fold(f64::MAX, f64::min);
+    let ring = moves.iter().find_map(|m| match m {
+        Move::Arc { center, to, .. } => Some((to[0] - center[0]).hypot(to[1] - center[1])),
+        _ => None,
+    });
+    // ストックの上面は、板の上面より 1 mm 上
+    Ok((s.info.stock_max[2] - 1.0 - low, ring.unwrap_or(0.0)))
+}
+
+/// 確かめること: 皿の面取りは、大きさを変えた後の皿の径まで削る。V ビット(径 3.175・90°)は皿より細い
+/// ので、板の上面から刃の半径だけ下げ、刃の縁が皿の縁に届く円を回る。円でなくなった皿は断る。
+#[test]
+fn a_countersink_of_a_scaled_body_is_cut_to_its_new_size() {
+    if std::env::var("JC_KERNEL").is_ok_and(|v| v.trim() == "truck") {
+        kmb_contract::skip!("truck は皿の段のブーリアンが安定しない");
+    }
+    const V: f64 = 3.175 / 2.0;
+    // (尺度, 別のボディへ結合してから, 皿の径)
+    for (factor, joined, sink) in [
+        ("1", false, 8.0),
+        ("2", false, 16.0),
+        ("0.5", false, 4.0),
+        ("0.5", true, 4.0),
+    ] {
+        let (mut doc, scaled) = scaled_countersink(serde_json::json!({"factor": factor}), joined);
+        let (deep, ring) = countersink_cut(&mut doc).unwrap();
+        assert!(
+            (deep - V).abs() < 1e-4 && (ring - (sink / 2.0 - V)).abs() < 1e-4,
+            "尺度 {factor}(結合 {joined}): 深さ {deep}・円の半径 {ring}"
+        );
+        if factor == "2" {
+            set(&mut doc, scaled, "mode", "non_uniform".into());
+            set(&mut doc, scaled, "x", "3".into());
+            let why = countersink_cut(&mut doc).unwrap_err();
+            assert!(why.contains("円でなくなり"), "{why}");
+        }
+    }
+}
+
 #[test]
 fn holes_become_drilling_operations_that_follow_the_hole() {
     let mut p = part(false);

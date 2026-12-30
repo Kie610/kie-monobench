@@ -7,7 +7,9 @@
 //! 機能が出す。
 
 use kmb_core::kernel::{self as k, IDENTITY, Matrix4, P3};
-use kmb_core::{BodyId, Context, FeatureId, InputRef, Kernel, Payload, ShapeHandle, Value};
+use kmb_core::{
+    BodyId, BodyTable, Context, EvalCtx, FeatureId, InputRef, Kernel, Payload, ShapeHandle, Value,
+};
 use serde::{Deserialize, Serialize};
 
 /// ボディの出力 `slot`(`body` や写しの出力)の動きを入れる出力の名前。
@@ -86,38 +88,106 @@ pub fn breaks_cylinder(m: &Matrix4, axis: P3) -> bool {
     moved_cylinder(m, axis, side).is_none()
 }
 
+/// ボディの移り変わりをたどるのに要る物。計算の済んだ文書([`Context`])からも、計算の途中の機能
+/// ([`EvalCtx`])からも、同じたどり方をする。
+pub trait BodyHistory {
+    fn kernel(&self) -> &dyn Kernel;
+    fn table(&self) -> &BodyTable;
+    /// ボディを出した機能の出力
+    fn made(&self, feature: FeatureId, slot: &str) -> Option<&Value>;
+}
+
+impl BodyHistory for Context<'_> {
+    fn kernel(&self) -> &dyn Kernel {
+        &**self.kernel
+    }
+
+    fn table(&self) -> &BodyTable {
+        &self.report.bodies
+    }
+
+    fn made(&self, feature: FeatureId, slot: &str) -> Option<&Value> {
+        self.output(feature, slot)
+    }
+}
+
+impl BodyHistory for EvalCtx<'_> {
+    fn kernel(&self) -> &dyn Kernel {
+        self.kernel()
+    }
+
+    fn table(&self) -> &BodyTable {
+        self.bodies()
+    }
+
+    fn made(&self, feature: FeatureId, slot: &str) -> Option<&Value> {
+        self.on_body_line(feature, slot)
+    }
+}
+
+/// 機能 `feature` が出したボディの上の点を、同じボディの後の形 `to` での位置へ移す行列([`carried`])。
+pub(crate) fn carried_since(
+    cx: &impl BodyHistory,
+    feature: FeatureId,
+    to: ShapeHandle,
+) -> Option<Matrix4> {
+    let Value::Shape(from) = cx.made(feature, "body")? else {
+        return None;
+    };
+    carried_on(cx, cx.table().body_of(feature)?, *from, to)
+}
+
 /// ボディ `root`(最初の機能)の形 `from` の上の点を、同じボディの後の形 `to` での位置へ移す行列。
 /// 間の機能がボディを動かした分・大きさを変えた分([`BodyMoves`])を、ボディの系譜の表の順に掛ける。
 /// 出現は元のボディの移り変わりを見る。`from` の後に `to` が無ければ `None`。
 ///
-/// 写しを元と足し合わせた機能では、元の形の動き(最初の物)だけを掛ける。
+/// ほかのボディに足された後は、足された先のボディをたどる。写しを元と足し合わせた機能では、元の形の
+/// 動き(最初の物)だけを掛ける。
 pub fn carried(
-    cx: &Context<'_>,
+    cx: &impl BodyHistory,
     root: FeatureId,
     from: ShapeHandle,
     to: ShapeHandle,
 ) -> Option<Matrix4> {
-    let kernel = &**cx.kernel;
+    carried_on(cx, BodyId::new(root), from, to)
+}
+
+fn carried_on(
+    cx: &impl BodyHistory,
+    body: BodyId,
+    from: ShapeHandle,
+    to: ShapeHandle,
+) -> Option<Matrix4> {
+    let kernel = cx.kernel();
     let ((from, from_pose), (to, to_pose)) = (base_of(kernel, from), base_of(kernel, to));
     let start = k::rigid_inverse(&from_pose);
     if from == to {
         return Some(k::mat_mul(&to_pose, &start));
     }
-    let table = &cx.report.bodies;
-    let mut line = table.line(BodyId::new(root))?;
+    let table = cx.table();
+    let mut line = table.line(body)?;
     while let Some(of) = line.of {
         line = table.line(of)?;
     }
-    let shapes: Vec<_> = line
-        .states
-        .iter()
-        .filter_map(|state| match cx.output(state.0, &state.1)? {
-            Value::Shape(h) => Some((state, base_of(kernel, *h))),
-            _ => None,
-        })
-        .collect();
-    let at = |base| shapes.iter().rposition(|(_, (b, _))| *b == base);
-    let (first, last) = (at(from)?, at(to)?);
+    let shape = |state: &(FeatureId, String)| match cx.made(state.0, &state.1)? {
+        Value::Shape(h) => Some((state.clone(), base_of(kernel, *h))),
+        _ => None,
+    };
+    let at = |shapes: &[(_, (ShapeHandle, Matrix4))], base| {
+        shapes.iter().rposition(|(_, (b, _))| *b == base)
+    };
+    let mut shapes: Vec<_> = line.states.iter().filter_map(shape).collect();
+    let first = at(&shapes, from)?;
+    let last = loop {
+        if let Some(last) = at(&shapes, to) {
+            break last;
+        }
+        // 足された先のボディの、足した機能からの形へ続ける
+        let (by, into) = line.merged?;
+        line = table.line(into)?;
+        let after = line.states.iter().skip_while(|s| s.0 != by);
+        shapes.extend(after.filter_map(shape));
+    };
     if last < first {
         return None;
     }
@@ -131,7 +201,7 @@ pub fn carried(
             continue;
         }
         let moved = cx
-            .output(made.0, &body_move_slot(&made.1))
+            .made(made.0, &body_move_slot(&made.1))
             .and_then(BodyMoves::from_value)
             .and_then(|BodyMoves(moves)| {
                 moves.into_iter().find(|v| {
