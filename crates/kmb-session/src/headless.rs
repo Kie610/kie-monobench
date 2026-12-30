@@ -1265,6 +1265,8 @@ impl Headless {
 }
 
 #[cfg(test)]
+mod duplicate_moved_tests;
+#[cfg(test)]
 mod hole_visibility_tests;
 #[cfg(test)]
 mod joint_partner_tests;

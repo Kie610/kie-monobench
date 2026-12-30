@@ -227,12 +227,9 @@ pub fn duplicate_component(
         let nid = doc.alloc_feature_id();
         let (name, d) = if occurrence_type.is_some() && shift.is_finite() {
             // 元を動かした分(ジョイント・移動)も掛け、元の今の位置の横に置く
-            let moved = kernel
-                .instance_of(*h)
-                .map_or(kmb_core::kernel::IDENTITY, |(_, m)| m);
             let m = kmb_core::kernel::mat_mul(
                 &kmb_core::kernel::translation([shift, 0.0, 0.0]),
-                &moved,
+                &report.moved(*h),
             );
             let place: Vec<f64> = m.iter().flatten().copied().collect();
             (

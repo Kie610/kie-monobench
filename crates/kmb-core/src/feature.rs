@@ -391,6 +391,8 @@ pub struct EvalCtx<'a> {
     pub(crate) bodies: &'a crate::BodyTable,
     /// 出現の置き直し(読む形 → 渡す値。[`crate::Feature::instance_of`])
     pub(crate) placed: &'a BTreeMap<crate::BodyState, Value>,
+    /// ボディの動いた行列([`EvalCtx::moved_since`])
+    pub(crate) placing: &'a crate::occurrence::Placing,
     pub(crate) kernel: &'a dyn Kernel,
     pub(crate) registry: &'a Registry,
     /// 計算している文書。誤りの文でボディ・部品を名前で指すためだけに読む
@@ -417,6 +419,17 @@ impl EvalCtx<'_> {
     /// 前の結果が無い時は `None`。形や値は前の結果で変えず、知らせだけに使う。
     pub fn previous(&self, slot: &str) -> Option<&Value> {
         self.previous?.get(slot)
+    }
+
+    /// 機能 `feature` がボディを作った・変えた後に、そのボディが今の形 `now` までに動いた行列(部品の
+    /// 位置・ジョイント・移動)。機能の出力のうちボディの座標で持つ値(道具の作り方など)を、`now` に
+    /// 合わせて使う時に掛ける。動いていなければ単位行列。
+    pub fn moved_since(
+        &self,
+        feature: FeatureId,
+        now: crate::ShapeHandle,
+    ) -> crate::kernel::Matrix4 {
+        self.placing.since(feature, now)
     }
 
     fn is_param_declared(&self, name: &str) -> bool {

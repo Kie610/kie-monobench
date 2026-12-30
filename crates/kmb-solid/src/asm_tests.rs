@@ -23,6 +23,7 @@ mod look_count_tests;
 mod look_inherit_tests;
 mod mech_link_tests;
 mod motion_tests;
+mod nested_parts_tests;
 mod occurrence_places_tests;
 mod occurrence_tests;
 mod path_joint_tests;

@@ -5,7 +5,7 @@
 //! 機能)に直す。
 
 use kmb_core::{
-    DocumentData, FeatureId, FeatureStatus, InputRef, RecomputeReport, Registry, Value, body_root,
+    DocumentData, FeatureId, FeatureStatus, InputRef, RecomputeReport, Registry, body_root,
 };
 use serde::{Deserialize, Serialize};
 
@@ -80,8 +80,8 @@ pub fn body_label(
     }
 }
 
-/// ボディ `root` を、機能 `until` の手前(`None` なら最後)まで受け継いだ機能。後の機能が `body` を
-/// 読んで自分も `body` を出すたびにその機能へ移る([`kmb_core::body_heir`] の、途中で止める物)。
+/// ボディ `root` を、機能 `until` の手前(`None` なら最後)まで受け継いだ機能
+/// ([`kmb_core::body_heir_before`])。
 pub fn heir_before(
     data: &DocumentData,
     registry: &Registry,
@@ -89,39 +89,7 @@ pub fn heir_before(
     root: FeatureId,
     until: Option<FeatureId>,
 ) -> FeatureId {
-    let mut cur = root;
-    for r in report
-        .features
-        .iter()
-        .skip_while(|r| r.id != root)
-        .skip(1)
-        .take_while(|r| until.is_none_or(|u| r.id != u))
-    {
-        let Some(entry) = data.feature(r.id) else {
-            continue;
-        };
-        let Some(Ok(f)) = registry.instantiate(&entry.type_id, &entry.data) else {
-            continue;
-        };
-        let reads = |i: &InputRef, body_only: bool| matches!(i, InputRef::Output { feature, slot } if *feature == cur && (!body_only || slot == "body"));
-        let takes = match &r.status {
-            _ if f.keeps().contains(&cur) => false,
-            FeatureStatus::Suppressed => f.pass_through().iter().any(|(_, i)| reads(i, false)),
-            FeatureStatus::Ok { outputs, .. }
-                if matches!(outputs.get("body"), Some(Value::Shape(_))) =>
-            {
-                f.inputs()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|i| reads(i, true))
-            }
-            _ => false,
-        };
-        if takes {
-            cur = r.id;
-        }
-    }
-    cur
+    kmb_core::body_heir_before(data, registry, report, root, until)
 }
 
 /// 部品と一緒に動かす機能 1 つと、その動かす出力の名前。

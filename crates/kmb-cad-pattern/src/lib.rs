@@ -380,12 +380,24 @@ fn separate_field() -> Field {
         .only("kind", "bodies", "features")
 }
 
-/// 機能の道具の作り方。
-fn recipe_of(ctx: &EvalCtx<'_>, feature: FeatureId) -> Result<Recipe, EvalError> {
-    <Recipe as kmb_core::Payload>::from_value(ctx.output(feature, "recipe")?).ok_or_else(|| {
-        EvalError::InvalidData(format!(
-            "{feature} はパターンやミラーにできる機能ではありません"
-        ))
+/// 機能の道具の作り方。機能の後にボディが動いていれば(部品の位置・ジョイント・移動)、写す先のボディ
+/// `body` に見えている所の作り方にする。
+fn recipe_of(
+    ctx: &EvalCtx<'_>,
+    feature: FeatureId,
+    body: kmb_core::ShapeHandle,
+) -> Result<Recipe, EvalError> {
+    let recipe = <Recipe as kmb_core::Payload>::from_value(ctx.output(feature, "recipe")?)
+        .ok_or_else(|| {
+            EvalError::InvalidData(format!(
+                "{feature} はパターンやミラーにできる機能ではありません"
+            ))
+        })?;
+    let m = ctx.moved_since(feature, body);
+    Ok(if m == k::IDENTITY {
+        recipe
+    } else {
+        recipe.placed(&m)
     })
 }
 
@@ -411,7 +423,7 @@ fn repeat(
     let mut body = body_of(ctx, base(features, body))?;
     let mut recipes = Vec::new();
     for f in features {
-        let recipe = recipe_of(ctx, *f)?;
+        let recipe = recipe_of(ctx, *f, body)?;
         let op = pattern_operation(&recipe)?;
         recipes.push((*f, recipe, op));
     }
@@ -1055,7 +1067,7 @@ impl Feature for Mirror {
         let mut copies = Vec::new();
         let mut preview = Vec::new();
         for f in &self.feature {
-            let recipe = recipe_of(ctx, *f)?;
+            let recipe = recipe_of(ctx, *f, body)?;
             let op = pattern_operation(&recipe)?;
             parts.push(recipe.moved(&k::IDENTITY, op));
             preview.push((recipe.clone(), op));

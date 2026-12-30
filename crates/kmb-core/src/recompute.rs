@@ -123,6 +123,9 @@ pub struct RecomputeReport {
     /// 使う。形から決まるので、比べる時は見ない
     #[serde(skip)]
     pub face_aliases: std::sync::Arc<crate::FaceAliases>,
+    /// 形ごとの、定義の座標から動かした行列([`RecomputeReport::moved`])。形から決まるので、比べる時は見ない
+    #[serde(skip)]
+    moved: std::sync::Arc<HashMap<ShapeHandle, crate::kernel::Matrix4>>,
 }
 
 impl PartialEq for RecomputeReport {
@@ -145,6 +148,17 @@ impl RecomputeReport {
     /// 再計算ごとに違う番号(写しは同じ番号、まだ計算していない空の結果は 0)。
     pub fn stamp(&self) -> u64 {
         self.stamp
+    }
+
+    /// ボディの形 `h` を、作った位置(定義の座標)から今の位置へ動かした行列(ジョイント・位置・移動の
+    /// 動きを順に掛けた物。動かした後に穴などで形を変えても残る)。出現
+    /// ([`crate::Feature::instance_of`])の置き方は、定義の座標から測るので、今の位置に合わせて置く時に
+    /// 掛ける。動かしていなければ単位行列。
+    pub fn moved(&self, h: ShapeHandle) -> crate::kernel::Matrix4 {
+        self.moved
+            .get(&h)
+            .copied()
+            .unwrap_or(crate::kernel::IDENTITY)
     }
 
     pub fn error_count(&self) -> usize {
@@ -595,6 +609,7 @@ pub(crate) fn run(
                 &mut features,
                 &mut times,
                 &mut aliases,
+                &placing,
                 stops,
             );
         }
@@ -685,7 +700,7 @@ pub(crate) fn run(
                     InputRef::Output { feature, slot } => Some((feature, slot)),
                     _ => None,
                 });
-                let mut after = |out: &Outputs| {
+                let after = |placing: &mut crate::occurrence::Placing, out: &Outputs| {
                     placing.after(
                         kernel,
                         data,
@@ -721,7 +736,7 @@ pub(crate) fn run(
                     reused += 1;
                     times.insert(entry.id, ms);
                     aliases.extend(pairs);
-                    if let Err(m) = after(out) {
+                    if let Err(m) = after(&mut placing, out) {
                         return error(m);
                     }
                     return FeatureStatus::Ok {
@@ -739,6 +754,7 @@ pub(crate) fn run(
                     redirect: bodies.redirects(entry.id),
                     bodies: &bodies,
                     placed: &placed,
+                    placing: &placing,
                     kernel,
                     registry,
                     data,
@@ -759,7 +775,7 @@ pub(crate) fn run(
                         let pairs = shorten_names(kernel, entry.id, &mut out, &aliases);
                         aliases.extend(&pairs);
                         cache.insert(entry.id, key, out.clone(), ms, pairs);
-                        if let Err(m) = after(&out) {
+                        if let Err(m) = after(&mut placing, &out) {
                             return error(m);
                         }
                         FeatureStatus::Ok {
@@ -793,6 +809,7 @@ pub(crate) fn run(
         &mut features,
         &mut times,
         &mut aliases,
+        &placing,
         stops,
     );
     // 最後の機能の間にやめる印が立った
@@ -813,6 +830,7 @@ pub(crate) fn run(
         times,
         bodies: std::sync::Arc::new(bodies),
         face_aliases: std::sync::Arc::new(aliases),
+        moved: std::sync::Arc::new(placing.into_moved()),
     };
     log::info!(
         "再計算: 機能 {} 個、評価 {}、再利用 {}、誤り {}、{:.1} ms",
@@ -1024,6 +1042,7 @@ fn run_jobs(
     features: &mut [FeatureResult],
     times: &mut HashMap<FeatureId, f64>,
     aliases: &mut crate::FaceAliases,
+    placing: &crate::occurrence::Placing,
     stops: Stops<'_>,
 ) {
     if pending.is_empty() {
@@ -1055,6 +1074,7 @@ fn run_jobs(
                 redirect: bodies.redirects(job.id),
                 bodies,
                 placed: &Default::default(),
+                placing,
                 kernel,
                 registry,
                 data,
@@ -1820,23 +1840,47 @@ fn i_feature(i: &InputRef) -> FeatureId {
 /// 機能 `from` が出したボディを、タイムラインの最後まで受け継いだ機能。後の機能が `body` を読んで
 /// 自分も `body` を出すたび(抑制した機能はそのまま後ろへ渡すたび)に、その機能へ移る。
 /// 画面はボディを最後の機能の ID で隠すので、途中の段階のボディが隠れているかを調べるのに使う。
+/// ボディを読んでも元を残す機能([`crate::Feature::keeps`] の写しと、[`crate::Feature::instance_of`] の
+/// 出現)へは移らない。
 pub fn body_heir(
     data: &DocumentData,
     registry: &Registry,
     report: &RecomputeReport,
     from: FeatureId,
 ) -> FeatureId {
+    body_heir_before(data, registry, report, from, None)
+}
+
+/// [`body_heir`] の、機能 `until` の手前(`None` なら最後)で止める物。
+pub fn body_heir_before(
+    data: &DocumentData,
+    registry: &Registry,
+    report: &RecomputeReport,
+    from: FeatureId,
+    until: Option<FeatureId>,
+) -> FeatureId {
     let mut cur = from;
-    for r in report.features.iter().skip_while(|r| r.id != from).skip(1) {
+    for r in report
+        .features
+        .iter()
+        .skip_while(|r| r.id != from)
+        .skip(1)
+        .take_while(|r| until.is_none_or(|u| r.id != u))
+    {
         let Some(entry) = data.feature(r.id) else {
             continue;
         };
         let Some(Ok(f)) = registry.instantiate(&entry.type_id, &entry.data) else {
             continue;
         };
-        let reads = |i: &InputRef, body_only: bool| matches!(report.bodies.resolve(r.id, i), InputRef::Output { feature, slot } if feature == cur && (!body_only || slot == "body"));
+        let (keeps, own) = (f.keeps(), f.instance_of());
+        let reads = |i: &InputRef, body_only: bool| {
+            own.as_ref() != Some(i)
+                && !keeps.contains(&i_feature(i))
+                && matches!(report.bodies.resolve(r.id, i), InputRef::Output { feature, slot } if feature == cur && (!body_only || slot == "body"))
+        };
         let takes = match &r.status {
-            _ if f.keeps().contains(&cur) => false,
+            _ if keeps.contains(&cur) => false,
             FeatureStatus::Suppressed => f.pass_through().iter().any(|(_, i)| reads(i, false)),
             FeatureStatus::Ok { outputs, .. }
                 if matches!(outputs.get("body"), Some(Value::Shape(_))) =>

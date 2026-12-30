@@ -35,7 +35,7 @@ pub enum Polled {
     /// まだ走っている
     Running,
     /// 終わった
-    Done(Recomputed),
+    Done(Box<Recomputed>),
     /// やめた計算か、入れ替える前の文書の計算だったので、結果は使わない。もう一度計算が要る
     Dropped,
     /// 計算のスレッドが途中で止まった。キャッシュは失われたので、次は初めから計算する
@@ -331,11 +331,11 @@ impl Headless {
         {
             bg.dirty = true;
         }
-        Polled::Done(Recomputed {
+        Polled::Done(Box::new(Recomputed {
             previous,
             bodies: f.bodies,
             extra: f.extra,
-        })
+        }))
     }
 }
 
@@ -382,7 +382,7 @@ mod tests {
             }
             match h.wait_recompute() {
                 Polled::Idle => return done,
-                Polled::Done(r) => done.push(r),
+                Polled::Done(r) => done.push(*r),
                 Polled::Running | Polled::Dropped | Polled::Lost => {}
             }
         }

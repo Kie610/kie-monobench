@@ -6,7 +6,8 @@
 //! 覚え、元の形はその逆で定義の座標に戻してから置く。どれも行列の掛け算と
 //! [`crate::Kernel::instance`] だけで、B-rep を作らない。
 //!
-//! 文書に出現が無ければ何もしない(今までと同じ計算になる)。
+//! 文書に出現が無ければ、動かした行列を覚えるだけで、計算は変えない(出現を置く操作が、元の今の位置を
+//! [`crate::RecomputeReport::moved`] で読む)。
 
 use crate::bodies::{BodyId, BodyState, BodyTable};
 use crate::feature::{InputRef, Outputs};
@@ -25,6 +26,8 @@ pub(crate) struct Placing {
     on: bool,
     /// 形ごとの、定義の座標から動かした行列(動かしただけの操作を掛け合わせた物)
     moved: HashMap<ShapeHandle, Matrix4>,
+    /// 機能ごとの、出したボディがその時までに定義の座標から動いていた行列(動いていなければ無い)
+    made: HashMap<FeatureId, Matrix4>,
 }
 
 fn shape_in(outputs: &HashMap<FeatureId, Outputs>, s: &BodyState) -> Option<ShapeHandle> {
@@ -58,12 +61,30 @@ impl Placing {
         Placing {
             on: bodies.occurrences().next().is_some(),
             moved: HashMap::new(),
+            made: HashMap::new(),
         }
     }
 
-    /// 文書に出現があるか。無ければほかの関数は何もしない。
+    /// 文書に出現があるか。無ければ、動かした行列を覚える([`Self::after`])ほかは何もしない。
     pub(crate) fn active(&self) -> bool {
         self.on
+    }
+
+    /// 機能 `feature` がボディを出した後に、そのボディが今の形 `now` まで動いた行列
+    /// ([`crate::EvalCtx::moved_since`])。
+    pub(crate) fn since(&self, feature: FeatureId, now: ShapeHandle) -> Matrix4 {
+        let then = self.made.get(&feature).copied().unwrap_or(IDENTITY);
+        let now = self.moved(now);
+        // 動いていなければ端数の無い単位行列
+        if now == then {
+            return IDENTITY;
+        }
+        mat_mul(&now, &rigid_inverse(&then))
+    }
+
+    /// 形ごとの動かした行列(再計算の結果に残す)。
+    pub(crate) fn into_moved(self) -> HashMap<ShapeHandle, Matrix4> {
+        self.moved
     }
 
     fn moved(&self, h: ShapeHandle) -> Matrix4 {
@@ -194,9 +215,6 @@ impl Placing {
         outputs: &HashMap<FeatureId, Outputs>,
         out: &Outputs,
     ) -> Result<(), String> {
-        if !self.on {
-            return Ok(());
-        }
         let read = |s: &BodyState| match placed.get(s) {
             Some(Value::Shape(h)) => Some(*h),
             _ => shape_in(outputs, s),
@@ -232,6 +250,11 @@ impl Placing {
                 self.moved(r)
             };
             self.moved.insert(*h, m);
+        }
+        if let Some(Value::Shape(h)) = out.get("body")
+            && let Some(m) = self.moved.get(h)
+        {
+            self.made.insert(id, *m);
         }
         // 動かした別のボディ(ジョイント。[`MOVED`])
         for (slot, v) in out {
