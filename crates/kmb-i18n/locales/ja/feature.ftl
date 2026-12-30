@@ -129,3 +129,4 @@ feature-sketch-refuse-same = 同じ{ $kind ->
 } { $entity } を 2 つ選んでいるので付けません
 feature-sketch-refuse-arc-length = 弧長 { $value } は 0 より大きい値ではないので付けません
 feature-sketch-refuse-own-end = 点 { $point } は線 { $line } 自身の端なので付けません
+feature-sketch-refuse-short-slot = 長穴の全長が幅より短くなるので付けません

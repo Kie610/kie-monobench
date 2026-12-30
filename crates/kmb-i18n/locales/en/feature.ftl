@@ -128,3 +128,4 @@ feature-sketch-refuse-same = Not added: the same { $kind ->
 } { $entity } is selected twice
 feature-sketch-refuse-arc-length = Not added: arc length { $value } is not greater than 0
 feature-sketch-refuse-own-end = Not added: point { $point } is an end of line { $line } itself
+feature-sketch-refuse-short-slot = Not added: the slot would be shorter than its width

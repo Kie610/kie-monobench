@@ -806,23 +806,16 @@ pub(crate) fn interact(editor: &mut Editor, inp: &Input<'_>) -> Option<Sketch> {
                         s.add_center_slot(spot(a), spot(b), half)
                     };
                     if let Some([_, _, left, _]) = made {
-                        let width = typed.as_deref().map(typed_mm);
                         slot_width_dimension(&mut s, left, typed);
-                        // 前の段で打った長さを、両端の中心を結ぶ補助線(最後に足した線)の寸法にする
+                        // 前の段で打った長さを、最後に足した補助線(全長の長穴は両端の先、中心からの
+                        // 長穴は両端の中心を結ぶ)の寸法にする
                         let axis = s.entities.iter().rev().find_map(|e| match e {
                             Entity::Line { id, .. } => Some(*id),
                             _ => None,
                         });
-                        if let (Some(line), Some(l)) =
+                        if let (Some(line), Some(value)) =
                             (axis, editor.hud.dim(slot_length_label(editor.tool)))
                         {
-                            // 全長は中心の間に幅を足した長さ(幅を打っていなければ描いた幅)
-                            let value = if editor.tool == Tool::OverallSlot {
-                                let w = width.unwrap_or_else(|| format!("{} mm", 2.0 * half));
-                                format!("{l} - {w}")
-                            } else {
-                                l
-                            };
                             s.add_constraint(kmb_sketch::ConstraintKind::Length { line, value });
                         }
                         out = Some(s);
