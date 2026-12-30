@@ -19,6 +19,7 @@ mod arc;
 mod commands;
 mod corner;
 mod limits;
+mod renamed;
 mod shadow;
 mod shell;
 pub use commands::{EdgeCommands, register};
@@ -72,7 +73,13 @@ pub struct EdgeSelection {
 
 impl EdgeSelection {
     /// `chain` が真なら、選んだ辺から接してつながる辺もたどって入れる(面のまわりの辺はそのまま)。
-    fn resolve(&self, all: &[EdgeInfo], chain: bool) -> Result<Vec<EdgeInfo>, EvalError> {
+    /// 1 枚に戻った面の辺に付けた時は、その知らせを `notes` に足す([`renamed::note`])。
+    fn resolve(
+        &self,
+        all: &[EdgeInfo],
+        chain: bool,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<EdgeInfo>, EvalError> {
         let mut out: Vec<EdgeInfo> = Vec::new();
         let mut push = |e: &EdgeInfo| {
             if !out.contains(e) {
@@ -80,12 +87,19 @@ impl EdgeSelection {
             }
         };
         for [a, b] in &self.edges {
-            let found: Vec<&EdgeInfo> = all
+            let mut found: Vec<&EdgeInfo> = all
                 .iter()
                 .filter(|e| {
                     (&e.faces[0] == a && &e.faces[1] == b) || (&e.faces[0] == b && &e.faces[1] == a)
                 })
                 .collect();
+            let names = [a.as_str(), b.as_str()];
+            if found.is_empty()
+                && let Some(e) = renamed::find(all, names)
+            {
+                notes.extend(renamed::note(names, e));
+                found.push(e);
+            }
             if found.is_empty() {
                 return Err(EvalError::InvalidData(format!(
                     "面 {a} と {b} の間の辺が見つかりません(参照が切れたか、平面と円筒の境目でない曲がった辺です)"
@@ -1055,9 +1069,10 @@ fn apply(
     }
     // 辺ごとの大きさと行(誤りの文で行を示す)
     let mut picked: Vec<(EdgeInfo, Shape, usize)> = Vec::new();
+    let mut warnings = Vec::new();
     for (row, (select, shape)) in rows.iter().enumerate() {
         let found = select
-            .resolve(&all, chain)
+            .resolve(&all, chain, &mut warnings)
             .map_err(|e| in_row(e, row, rows.len()))?;
         for e in found {
             if shape.is_uneven() && !e.curve.is_empty() {
@@ -1126,7 +1141,6 @@ fn apply(
             *l = Some(l.map_or(arc.radius, |v| v.min(arc.radius)));
         }
     }
-    let mut warnings = Vec::new();
     let normal = |name: &str| -> Result<P3, EvalError> {
         faces
             .iter()
