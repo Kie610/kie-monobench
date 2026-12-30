@@ -25,8 +25,13 @@ const UNIT_REST2: f64 = 1e-12;
 /// 行を入れた後の残りがこの倍数 × 0 と見なす大きさ以下なら、距離を求め直して確かめる
 const SUSPECT: f64 = 1e3;
 
-/// 行を入れる間に変えた R の行の元の値(並べた位置、行、右辺)。
-type Undo = (usize, Option<Row>, f64);
+/// 行を入れる間に変えた物の、元の値([`Factor::restore`] が後ろから順に戻す)。
+enum Undo {
+    /// R の行(並べた位置、行、右辺)
+    Row(usize, Option<Row>, f64),
+    /// R を変える前の `s`(R が元に戻れば、作り直さずにまた使える)
+    S(Vec<Option<Row>>),
+}
 
 /// 疎な行列の行ごとの QR 分解。
 pub struct Factor {
@@ -46,7 +51,9 @@ pub struct Factor {
     rank: usize,
     /// 行を入れるために触った R の行の数([`Self::work`])
     work: usize,
-    /// R Rᵀ のコレスキー分解(R の転置の QR 分解の上三角)。初めに使う時に作る
+    /// R Rᵀ のコレスキー分解(R の転置の QR 分解の上三角)。初めに使う時に作る。今の R と
+    /// 合わなくなる所([`Self::put`] と [`Self::restore`])で必ず外す。空間を広げない行でも、
+    /// 入れると R は変わる
     s: Option<Vec<Option<Row>>>,
 }
 
@@ -136,7 +143,7 @@ fn insert(
                 zw = -s * za + c * zw;
                 r[p] = Some(na);
                 if let Some(log) = log.as_deref_mut() {
-                    log.push((p, Some(a), za));
+                    log.push(Undo::Row(p, Some(a), za));
                 }
                 w = nb;
             }
@@ -148,7 +155,7 @@ fn insert(
             }
             None => {
                 if let Some(log) = log.as_deref_mut() {
-                    log.push((p, None, z[p]));
+                    log.push(Undo::Row(p, None, z[p]));
                 }
                 let rest = norm(&w);
                 z[p] = zw;
@@ -224,31 +231,53 @@ impl Factor {
             .collect();
         w.sort_unstable_by_key(|e| e.0);
         let before = log.len();
-        let grew = match insert(&mut self.r, &mut self.z, w.clone(), zw, tol, Some(log)) {
+        let grew = match self.put(w.clone(), zw, tol, log) {
             Some(rest) if rest <= SUSPECT * tol => {
                 self.restore(log, before);
                 if self.distance(&w) <= tol {
                     false
                 } else {
-                    insert(&mut self.r, &mut self.z, w, zw, tol, Some(log)).is_some()
+                    self.put(w, zw, tol, log).is_some()
                 }
             }
             got => got.is_some(),
         };
-        self.work += log.len() - before;
+        self.work += log[before..]
+            .iter()
+            .filter(|u| matches!(u, Undo::Row(..)))
+            .count();
         self.grew.push(grew);
         if grew {
             self.rank += 1;
-            self.s = None;
         }
         grew
     }
 
+    /// 行 `w`(中の列の番号は並べた位置)を [`insert`] で R に入れる。R が変われば `s` を外し、
+    /// 元の値を `log` へ足す。
+    fn put(&mut self, w: Row, zw: f64, tol: f64, log: &mut Vec<Undo>) -> Option<f64> {
+        let s = self.s.take();
+        let had = s.is_some();
+        log.extend(s.map(Undo::S));
+        let before = log.len();
+        let rest = insert(&mut self.r, &mut self.z, w, zw, tol, Some(log));
+        if had && log.len() == before {
+            self.restore(log, before - 1);
+        }
+        rest
+    }
+
     /// `log` の `keep` 番目より後の変更を戻す。
     fn restore(&mut self, log: &mut Vec<Undo>, keep: usize) {
-        for (p, a, za) in log.drain(keep..).rev() {
-            self.r[p] = a;
-            self.z[p] = za;
+        for undo in log.drain(keep..).rev() {
+            match undo {
+                Undo::Row(p, a, za) => {
+                    self.r[p] = a;
+                    self.z[p] = za;
+                    self.s = None;
+                }
+                Undo::S(s) => self.s = Some(s),
+            }
         }
     }
 
@@ -303,10 +332,7 @@ impl Factor {
             if !grew {
                 self.restore(&mut log, 0);
                 self.grew.truncate(count);
-                if self.rank != rank {
-                    self.rank = rank;
-                    self.s = None;
-                }
+                self.rank = rank;
                 return false;
             }
         }
@@ -548,5 +574,91 @@ mod tests {
         }
         assert_eq!(taken, [true, false, true, false, true]);
         assert_eq!(a.rank(), 4);
+    }
+
+    /// `s` を作った後に空間を広げない行を入れても(R は変わる)、行の空間への写し・最小ノルムの解・
+    /// 決まった変数は、初めから作り直した分解と同じになる。
+    #[test]
+    fn a_row_that_does_not_grow_the_space_still_refreshes_the_answers() {
+        let rows: [Row; 3] = [
+            vec![(0, 1.0), (1, 1.0)],
+            vec![(1, 1.0), (2, -1.0)],
+            vec![(0, 3.0), (1, 3.0)], // 1 行目の 3 倍
+        ];
+        let v = [1.0, 2.0, 4.0];
+        let mut a = Factor::empty(&rows, 3);
+        a.add(&rows[0]);
+        a.add(&rows[1]);
+        a.project(&v); // ここで s ができる
+        assert!(!a.add(&rows[2]));
+        let mut fresh = Factor::new(&rows, 3, None);
+        for (x, y) in a.project(&v).iter().zip(fresh.project(&v)) {
+            assert!((x - y).abs() < 1e-12, "{x} と {y}");
+        }
+        assert_eq!(a.determined(), fresh.determined());
+    }
+
+    /// 行を入れる・まとめて試して断る・答えを求めるをどの順に混ぜても、広げたかの判定と答えは、
+    /// 毎回 `s` を作り直す分解と同じになる。
+    #[test]
+    fn mixed_edits_agree_with_a_factor_rebuilt_each_time() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for round in 0..200 {
+            let n = 3 + next(5) as usize;
+            // 整数の行と、前の行の組み合わせ(ぴったり重なる物と、ごくわずかにずれた物)
+            let mut dense: Vec<Vec<f64>> = vec![];
+            for i in 0..2 * n {
+                let mut row = vec![0.0; n];
+                if i > 1 && next(2) == 0 {
+                    for _ in 0..2 {
+                        let (k, c) = (next(i as u64) as usize, next(5) as f64 - 2.0);
+                        row.iter_mut().zip(&dense[k]).for_each(|(x, y)| *x += c * y);
+                    }
+                    let off = [0.0, 1e-9, 1e-7, 1e-6, 1e-5][next(5) as usize];
+                    row[next(n as u64) as usize] += off;
+                } else {
+                    for _ in 0..2 {
+                        row[next(n as u64) as usize] = next(5) as f64 - 2.0;
+                    }
+                }
+                dense.push(row);
+            }
+            let rows: Vec<Row> = dense
+                .iter()
+                .map(|r| {
+                    let all = r.iter().copied().enumerate();
+                    all.filter(|e| e.1 != 0.0).collect()
+                })
+                .collect();
+            let mut a = Factor::empty(&rows, n);
+            let mut b = a.clone();
+            for step in 0..3 * n {
+                b.s = None;
+                let one = &rows[next(rows.len() as u64) as usize];
+                let two = &rows[next(rows.len() as u64) as usize];
+                let at = format!("{round} 回目の {step} 手目");
+                match next(4) {
+                    0 => assert_eq!(a.add(one), b.add(one), "{at}"),
+                    1 => assert_eq!(a.add_unit(one, 1e-6), b.add_unit(one, 1e-6), "{at}"),
+                    2 => assert_eq!(
+                        a.add_units_if_all_grow(&[one, two], 1e-6),
+                        b.add_units_if_all_grow(&[one, two], 1e-6),
+                        "{at}"
+                    ),
+                    _ => {
+                        let v: Vec<f64> = (0..n).map(|_| next(9) as f64 - 4.0).collect();
+                        assert_eq!(a.project(&v), b.project(&v), "{at}");
+                        assert_eq!(a.determined(), b.determined(), "{at}");
+                    }
+                }
+                assert_eq!((a.rank(), &a.r), (b.rank(), &b.r), "{at}");
+            }
+        }
     }
 }
