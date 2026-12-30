@@ -109,31 +109,75 @@ fn first_source(kind: PatternKind, separate: bool, bodies: &[FeatureId]) -> Opti
     kept(kind, separate, bodies).first().copied()
 }
 
+/// 写しの呼び名。面の名前と写しの出力の名前に使い、色やフィレットはこの名前で写しを指す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyName {
+    /// 並べた順の番号(1 から)
+    Order(i64),
+    /// 元からの段(方向 1・方向 2 の、符号つきの何番目か)。個数を変えても同じ位置を指す
+    Step(i64, i64),
+}
+
+impl CopyName {
+    /// 写しを並べる順。元に近い段から並べ、個数を増やしても写し 1(写しを別のボディにする時の、
+    /// パターンのボディ)が同じ位置に残るようにする。方向 1 が 1 個から増えた時だけは、方向 2 の
+    /// 1 段目から方向 1 の 1 段目へ替わる。
+    fn order(self) -> (i64, bool, i64, bool) {
+        match self {
+            CopyName::Order(n) => (0, false, n, false),
+            CopyName::Step(a, b) => (b.abs(), b < 0, a.abs(), a < 0),
+        }
+    }
+
+    /// 注意や誤りの文に書く形。
+    fn label(self) -> String {
+        match self {
+            CopyName::Step(a, b) if b != 0 => format!("({a}, {b})"),
+            n => n.to_string(),
+        }
+    }
+}
+
+/// 名前に書く形。方向 1 の正の側の段は、並べた順の番号と同じ字になる。
+impl std::fmt::Display for CopyName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CopyName::Order(n) | CopyName::Step(n, 0) => write!(f, "{n}"),
+            CopyName::Step(a, b) => write!(f, "{a}.{b}"),
+        }
+    }
+}
+
+/// 並べた順の番号で呼ぶ写し。
+fn in_order(transforms: impl IntoIterator<Item = k::Matrix4>) -> Vec<(CopyName, k::Matrix4)> {
+    (1..).map(CopyName::Order).zip(transforms).collect()
+}
+
 /// 写しの番号の出力(`copy.1` から)。写しのボディの機能が読む。
 fn copy_slot(i: usize) -> String {
     format!("copy.{i}")
 }
 
-/// ボディ `body`(パターンの欄の機能)の `at` 番目(1 から)の写しの出力。写しの番号(`copy.N`)は
+/// ボディ `body`(パターンの欄の機能)の写し `at` の出力。写しの番号(`copy.N`)は
 /// ボディをまたいで通しで数えるので、ほかのボディを足したり個数を変えたりするとずれる。写しの
 /// ボディの機能はこちらで読み、同じボディの同じ写しを指し続ける。
-fn body_copy_slot(body: FeatureId, at: usize) -> String {
+fn body_copy_slot(body: FeatureId, at: CopyName) -> String {
     format!("copy.{}.{at}", body.0)
 }
 
 /// 写しの数の出力(種類がボディの時。写しのボディの機能を足す操作が読む)。
 const COPIES: &str = "copies";
 
-/// ボディ `bodies` を `transforms` の位置へ写す。面の名前には写しの番号を足す。
+/// ボディ `bodies` を `places` の位置へ写す。面の名前には写しの呼び名を足す。
 /// `separate` でなければ、写しを元と足し合わせて 1 つのボディにする(ボディが 2 つ以上なら、
 /// それも足し合わせる)。`separate` なら元は残し、写し 1 をこの機能のボディにする。写しは
 /// どちらでも `copy.N` に出す(写しの順はボディごと、位置の順。写し 2 からは写しのボディの機能が読む)。
-/// 同じ写しを、元のボディと位置の番号でも出す([`body_copy_slot`])。写しの出力ごとに、元のボディからの
+/// 同じ写しを、元のボディと写しの呼び名でも出す([`body_copy_slot`])。写しの出力ごとに、元のボディからの
 /// 動き([`BodyMoves`])も出す。足し合わせたボディには、元と写しの全部の動きを出す。
 fn copy_bodies(
     ctx: &EvalCtx<'_>,
     bodies: &[FeatureId],
-    transforms: &[k::Matrix4],
+    places: &[(CopyName, k::Matrix4)],
     separate: bool,
 ) -> Result<Outputs, EvalError> {
     let kernel = ctx.kernel();
@@ -159,11 +203,11 @@ fn copy_bodies(
             add(&mut out, src)?;
             joined.push(BodyMove::of_copy(kernel, *b, src, &k::IDENTITY));
         }
-        for (i, m) in transforms.iter().enumerate() {
+        for (name, m) in places {
             let copy = kernel
-                .transform(src, m, &format!("@{tag}.{}", i + 1))
+                .transform(src, m, &format!("@{tag}.{name}"))
                 .map_err(|e| EvalError::Kernel(format!("ボディを写せませんでした({e})")))?;
-            let slot = body_copy_slot(*b, i + 1);
+            let slot = body_copy_slot(*b, *name);
             let moved = BodyMove::of_copy(kernel, *b, src, m);
             by_body.insert(
                 body_move_slot(&slot),
@@ -211,8 +255,10 @@ fn copy_bodies(
 /// 写しのボディ。ボディのパターン・ミラー `of` の写しの 1 つを、別のボディとして出す。
 /// 写しを足す操作([`SPLIT_COPIES`])が、写しの数だけ足す。
 ///
-/// 写しは、写したボディ `source` とその何番目の写しか `at`(1 から)で指す。ほかのボディをパターンに
-/// 足したり個数を変えたりしても、同じボディの同じ写しを指し続ける(後のフィレットなどの辺が外れない)。
+/// 写しは、写したボディ `source` とその何番目の写しか `at`(1 から)で指す。写しを段で呼ぶパターン
+/// ([`LinearPattern::copies_by_step`])の写しは、方向 1 の段 `at` と方向 2 の段 `at2` で指す。ほかの
+/// ボディをパターンに足したり個数を変えたりしても、同じボディの同じ写しを指し続ける(後のフィレット
+/// などの辺が外れない)。
 /// `source`・`at` の無いデータは、通しの写しの番号 `index`(2 から)で指す。`index` は足した時の
 /// 通しの番号で、画面の表示と注意に使う。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -223,13 +269,31 @@ pub struct PatternCopy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FeatureId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<usize>,
+    pub at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at2: Option<i64>,
 }
 
 impl PatternCopy {
+    /// 元のボディの中の、写しの呼び名。
+    fn name(&self) -> Option<CopyName> {
+        Some(match (self.at?, self.at2) {
+            (a, Some(b)) => CopyName::Step(a, b),
+            (n, None) => CopyName::Order(n),
+        })
+    }
+
+    /// 注意や誤りの文に書く写しの番号か段。
+    fn label(&self) -> String {
+        match self.name() {
+            Some(n @ CopyName::Step(..)) => n.label(),
+            _ => self.index.to_string(),
+        }
+    }
+
     /// 読むパターンの出力。
     fn slot(&self) -> String {
-        match (self.source, self.at) {
+        match (self.source, self.name()) {
             (Some(b), Some(at)) => body_copy_slot(b, at),
             _ => copy_slot(self.index),
         }
@@ -238,7 +302,11 @@ impl PatternCopy {
 
 impl Feature for PatternCopy {
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
-        Ok(vec![output(self.of, &self.slot())])
+        let mut v = vec![output(self.of, &self.slot())];
+        if self.at2.is_some() {
+            v.push(output(self.of, &copy_slot(1)));
+        }
+        Ok(v)
     }
 
     /// 写したボディ。通しの番号だけのデータはパターン(写し 1 の元に従う)。
@@ -247,11 +315,24 @@ impl Feature for PatternCopy {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        let shape = |slot: &str| match ctx.output(self.of, slot) {
+            Ok(Value::Shape(h)) => Some(*h),
+            _ => None,
+        };
+        // 方向 1 を 1 個に減らした格子では、分けた写しがパターンのボディ(写し 1)になることがある
+        if self.at2.is_some()
+            && shape(&self.slot()).is_some_and(|h| shape(&copy_slot(1)) == Some(h))
+        {
+            return Err(EvalError::InvalidData(format!(
+                "写し {} は、個数が減ったのでパターンのボディになっています。個数を戻すか、この機能を消してください",
+                self.label()
+            )));
+        }
         match ctx.output(self.of, &self.slot()) {
             Ok(Value::Shape(h)) => Ok([("body".to_string(), Value::Shape(*h))].into()),
             _ => Err(EvalError::InvalidData(format!(
                 "写し {} はもうありません(パターンの個数が減ったか、元のボディを写すボディから外しました)。元に戻すか、この機能を消してください",
-                self.index
+                self.label()
             ))),
         }
     }
@@ -400,13 +481,13 @@ fn pattern_operation(recipe: &Recipe) -> Result<Operation, EvalError> {
     }
 }
 
-/// 機能の道具を `transforms` の位置で作り直し、同じ演算をくり返す。
+/// 機能の道具を `places` の位置で作り直し、同じ演算をくり返す。
 /// 新しいボディを作る機能なら、複製を結合する。
 fn repeat(
     ctx: &EvalCtx<'_>,
     features: &[FeatureId],
     body: Option<FeatureId>,
-    transforms: &[k::Matrix4],
+    places: &[(CopyName, k::Matrix4)],
 ) -> Result<Outputs, EvalError> {
     let mut body = body_of(ctx, base(features, body))?;
     let mut recipes = Vec::new();
@@ -420,7 +501,7 @@ fn repeat(
         .map(|(_, r, op)| r.moved(&k::IDENTITY, *op))
         .collect();
     let mut misses = Misses::default();
-    for (i, m) in transforms.iter().enumerate() {
+    for (name, m) in places {
         for (f, recipe, op) in &recipes {
             let r = recipe.moved(m, *op);
             body = misses.apply(
@@ -428,16 +509,17 @@ fn repeat(
                 &r,
                 *op,
                 body,
-                &format!("f{}@{}", f.0, i + 1),
+                &format!("f{}@{name}", f.0),
                 *f,
-                i + 1,
+                &name.label(),
             )?;
             parts.push(r);
         }
     }
     let preview: Vec<(Recipe, Operation)> = recipes.into_iter().map(|(_, r, op)| (r, op)).collect();
     let mut out = outputs(body, parts);
-    with_preview(&mut out, copies_preview(ctx, &preview, transforms));
+    let transforms: Vec<k::Matrix4> = places.iter().map(|(_, m)| *m).collect();
+    with_preview(&mut out, copies_preview(ctx, &preview, &transforms));
     misses.warn(&mut out);
     Ok(out)
 }
@@ -455,7 +537,7 @@ struct Misses {
 
 impl Misses {
     /// 写し `r` を `body` に効かせる。切り取りなら体積が減ったかを見る(体積を測れなければ数えない)。
-    /// 機能 `feature` の `copy` 番目の写し。
+    /// `copy` は機能 `feature` の写しの、注意の文に書く番号か段。
     #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
@@ -465,7 +547,7 @@ impl Misses {
         body: kmb_core::ShapeHandle,
         tag: &str,
         feature: FeatureId,
-        copy: usize,
+        copy: &str,
     ) -> Result<kmb_core::ShapeHandle, EvalError> {
         let before = (op == Operation::Cut)
             .then(|| ctx.kernel().mass(body).ok().map(|m| m.volume))
@@ -553,6 +635,7 @@ fn outputs(body: kmb_core::ShapeHandle, parts: Vec<Recipe>) -> Outputs {
 /// 方向ごとに、距離 `spacing` を写し同士の間隔にするか全体の幅にするか(`distance_type`・
 /// `distance_type2`)、元を中心に両側へ並べるか(`symmetric`・`symmetric2`。個数は片側の数)を選べる
 /// (スケッチの矩形状パターンと同じ決まり)。
+/// 写しは元からの段で呼ぶ(`copies_by_step`。省くと並べた順の番号)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinearPattern {
@@ -598,6 +681,11 @@ pub struct LinearPattern {
     pub distance_type2: DistanceType,
     #[serde(default, skip_serializing_if = "is_false")]
     pub symmetric2: bool,
+    /// 写しを、並べた順の番号でなく元からの段([`CopyName::Step`])で呼ぶ。両側や格子に並べても、個数を
+    /// 変えた後に色やフィレットが同じ位置の写しに残る。新しく作るパターンに付ける。印の無い保存した
+    /// 文書は並べた順の番号のまま読み、面の名前とそれを指す参照を変えない
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copies_by_step: bool,
 }
 
 /// 直線のパターンの距離の決め方。
@@ -621,10 +709,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// 1 方向の並びの位置(元からの距離。元の 0 は除く)。`n` は元を含む数(対称なら片側の数)。
-fn offsets(n: usize, dist: f64, kind: DistanceType, symmetric: bool) -> Vec<f64> {
+/// 1 方向の並びの、元からの段と距離(元の 0 を含む)。`n` は元を含む数(対称なら片側の数)。
+fn offsets(n: usize, dist: f64, kind: DistanceType, symmetric: bool) -> Vec<(i64, f64)> {
     if n < 2 {
-        return Vec::new();
+        return vec![(0, 0.0)];
     }
     let m = (n - 1) as f64;
     let step = match (kind, symmetric) {
@@ -634,7 +722,7 @@ fn offsets(n: usize, dist: f64, kind: DistanceType, symmetric: bool) -> Vec<f64>
     };
     let n = n as i64;
     let from = if symmetric { -(n - 1) } else { 0 };
-    (from..n).map(|i| step * i as f64).collect()
+    (from..n).map(|i| (i, step * i as f64)).collect()
 }
 
 impl Default for LinearPattern {
@@ -657,6 +745,7 @@ impl Default for LinearPattern {
             symmetric: false,
             distance_type2: DistanceType::Spacing,
             symmetric2: false,
+            copies_by_step: true,
         }
     }
 }
@@ -751,19 +840,22 @@ impl Feature for LinearPattern {
             ([0.0; 3], 0.0)
         };
         // 格子の位置(元の (0, 0) は除く)。方向 1 を先に進める
-        let mut a = offsets(n, s, self.distance_type, self.symmetric);
-        let mut b = offsets(n2, s2, self.distance_type2, self.symmetric2);
-        for v in [&mut a, &mut b] {
-            if v.is_empty() {
-                v.push(0.0);
-            }
-        }
-        let ms: Vec<k::Matrix4> = b
+        let a = offsets(n, s, self.distance_type, self.symmetric);
+        let b = offsets(n2, s2, self.distance_type2, self.symmetric2);
+        let mut ms: Vec<(CopyName, k::Matrix4)> = b
             .iter()
             .flat_map(|&y| a.iter().map(move |&x| (x, y)))
-            .filter(|&(x, y)| x != 0.0 || y != 0.0)
-            .map(|(x, y)| k::translation(k::add(k::scale(dir, x), k::scale(dir2, y))))
+            .filter(|&((_, x), (_, y))| x != 0.0 || y != 0.0)
+            .map(|((i, x), (j, y))| {
+                let m = k::translation(k::add(k::scale(dir, x), k::scale(dir2, y)));
+                (CopyName::Step(i, j), m)
+            })
             .collect();
+        if self.copies_by_step {
+            ms.sort_by_key(|(name, _)| name.order());
+        } else {
+            ms = in_order(ms.into_iter().map(|(_, m)| m));
+        }
         match self.kind {
             PatternKind::Features => repeat(ctx, &self.feature, self.body, &ms),
             PatternKind::Bodies => copy_bodies(ctx, &self.bodies, &ms, self.separate),
@@ -893,9 +985,7 @@ impl Feature for CircularPattern {
         } else {
             total / (n - 1) as f64
         };
-        let ms: Vec<k::Matrix4> = (1..n)
-            .map(|i| k::rotation(origin, axis, step * i as f64))
-            .collect();
+        let ms = in_order((1..n).map(|i| k::rotation(origin, axis, step * i as f64)));
         match self.kind {
             PatternKind::Features => repeat(ctx, &self.feature, self.body, &ms),
             PatternKind::Bodies => copy_bodies(ctx, &self.bodies, &ms, self.separate),
@@ -1046,7 +1136,7 @@ impl Feature for Mirror {
             return copy_bodies(
                 ctx,
                 &self.bodies,
-                &[reflection(origin, normal)],
+                &in_order([reflection(origin, normal)]),
                 self.separate,
             );
         }
@@ -1064,7 +1154,7 @@ impl Feature for Mirror {
         let mut misses = Misses::default();
         for (f, r) in copies {
             let op = r.operation();
-            body = misses.apply(ctx, &r, op, body, &format!("f{}@m", f.0), f, 1)?;
+            body = misses.apply(ctx, &r, op, body, &format!("f{}@m", f.0), f, "1")?;
             parts.push(r);
         }
         let mut out = outputs(body, parts);
@@ -1154,7 +1244,8 @@ pub fn register(reg: &mut Registry) {
             .field(symmetric_field("symmetric2", "対称 2"))
             .on_bodies("kind", "bodies")
             .upgrade(fill_grid)
-            .template(json!({"direction": [1.0, 0.0, 0.0], "spacing": "10 mm", "count": "3", "spacing2": "10 mm", "count2": "1"})),
+            .create_defaults(json!({"copies_by_step": true}))
+            .template(json!({"direction": [1.0, 0.0, 0.0], "spacing": "10 mm", "count": "3", "spacing2": "10 mm", "count2": "1", "copies_by_step": true})),
         |d| Ok(Box::new(parse::<LinearPattern>(d)?)),
     );
     reg.register_described(
@@ -1369,44 +1460,111 @@ fn body_pattern(cx: &Context<'_>, id: FeatureId) -> Option<(FeatureId, serde_jso
     Some((id, entry.data.clone()))
 }
 
-/// 写しの数(パターンが計算できていなければ `None`)、写しのボディの機能が受け持つ今の通しの写しの
-/// 番号、止まっている写しのボディの機能の番号(足した時の `index`)。
-fn copy_state(cx: &Context<'_>, id: FeatureId) -> (Option<usize>, Vec<usize>, Vec<usize>) {
-    let copies = match cx.report.feature(id) {
-        Some(kmb_core::FeatureStatus::Ok { outputs, .. }) => match outputs.get(COPIES) {
-            Some(Value::Scalar(q)) => Some(q.value as usize),
-            _ => None,
-        },
-        _ => None,
-    };
-    let bodies = pattern_bodies(cx, id);
-    let (mut taken, mut stopped) = (Vec::new(), Vec::new());
-    for c in cx
-        .data
-        .features
-        .iter()
-        .filter(|f| f.type_id == PATTERN_COPY)
-        .filter_map(|f| parse::<PatternCopy>(&f.data).ok())
-        .filter(|c| c.of == id)
-    {
-        let now = match (c.source, c.at, copies) {
-            (Some(b), Some(at), Some(n)) => {
-                let per = n / bodies.len().max(1);
-                bodies
-                    .iter()
-                    .position(|x| *x == b)
-                    .filter(|_| (1..=per).contains(&at))
-                    .map(|i| i * per + at)
-            }
-            (Some(_), Some(_), None) => None,
-            _ => Some(c.index).filter(|i| copies.is_none_or(|n| *i <= n)),
+/// 種類がボディのパターン・ミラーの、写しと写しのボディの機能の今の様子。
+struct CopyState {
+    /// 写すボディ(欄の並びの順)
+    bodies: Vec<FeatureId>,
+    /// ボディ 1 つ分の写しの呼び名(並べた順)
+    names: Vec<CopyName>,
+    /// 写しのボディの機能が受け持つ、今の通しの写しの番号
+    taken: Vec<usize>,
+    /// 止まっている写しのボディの機能の、写しの番号か段
+    stopped: Vec<String>,
+}
+
+impl CopyState {
+    /// パターン `id` の今の様子(計算できていなければ `None`)。
+    fn of(cx: &Context<'_>, id: FeatureId) -> Option<Self> {
+        let Some(kmb_core::FeatureStatus::Ok { outputs, .. }) = cx.report.feature(id) else {
+            return None;
         };
-        match now {
-            Some(i) => taken.push(i),
-            None => stopped.push(c.index),
+        let Some(Value::Scalar(copies)) = outputs.get(COPIES) else {
+            return None;
+        };
+        let bodies = pattern_bodies(cx, id);
+        let per = copies.value as usize / bodies.len().max(1);
+        let entry = cx.data.feature(id)?;
+        let by_step = entry.type_id == LINEAR_PATTERN
+            && parse::<LinearPattern>(&entry.data).is_ok_and(|p| p.copies_by_step);
+        let names: Vec<CopyName> = if by_step {
+            let first = bodies.first()?;
+            let mut v: Vec<CopyName> = outputs
+                .keys()
+                .filter_map(|slot| step_of_slot(*first, slot))
+                .collect();
+            v.sort_by_key(|n| n.order());
+            v
+        } else {
+            (1..=per as i64).map(CopyName::Order).collect()
+        };
+        let mut state = CopyState {
+            bodies,
+            names,
+            taken: Vec::new(),
+            stopped: Vec::new(),
+        };
+        for c in cx
+            .data
+            .features
+            .iter()
+            .filter(|f| f.type_id == PATTERN_COPY)
+            .filter_map(|f| parse::<PatternCopy>(&f.data).ok())
+            .filter(|c| c.of == id)
+        {
+            match state.index_of(&c) {
+                Some(i) => state.taken.push(i),
+                None => state.stopped.push(c.label()),
+            }
+        }
+        Some(state)
+    }
+
+    /// 写しの数。
+    fn copies(&self) -> usize {
+        self.bodies.len() * self.names.len()
+    }
+
+    /// 通しの番号 `index`(1 から)の写しの、元のボディと呼び名。
+    fn copy(&self, index: usize) -> Option<(FeatureId, CopyName)> {
+        let i = index.checked_sub(1)?;
+        let per = self.names.len().max(1);
+        Some((*self.bodies.get(i / per)?, *self.names.get(i % per)?))
+    }
+
+    /// 写しのボディの機能 `c` が受け持つ、今の通しの番号。写しがもう無ければ `None`。段で呼ぶ写しは、
+    /// パターンのボディ(写し 1)になった時も `None`(機能は止まる)。
+    fn index_of(&self, c: &PatternCopy) -> Option<usize> {
+        let (Some(b), Some(name)) = (c.source, c.name()) else {
+            return Some(c.index).filter(|i| *i <= self.copies());
+        };
+        let body = self.bodies.iter().position(|x| *x == b)?;
+        let slot = name.to_string();
+        let at = self.names.iter().position(|n| n.to_string() == slot)?;
+        let index = body * self.names.len() + at + 1;
+        (c.at2.is_none() || index > 1).then_some(index)
+    }
+
+    /// まだボディになっていない写しの通しの番号(写し 2 から)。
+    fn missing(&self) -> Vec<usize> {
+        (2..=self.copies())
+            .filter(|i| !self.taken.contains(i))
+            .collect()
+    }
+
+    /// 注意の文に書く、通しの番号 `index` の写しの番号か段。
+    fn label(&self, index: usize) -> String {
+        match self.copy(index) {
+            Some((_, n @ CopyName::Step(..))) => n.label(),
+            _ => index.to_string(),
         }
     }
-    (copies, taken, stopped)
+}
+
+/// ボディ `body` の写しの出力 `slot`([`body_copy_slot`])の、元からの段。
+fn step_of_slot(body: FeatureId, slot: &str) -> Option<CopyName> {
+    let name = slot.strip_prefix(&format!("copy.{}.", body.0))?;
+    let (a, b) = name.split_once('.').unwrap_or((name, "0"));
+    Some(CopyName::Step(a.parse().ok()?, b.parse().ok()?))
 }
 
 /// パターン `id` が写すボディ(欄の並びの順)。
@@ -1425,11 +1583,9 @@ fn split_copies(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     if data.get("separate").and_then(|v| v.as_bool()) != Some(true) {
         return Err("先に欄「写しを別のボディにする」を入れてください".into());
     }
-    let (copies, taken, _) = copy_state(cx, id);
-    let copies = copies.ok_or("パターンが計算できていません。先に誤りを直してください")?;
-    let bodies = pattern_bodies(cx, id);
-    let per = copies / bodies.len().max(1);
-    let missing: Vec<usize> = (2..=copies).filter(|i| !taken.contains(i)).collect();
+    let state =
+        CopyState::of(cx, id).ok_or("パターンが計算できていません。先に誤りを直してください")?;
+    let missing = state.missing();
     if missing.is_empty() {
         return Err("写しはもう全部別のボディです".into());
     }
@@ -1444,12 +1600,15 @@ fn split_copies(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
         .map(|(k, index)| kmb_core::Edit::Insert {
             type_id: PATTERN_COPY.into(),
             name: format!("{label}{}", n + k + 1),
-            // 写しは元のボディと位置の番号で指す(ほかのボディや個数が変わってもずれない)
-            data: match bodies.get((index - 1) / per.max(1)) {
-                Some(b) if per > 0 => {
-                    json!({"of": id.0, "index": index, "source": b.0, "at": (index - 1) % per + 1})
+            // 写しは元のボディと番号か段で指す(ほかのボディや個数が変わってもずれない)
+            data: match state.copy(index) {
+                Some((b, CopyName::Order(n))) => {
+                    json!({"of": id.0, "index": index, "source": b.0, "at": n})
                 }
-                _ => json!({"of": id.0, "index": index}),
+                Some((b, CopyName::Step(i, j))) => {
+                    json!({"of": id.0, "index": index, "source": b.0, "at": i, "at2": j})
+                }
+                None => json!({"of": id.0, "index": index}),
             },
         })
         .collect();
@@ -1468,27 +1627,25 @@ fn copy_notes(cx: &Context<'_>, id: FeatureId) -> Vec<String> {
     if data.get("separate").and_then(|v| v.as_bool()) != Some(true) {
         return Vec::new();
     }
-    let (Some(copies), taken, stopped) = copy_state(cx, id) else {
+    let Some(state) = CopyState::of(cx, id) else {
         return Vec::new();
     };
-    let list = |v: Vec<usize>| {
-        v.iter()
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join("・")
-    };
     let mut out = Vec::new();
-    let missing: Vec<usize> = (2..=copies).filter(|i| !taken.contains(i)).collect();
+    let missing = state.missing();
     if !missing.is_empty() {
         out.push(format!(
             "写し {} はまだボディになっていません(見えません)。右クリックの「写しを別のボディに分ける」でボディにします",
-            list(missing)
+            missing
+                .iter()
+                .map(|i| state.label(*i))
+                .collect::<Vec<_>>()
+                .join("・")
         ));
     }
-    if !stopped.is_empty() {
+    if !state.stopped.is_empty() {
         out.push(format!(
             "個数が減ったか元のボディを外したので、写し {} のボディの機能は止まっています。要らなければ消してください",
-            list(stopped)
+            state.stopped.join("・")
         ));
     }
     out
