@@ -71,6 +71,8 @@ mod adopted_reference_tests;
 mod adopted_shape_tests;
 mod adopted_sketch_tests;
 mod asm_tests;
+#[cfg(test)]
+mod axis_touch_tests;
 mod belt_tests;
 #[cfg(test)]
 mod bevel_gear_tests;
@@ -107,6 +109,8 @@ mod link_tests;
 mod mesh_import_tests;
 #[cfg(test)]
 mod mesh_target_tests;
+#[cfg(test)]
+mod missed_cut_tests;
 mod modify_tests;
 mod move_point_tests;
 mod moved_reference_tests;

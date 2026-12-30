@@ -818,6 +818,68 @@ fn split_on_axis(lp: &ProfileLoop, on_axis: &dyn Fn(P2) -> bool) -> Vec<ProfileL
     out
 }
 
+/// 途中で回転軸に接する円と円弧を、接する点で 2 つの円弧に分ける。`toward` は平面の中で軸へ向かう
+/// 向き、`on_axis` は点が軸に載るか。分けないと、接する点が面の途中に来る。形と体積は正しくても、
+/// 軸を通る平面で切る時に、SMLib がその点を通る交わりの線をつなげられずに失敗する。
+fn split_where_touching(lp: &ProfileLoop, toward: P2, on_axis: &dyn Fn(P2) -> bool) -> ProfileLoop {
+    use std::f64::consts::{PI, TAU};
+    let touch = toward[1].atan2(toward[0]);
+    let split = |e: &ProfileEdge| -> Option<[ProfileEdge; 2]> {
+        let (center, radius, start, end) = match e.segment {
+            Segment::Circle { center, radius } => (center, radius, touch, touch + TAU),
+            Segment::Arc {
+                center,
+                radius,
+                start,
+                end,
+            } => (center, radius, start, end),
+            Segment::Line { .. } => return None,
+        };
+        let round = (end - start).abs() > TAU - 1e-9;
+        if e.curve.is_some()
+            || !on_axis([
+                center[0] + toward[0] * radius,
+                center[1] + toward[1] * radius,
+            ])
+        {
+            return None;
+        }
+        // 一周する円は、接する点から始めて反対側で分ける
+        let at = if round && ((touch - start + 1e-6).rem_euclid(TAU) < 2e-6) {
+            start + PI
+        } else {
+            start + (touch - start).rem_euclid(TAU)
+        };
+        // 弧の端が接する点なら、もう分かれている
+        if (at - start) * radius < 1e-6 || (end - at) * radius < 1e-6 {
+            return None;
+        }
+        let part = |start: f64, end: f64| ProfileEdge {
+            segment: Segment::Arc {
+                center,
+                radius,
+                start,
+                end,
+            },
+            ..e.clone()
+        };
+        let halves = [part(start, at), part(at, end)];
+        Some(if e.reversed {
+            let [a, b] = halves;
+            [b, a]
+        } else {
+            halves
+        })
+    };
+    let edges = lp.edges.iter().flat_map(|e| match split(e) {
+        Some(halves) => halves.to_vec(),
+        None => vec![e.clone()],
+    });
+    ProfileLoop {
+        edges: edges.collect(),
+    }
+}
+
 /// 回した形の始まりと終わりの面がほとんど重なるとみなす、いちばん広い所での間(mm)。
 const THIN_SWEEP: f64 = 0.02;
 /// 同じく、0 度か 360 度までの角度(rad)。軸から遠い輪郭は、間が広くてもこの角度より近いと閉じない。
@@ -1495,6 +1557,11 @@ impl Kernel for SmlibKernel {
             for h in &r.holes {
                 parts.push(h.clone());
                 holes.push(1);
+            }
+        }
+        if full {
+            for l in &mut parts {
+                *l = split_where_touching(l, toward, &on_axis);
             }
         }
         let (segs, lens) = segments(&parts.iter().collect::<Vec<_>>());
