@@ -610,6 +610,16 @@ impl Recipe {
         r
     }
 
+    /// 演算を変えずに `m` で動かした道具の作り方(ボディごと動いた時。部分ごとの演算も保つ)。
+    pub fn placed(&self, m: &k::Matrix4) -> Recipe {
+        match self {
+            Recipe::Many { parts } => Recipe::Many {
+                parts: parts.iter().map(|p| p.placed(m)).collect(),
+            },
+            r => r.moved(m, r.operation()),
+        }
+    }
+
     /// 動かした道具の作り方。演算は `op` に置き換える。
     pub fn moved(&self, m: &k::Matrix4, op: Operation) -> Recipe {
         let mut r = self.clone();

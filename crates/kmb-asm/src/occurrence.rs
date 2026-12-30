@@ -239,13 +239,13 @@ fn next_number(data: &DocumentData, src: u64) -> usize {
     (2..).find(|n| !taken.contains(n)).unwrap_or(2)
 }
 
-/// ボディ `root` を動かした分(ジョイント・移動。定義の座標の形から今の形への行列)。
+/// ボディ `root` を動かした分(ジョイント・移動。定義の座標の形から今の形への行列。動かした後に形を
+/// 変えていても、再計算が覚えた動きを読む)。
 fn moved(cx: &Context<'_>, root: FeatureId) -> Matrix4 {
     cx.visible_bodies()
         .into_iter()
         .find(|(b, _)| body_root(cx.data, cx.registry, *b) == root)
-        .and_then(|(_, h)| cx.kernel.instance_of(h))
-        .map_or(k::IDENTITY, |(_, m)| m)
+        .map_or(k::IDENTITY, |(_, h)| cx.report.moved(h))
 }
 
 /// 部品 `src` の出現を、元の位置から `offsets` だけずらして 1 つずつ置く変更。入れ子の部品も同じ

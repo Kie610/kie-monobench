@@ -6,7 +6,7 @@ use kmb_asm::occurrence::{self, source_of};
 use kmb_asm::{NEW_FASTENER, PLACE_OCCURRENCE, interferences_with};
 
 /// 操作 `id` を引数 `args`・選んだ面 `picked` で流し、変更なら適用して計算し直す。
-fn run(
+pub(super) fn run(
     t: &mut Bench,
     id: &str,
     args: serde_json::Value,
@@ -26,7 +26,7 @@ fn run(
 }
 
 /// 部品 `name` にボディ `bodies` を入れる(親は `parent`)。部品の番号を返す。
-fn part(t: &mut Bench, name: &str, bodies: Vec<FeatureId>, parent: Option<u64>) -> u64 {
+pub(super) fn part(t: &mut Bench, name: &str, bodies: Vec<FeatureId>, parent: Option<u64>) -> u64 {
     let id = t.doc.alloc_group_id();
     let mut components = t.doc.data().components.clone();
     components.push(Component {
@@ -46,7 +46,12 @@ fn part(t: &mut Bench, name: &str, bodies: Vec<FeatureId>, parent: Option<u64>) 
 }
 
 /// 機能を 1 つ足して計算し直す。
-fn insert(t: &mut Bench, type_id: &str, name: &str, data: serde_json::Value) -> FeatureId {
+pub(super) fn insert(
+    t: &mut Bench,
+    type_id: &str,
+    name: &str,
+    data: serde_json::Value,
+) -> FeatureId {
     let id = t.doc.alloc_feature_id();
     t.doc
         .apply(Transaction::new(
