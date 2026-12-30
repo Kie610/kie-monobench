@@ -599,6 +599,10 @@ pub struct Constraint {
     /// なる前の側([`crate::zero_length`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<f64>,
+    /// 角度の寸法の値が 180° を越えていて、保存されている位置の線が、その値のとおり 1 本目から左回りに
+    /// 1 周で測った向きにあるか。位置だけからは、200° と、同じ 2 本の線の 20° を見分けられない
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub beyond_half: bool,
 }
 
 impl Constraint {
@@ -611,6 +615,7 @@ impl Constraint {
             at: None,
             label: None,
             side: None,
+            beyond_half: false,
         }
     }
 }

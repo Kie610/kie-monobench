@@ -184,7 +184,7 @@ impl Sketch {
 
     /// オフセットの元の曲線と写しの組。関係に書いてある組と、接する円弧だけで位置の決まる線分の組
     /// (丸めた角の中心か、隣の円弧の元と端を共有する、平行で同じ距離の線分が元)。
-    fn offset_pairs(&self, parts: &[OffsetPart]) -> Vec<(EntityId, EntityId)> {
+    pub(crate) fn offset_pairs(&self, parts: &[OffsetPart]) -> Vec<(EntityId, EntityId)> {
         let mut pairs: Vec<(EntityId, EntityId)> = vec![];
         for p in parts {
             if let OffsetPart::Parallel { from, to }

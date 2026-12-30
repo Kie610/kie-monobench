@@ -1,8 +1,9 @@
 //! 寸法の値を変えた時に、先に描いた所を据えて解く。
 //!
-//! 据え方は 2 通りある。
+//! 据え方は次のとおり。
 //! - 角の丸めの半径と 2 本の線の角度だけを変えた時は、隣の線・先に描いた線を動かさずに解く([`keep_lines`])。
 //!   丸めの中心と接点は半径を変えると必ず動くので、点を据えるだけでは線の向きが残らない。
+//! - オフセットの距離だけを変えた時は、元の線を動かさずに解く([`keep_sources`])。
 //! - それ以外と、上の据え方では寸法を満たせない時は、先に作った方の点を動きにくくして解く
 //!   ([`anchor_weights`])。拘束ではないので、動くしかなければ動く。
 
@@ -10,6 +11,8 @@ use crate::model::{ConstraintId, ConstraintKind as K, Entity, EntityId, Sketch};
 use kmb_sketch_solver::system::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// 角度の寸法で回す量が、半周とみなす大きさ(rad)。ちょうど半周も、値の増える向きへ回す。
+const HALF_TURN: f64 = std::f64::consts::PI - 1e-6;
 /// 線の端と円弧の端を同じ所と見る距離(mm)。
 const SAME_MM: f64 = 1e-6;
 /// 2 本の線を平行と見る、向きの外積の大きさ。平行な 2 本をつなぐ円弧(長穴の端)は角の丸めではなく、
@@ -17,18 +20,64 @@ const SAME_MM: f64 = 1e-6;
 const PARALLEL: f64 = 1e-6;
 
 /// 保存された位置から、値の変わった寸法に合わせて解く。(解, 反復の回数)を返す。
-pub(crate) fn solve_keeping_drawn(sketch: &Sketch, sys: &System) -> (Vec<f64>, usize) {
+///
+/// 半周以上回す角度の寸法があれば、半分だけ回した形を先に解く。一度に解くと近い方(逆)へ回り、途中で
+/// 線が重なってオフセットの角が決まらなくなる。
+pub(crate) fn solve_keeping_drawn(sketch: &Sketch, sys: &mut System) -> (Vec<f64>, usize) {
+    let mut ends = vec![];
+    for (i, (_, r)) in sys.equations.iter_mut().enumerate() {
+        if let Residual::Angle(a, b, c, d, v) = r {
+            let now = turn(*a, *b, *c, *d, &sys.x0);
+            if (*v - now).abs() >= HALF_TURN {
+                ends.push((i, *v));
+                *v = now + (*v - now) / 2.0;
+            }
+        }
+    }
+    if ends.is_empty() {
+        return solve_leg(sketch, sys);
+    }
+    let (x, first) = solve_leg(sketch, sys);
+    for (i, end) in ends {
+        if let Residual::Angle(.., v) = &mut sys.equations[i].1 {
+            *v = end;
+        }
+    }
+    let x0 = std::mem::replace(&mut sys.x0, x);
+    let (x, second) = solve_leg(sketch, sys);
+    sys.x0 = x0;
+    (x, first + second)
+}
+
+/// `sys` の初めの位置から、値の変わった寸法に合わせて解く。
+fn solve_leg(sketch: &Sketch, sys: &System) -> (Vec<f64>, usize) {
     let changed = changed_dimensions(sketch, sys);
     if changed.is_empty() {
-        return solve_values(sys);
+        let (x, iterations, _) = solve_values(sys);
+        return (x, iterations);
     }
-    if let Some(found) = keep_lines(sketch, sys, &changed) {
+    if let Some(found) =
+        keep_lines(sketch, sys, &changed).or_else(|| keep_sources(sketch, sys, &changed))
+    {
         return found;
     }
-    let Some(weight) = anchor_weights(sketch, sys, &changed) else {
-        return solve_values(sys);
+    let weight = anchor_weights(sketch, sys, &changed);
+    let (mut x, mut iterations, kept) = match &weight {
+        Some(weight) => solve_values_weighted(sys, weight),
+        None => solve_values(sys),
     };
-    let (mut x, iterations) = solve_values_weighted(sys, &weight);
+    if !kept && max_abs(&residuals(&sys.equations, &x)) <= RESIDUAL_OK {
+        // 式は満たしても線が折り返した形。描いた形を残して解けるなら、そちらを
+        // 使う(据えた点が邪魔をする時は、据えずに試す)
+        let form = keep_form(sketch, sys, weight.as_deref())
+            .or_else(|| weight.as_ref().and_then(|_| keep_form(sketch, sys, None)));
+        if let Some((found, more)) = form {
+            (x, iterations) = (found, iterations + more);
+        }
+    }
+    let Some(weight) = weight else {
+        return (x, iterations);
+    };
     // 据えた変数の、重みで測り直した丸めの誤差(1e-30 mm ほど)は保存された値へ戻す。
     // 固定した点が 0 からわずかにずれると、形状カーネルが同じ平面の判定でつまずく
     for (v, w) in weight.iter().enumerate() {
@@ -277,6 +326,84 @@ fn keep_lines(
     })
 }
 
+/// 値の変わった寸法がオフセットの距離だけの時に、元の線を動かさずに解く(写しだけが動く)。写しの側が
+/// 決まっていて元を据えたままでは満たせなければ `None`。
+fn keep_sources(
+    sketch: &Sketch,
+    sys: &System,
+    changed: &BTreeMap<ConstraintId, &K>,
+) -> Option<(Vec<f64>, usize)> {
+    let groups: Vec<Vec<(EntityId, EntityId)>> = sketch
+        .constraints
+        .iter()
+        .filter_map(|c| match &c.kind {
+            K::Offset { parts } => Some(sketch.offset_pairs(parts)),
+            _ => None,
+        })
+        .collect();
+    let contacts = BTreeMap::new();
+    let mut hold = Hold::new(sys, &contacts);
+    for kind in changed.values() {
+        let measures = |(from, to): &(EntityId, EntityId)| match kind {
+            K::PointLineDistance { point, line, .. } => {
+                from == line
+                    && sketch
+                        .entity(*to)
+                        .and_then(Entity::ends)
+                        .is_some_and(|(a, b)| a == *point || b == *point)
+            }
+            K::CircleDistance { circle, other, .. } => {
+                (from, to) == (circle, other) || (to, from) == (circle, other)
+            }
+            _ => false,
+        };
+        let group = groups.iter().find(|pairs| pairs.iter().any(measures))?;
+        for (from, _) in group {
+            for &v in sys.entity_vars.get(from)? {
+                hold.weight[v] = 0.0;
+            }
+        }
+    }
+    hold.solve()
+}
+
+/// 一度に解くと線が折り返す時に、描いた形のつもりを残して解く。動きの小ささだけで解くと、長くした線の
+/// 先の短い線が動かずに縮み、向きが逆になって折り返す。次の順に試す。
+/// 1. 線分の長さと、円・円弧の大きさをなるべく変えない(先の形がそのまま一緒に動く)。
+/// 2. 線分の向きを変えない(全体の幅を大きく縮めた時に、間の線が少しずつ短くなる)。
+///
+/// どちらでも形の性質を保って解けなければ `None`。
+fn keep_form(sketch: &Sketch, sys: &System, weight: Option<&[f64]>) -> Option<(Vec<f64>, usize)> {
+    let contacts = BTreeMap::new();
+    let start = || {
+        let mut hold = Hold::new(sys, &contacts);
+        if let Some(weight) = weight {
+            hold.weight.copy_from_slice(weight);
+        }
+        hold
+    };
+    let mut sizes = start();
+    let mut headings = start();
+    for e in &sketch.entities {
+        match e {
+            Entity::Line { id, a, b, .. } => {
+                sizes.keep_length(sketch, *id);
+                headings.keep_heading(sys.points[a], sys.points[b]);
+            }
+            Entity::Arc {
+                center, start, end, ..
+            } => {
+                let [c, s, e] = [center, start, end].map(|p| sys.points[p]);
+                sizes.keep_radius(Radius::Arc(c, s));
+                sizes.keep_radius(Radius::Arc(s, e));
+            }
+            Entity::Circle { id, .. } => sizes.keep_radius(Radius::Var(sys.circles[id])),
+            _ => {}
+        }
+    }
+    sizes.solve().or_else(|| headings.solve())
+}
+
 /// 据える所の式と、変数の重み(0 は動かさない)。
 struct Hold<'a> {
     sys: &'a System,
@@ -363,18 +490,29 @@ impl<'a> Hold<'a> {
             return;
         };
         let [p, q] = [a, b].map(|p| self.sys.points[p]);
-        let length = dist(p.get(&self.sys.x0), q.get(&self.sys.x0));
-        if length < SAME_MM {
+        self.keep_radius(Radius::Arc(p, q));
+    }
+
+    /// 半径 `r`(線分なら始点から終点までの長さ)を、なるべく変えない。
+    fn keep_radius(&mut self, r: Radius) {
+        let size = r.get(&self.sys.x0);
+        if size < SAME_MM {
             return;
         }
-        let was = Radius::Var(self.var(length, 0.0));
+        let was = Radius::Var(self.var(size, 0.0));
         let slack = self.var(0.0, HELD_WEIGHT);
-        self.extra.push(Residual::RadiusGap(
-            Radius::Arc(p, q),
-            Some(was),
-            1.0,
-            slack,
-        ));
+        self.extra
+            .push(Residual::RadiusGap(r, Some(was), 1.0, slack));
+    }
+
+    /// 点 `p` から `q` への向きを変えない。
+    fn keep_heading(&mut self, p: Pt, q: Pt) {
+        let (dx, dy) = dir(p, q, &self.sys.x0);
+        if dx.hypot(dy) < SAME_MM {
+            return;
+        }
+        let at = [0.0, 0.0, dx, dy].map(|v| self.var(v, 0.0));
+        self.extra.push(Residual::Cross(p, q, Pt(at[0]), Pt(at[2])));
     }
 
     fn solve(self) -> Option<(Vec<f64>, usize)> {
