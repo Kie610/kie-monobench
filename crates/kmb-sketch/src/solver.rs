@@ -200,7 +200,7 @@ pub fn inconsistency_reason(sketch: &Sketch, sol: &Solution) -> Option<String> {
     if !sol.folded.is_empty() {
         let lines = sol.folded.iter().map(ToString::to_string);
         text.push_str(&format!(
-            "。円弧につながる線 {} が裏返る大きさです。変えた寸法か、丸みの半径を直してください",
+            "。線 {} が裏返る大きさです。変えた寸法か、丸みの半径を直してください",
             lines.collect::<Vec<_>>().join(", ")
         ));
     }
@@ -1210,14 +1210,16 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
 const NESTED_CIRCLES_MAX: usize = 200;
 
 /// 保存された位置で円 a(円弧は元の円)が円 b の中にある組ごとに、内外が入れ替わらない
-/// 性質([`Trait::Inside`])を足す。円が多すぎれば数えず、そのことをログに出す。
+/// 性質([`Trait::Inside`])を足す。円が多すぎれば数えず、そのことをログに出す。オフセットの元の線と、
+/// 写しの丸めた角の円弧の組は、距離を変えれば内外が入れ替わる(大きな角の円弧の中に、元の小さい円弧が
+/// 入る)ので数えない。
 fn nested_circles(sketch: &Sketch, b: &Builder, x0: &[f64], traits: &mut Vec<Trait>) {
-    let rounds: Vec<(Pt, Radius)> = sketch
+    let rounds: Vec<(EntityId, Pt, Radius)> = sketch
         .entities
         .iter()
         .filter_map(|e| match e {
             Entity::Circle { id, center, .. } | Entity::Arc { id, center, .. } => {
-                Some((*b.points.get(center)?, *b.radii.get(id)?))
+                Some((*id, *b.points.get(center)?, *b.radii.get(id)?))
             }
             _ => None,
         })
@@ -1229,13 +1231,35 @@ fn nested_circles(sketch: &Sketch, b: &Builder, x0: &[f64], traits: &mut Vec<Tra
         );
         return;
     }
-    for &(ca, ra) in &rounds {
-        for &(cb, rb) in &rounds {
+    // オフセットごとの、元の線と、写しの丸めた角の円弧
+    let offsets: Vec<[BTreeSet<EntityId>; 2]> = sketch
+        .constraints
+        .iter()
+        .filter_map(|c| match &c.kind {
+            ConstraintKind::Offset { parts } => {
+                let corner = |p: &OffsetPart| match p {
+                    OffsetPart::Corner { arc } => Some(*arc),
+                    _ => None,
+                };
+                let from = sketch.offset_pairs(parts).into_iter().map(|p| p.0);
+                Some([from.collect(), parts.iter().filter_map(corner).collect()])
+            }
+            _ => None,
+        })
+        .collect();
+    let copied = |a: EntityId, b: EntityId| {
+        offsets.iter().any(|[from, corners]| {
+            (from.contains(&a) && corners.contains(&b))
+                || (from.contains(&b) && corners.contains(&a))
+        })
+    };
+    for &(ia, ca, ra) in &rounds {
+        for &(ib, cb, rb) in &rounds {
             if ca.0 == cb.0 && ra.get(x0) == rb.get(x0) {
                 continue;
             }
             let t = Trait::Inside(ca, ra, cb, rb);
-            if t.signed(x0).is_some_and(|v| v > 1e-6) {
+            if t.signed(x0).is_some_and(|v| v > 1e-6) && !copied(ia, ib) {
                 traits.push(t);
             }
         }

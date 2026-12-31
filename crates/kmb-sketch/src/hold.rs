@@ -62,16 +62,28 @@ fn solve_leg(sketch: &Sketch, sys: &System) -> Result<(Vec<f64>, usize), Vec<Ent
         let (x, iterations, _) = solve_values(sys);
         return Ok((x, iterations));
     }
-    if let Some(found) =
-        keep_lines(sketch, sys, &changed).or_else(|| keep_sources(sketch, sys, &changed))
-    {
+    if let Some(found) = keep_lines(sketch, sys, &changed) {
+        return Ok(found);
+    }
+    if let Some(found) = keep_sources(sketch, sys, &changed)? {
         return Ok(found);
     }
     let weight = anchor_weights(sketch, sys, &changed);
-    let (mut x, mut iterations, kept) = match &weight {
+    let from = |sys: &System| match &weight {
         Some(weight) => solve_values_weighted(sys, weight),
         None => solve_values(sys),
     };
+    let (mut x, mut iterations, kept) = from(sys);
+    if !kept
+        && max_abs(&residuals(&sys.equations, &x)) > RESIDUAL_OK
+        && let Some(near) = drawn_in(sys)
+    {
+        let (found, more, kept) = from(&near);
+        iterations += more;
+        if kept {
+            return Ok((found, iterations));
+        }
+    }
     if !kept && max_abs(&residuals(&sys.equations, &x)) <= RESIDUAL_OK {
         // 式は満たしても線が折り返した形。描いた形を残して解けるなら、そちらを
         // 使う(据えた点が邪魔をする時は、据えずに試す)
@@ -86,6 +98,9 @@ fn solve_leg(sketch: &Sketch, sys: &System) -> Result<(Vec<f64>, usize), Vec<Ent
             }
         }
     }
+    if let Some((found, more)) = keep_slants(sketch, sys, weight.as_deref(), &changed, &x) {
+        (x, iterations) = (found, iterations + more);
+    }
     let Some(weight) = weight else {
         return Ok((x, iterations));
     };
@@ -97,6 +112,40 @@ fn solve_leg(sketch: &Sketch, sys: &System) -> Result<(Vec<f64>, usize), Vec<Ent
         }
     }
     Ok((x, iterations))
+}
+
+/// これより遠い点を、形の外へ飛んだ点の候補とする距離(mm)。
+const THROWN_MM: f64 = 1.0e4;
+
+/// 遠くへ飛んだ点(ほとんど平行な 2 本の線の交点など)を、残りの点の近くへ、残りの点の真ん中から見た
+/// 向きを変えずに引き寄せた形。遠い点では角度のわずかな差が大きな動きになり、寸法を戻しても反復が
+/// 近い解へ届かないので、解き始めの形に使う。飛んだ点が無いか、全部の点が遠ければ `None`。
+fn drawn_in(sys: &System) -> Option<System> {
+    let x = &sys.x0;
+    let (far, near): (Vec<Pt>, Vec<Pt>) = sys
+        .points
+        .values()
+        .partition(|p| p.get(x).0.hypot(p.get(x).1) > THROWN_MM);
+    if far.is_empty() || near.is_empty() {
+        return None;
+    }
+    let n = near.len() as f64;
+    let sum = near
+        .iter()
+        .map(|p| p.get(x))
+        .fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+    let mid = (sum.0 / n, sum.1 / n);
+    let size = near.iter().map(|p| dist(p.get(x), mid)).fold(1.0, f64::max);
+    let mut out = sys.clone();
+    for p in far {
+        let at = p.get(x);
+        let k = 10.0 * size / dist(at, mid);
+        if k < 1.0 {
+            out.x0[p.0] = mid.0 + (at.0 - mid.0) * k;
+            out.x0[p.0 + 1] = mid.1 + (at.1 - mid.1) * k;
+        }
+    }
+    Some(out)
 }
 
 /// 円弧と端でつながって接する線分のうち、初めの位置では円弧からなめらかに続いていて、`x` では裏返って
@@ -374,11 +423,14 @@ fn keep_lines(
 
 /// 値の変わった寸法がオフセットの距離だけの時に、元の線を動かさずに解く(写しだけが動く)。写しの側が
 /// 決まっていて元を据えたままでは満たせなければ `None`。
+///
+/// 距離が大きすぎて、元を据えると写しの線が裏返るか写しの円弧が作れないなら、その線を `Err` で返す
+/// (へこんだ角を挟む線より大きく外へずらした時、元の丸みの半径より大きく内へずらした時など)。元の方を動かせば裏返らない形もあるが、描いた図が黙って変わってしまう。
 fn keep_sources(
     sketch: &Sketch,
     sys: &System,
     changed: &BTreeMap<ConstraintId, &K>,
-) -> Option<(Vec<f64>, usize)> {
+) -> Result<Option<(Vec<f64>, usize)>, Vec<EntityId>> {
     let groups: Vec<Vec<(EntityId, EntityId)>> = sketch
         .constraints
         .iter()
@@ -389,6 +441,7 @@ fn keep_sources(
         .collect();
     let contacts = BTreeMap::new();
     let mut hold = Hold::new(sys, &contacts);
+    let mut copies = BTreeSet::new();
     for kind in changed.values() {
         let measures = |(from, to): &(EntityId, EntityId)| match kind {
             K::PointLineDistance { point, line, .. } => {
@@ -403,14 +456,45 @@ fn keep_sources(
             }
             _ => false,
         };
-        let group = groups.iter().find(|pairs| pairs.iter().any(measures))?;
-        for (from, _) in group {
-            for &v in sys.entity_vars.get(from)? {
+        let Some(group) = groups.iter().find(|pairs| pairs.iter().any(measures)) else {
+            return Ok(None);
+        };
+        for (from, to) in group {
+            let Some(vars) = sys.entity_vars.get(from) else {
+                return Ok(None);
+            };
+            for &v in vars {
                 hold.weight[v] = 0.0;
             }
+            copies.insert(*to);
         }
     }
-    hold.solve()
+    let (x, iterations, kept) = hold.solve_anyway();
+    if kept {
+        return Ok(Some((x, iterations)));
+    }
+    if max_abs(&residuals(&sys.equations, &x)) > RESIDUAL_OK {
+        return Ok(None);
+    }
+    // 線分は両端が、円弧は中心と始点が入れ替わった物
+    let turned: Vec<EntityId> = copies
+        .into_iter()
+        .filter(|id| {
+            let (a, b) = match sketch.entity(*id) {
+                Some(Entity::Line { a, b, .. }) => (a, b),
+                Some(Entity::Arc { center, start, .. }) => (center, start),
+                _ => return false,
+            };
+            let [a, b] = [a, b].map(|p| sys.points[p]);
+            let (u, v) = (dir(a, b, &sys.x0), dir(a, b, &x));
+            u.0 * v.0 + u.1 * v.1 < 0.0
+        })
+        .collect();
+    if turned.is_empty() {
+        Ok(None)
+    } else {
+        Err(turned)
+    }
 }
 
 /// 一度に解くと線が折り返す時に、描いた形のつもりを残して解く。動きの小ささだけで解くと、長くした線の
@@ -448,6 +532,50 @@ fn keep_form(sketch: &Sketch, sys: &System, weight: Option<&[f64]>) -> Option<(V
         }
     }
     sizes.solve().or_else(|| headings.solve())
+}
+
+/// 長さの寸法だけがあって向きの決まっていない線分(手で描いた斜めの面取りなど)が、ほかの長さの寸法を
+/// 変えた時に回らないように解く。動きの小ささだけで解くと、離れて行く隣の線に引かれて回り、反対側を
+/// 向く。1 回の回りが小さくても、値を少しずつ変えると積もるので、回る大きさに関わらず据える。
+///
+/// 解いた形 `x` で回っていない時・角度の寸法を変えた時と、向きを据えては解けない時は `None`。
+fn keep_slants(
+    sketch: &Sketch,
+    sys: &System,
+    weight: Option<&[f64]>,
+    changed: &BTreeMap<ConstraintId, &K>,
+    x: &[f64],
+) -> Option<(Vec<f64>, usize)> {
+    if changed.values().any(|k| matches!(k, K::Angle { .. })) {
+        return None;
+    }
+    let turned: Vec<[Pt; 2]> = sketch
+        .constraints
+        .iter()
+        .filter(|c| !c.reference && !changed.contains_key(&c.id))
+        .filter_map(|c| match c.kind {
+            K::Length { line, .. } => sketch.entity(line)?.ends(),
+            _ => None,
+        })
+        .map(|(a, b)| [a, b].map(|p| sys.points[&p]))
+        .filter(|[a, b]| {
+            let (u, v) = (dir(*a, *b, &sys.x0), dir(*a, *b, x));
+            let size = u.0.hypot(u.1) * v.0.hypot(v.1);
+            (u.0 * v.1 - u.1 * v.0).abs() > PARALLEL * size || u.0 * v.0 + u.1 * v.1 < 0.0
+        })
+        .collect();
+    if turned.is_empty() {
+        return None;
+    }
+    let contacts = BTreeMap::new();
+    let mut hold = Hold::new(sys, &contacts);
+    if let Some(weight) = weight {
+        hold.weight.copy_from_slice(weight);
+    }
+    for [a, b] in turned {
+        hold.keep_heading(a, b);
+    }
+    hold.solve()
 }
 
 /// 据える所の式と、変数の重み(0 は動かさない)。
@@ -562,6 +690,12 @@ impl<'a> Hold<'a> {
     }
 
     fn solve(self) -> Option<(Vec<f64>, usize)> {
+        let (x, iterations, kept) = self.solve_anyway();
+        kept.then_some((x, iterations))
+    }
+
+    /// 据えて解いた形。形の性質を保って解けていなければ、一度に解いた形。
+    fn solve_anyway(self) -> Solved {
         solve_values_holding(self.sys, self.extra, &self.aux, &self.weight)
     }
 }

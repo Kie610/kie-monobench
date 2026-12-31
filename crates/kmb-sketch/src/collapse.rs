@@ -197,7 +197,7 @@ fn newly(
         message(
             "feature-sketch-refuse-fold",
             &[("entity", line.to_string())],
-            format!("円弧につながる線 {line} が裏返る大きさなので付けません"),
+            format!("線 {line} が裏返る大きさなので付けません"),
         )
     })
 }

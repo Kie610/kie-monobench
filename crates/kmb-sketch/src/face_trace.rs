@@ -35,6 +35,19 @@ pub struct FaceTrace {
     pub item: Result<RefItem, &'static str>,
 }
 
+/// 垂直らしい面 1 つの、網から集めた物。
+#[derive(Default)]
+struct Upright {
+    /// 写した点
+    pts: Vec<P2>,
+    /// 外向きの法線の向き(平面の上。面積の重みつき)
+    out: P2,
+    /// 平面からの高さの範囲
+    heights: Option<(f64, f64)>,
+    /// 網の細かさの分だけ傾いた三角形がある(垂直な円筒の壁かもしれない)
+    leaning: bool,
+}
+
 /// ボディ(網 `mesh`、機能 `feature`)の、平面 `plane` に垂直な面すべての跡。`edges` は
 /// [`crate::body_edge_refs`] で写した縁の辺。
 pub fn face_traces(
@@ -50,16 +63,16 @@ pub fn face_traces(
         .flatten()
         .fold(0.0f64, |m, v| m.max(f64::from(v.abs())));
     let rounding = 4.0 * f64::from(f32::EPSILON) * reach + 1e-9;
-    // 面ごとの、写した点と、外向きの法線の向き(平面の上。面積の重みつき)。垂直でない面は None
-    type Upright = Option<(Vec<P2>, P2)>;
-    let mut faces: BTreeMap<String, Upright> = BTreeMap::new();
+    let n = plane.normal();
+    // 垂直でない面は None
+    let mut faces: BTreeMap<String, Option<Upright>> = BTreeMap::new();
     for (k, t) in mesh.triangles.iter().enumerate() {
         let name =
             crate::section::face_name(mesh, mesh.triangle_faces.get(k).copied().unwrap_or(0));
         let face = faces
             .entry(name)
-            .or_insert_with(|| Some((vec![], [0.0; 2])));
-        let Some((pts, out)) = face else { continue };
+            .or_insert_with(|| Some(Upright::default()));
+        let Some(up) = face else { continue };
         let v = t.map(|i| mesh.positions[i as usize].map(f64::from));
         let q = v.map(|p| plane.to_local(p));
         let sides = [0, 1, 2].map(|i| kernel::sub(v[(i + 1) % 3], v[i]));
@@ -74,18 +87,28 @@ pub fn face_traces(
             .fold(0.0, f64::max);
         let area = cross(sub(q[1], q[0]), sub(q[2], q[0])).abs();
         if area > flat * (rounding + UPRIGHT * longest) {
-            *face = None;
-            continue;
+            // 円筒の壁は、溝などで縁が欠けると上下の縁の点が揃わず、弦でできた三角形が網の細かさの
+            // 分だけ傾く。垂直な円筒かどうかは、縁の円と全部の点から決める
+            if area > flat * 2.0 * BODY_MESH_TOL {
+                *face = None;
+                continue;
+            }
+            up.leaning = true;
         }
-        pts.extend(q);
+        for p in v {
+            let h = kernel::dot(kernel::sub(p, plane.origin), n);
+            let (lo, hi) = up.heights.unwrap_or((h, h));
+            up.heights = Some((lo.min(h), hi.max(h)));
+        }
+        up.pts.extend(q);
         let normal = kernel::cross(sides[0], sides[1]);
-        out[0] += kernel::dot(normal, plane.x_axis);
-        out[1] += kernel::dot(normal, plane.y_axis);
+        up.out[0] += kernel::dot(normal, plane.x_axis);
+        up.out[1] += kernel::dot(normal, plane.y_axis);
     }
     faces
         .into_iter()
         .filter_map(|(face, upright)| {
-            let (pts, out) = upright?;
+            let up = upright?;
             let rim: Vec<&RefShape> = edges
                 .iter()
                 .filter(|r| {
@@ -94,7 +117,14 @@ pub fn face_traces(
                 })
                 .map(|r| &r.shape)
                 .collect();
-            let item = trace(&pts, out, &rim, rounding).map(|shape| RefItem {
+            let shape = if up.leaning {
+                // 平面に平行な円板も点は縁の円に乗るので、高さのある面だけを壁と見る
+                let tall = up.heights.is_some_and(|(lo, hi)| hi - lo > BODY_MESH_TOL);
+                Ok(tall.then(|| round_trace(&up.pts, &rim).ok()).flatten()?)
+            } else {
+                trace(&up.pts, up.out, &rim, rounding)
+            };
+            let item = shape.map(|shape| RefItem {
                 source: ProjectionSource::FaceTrace {
                     feature,
                     face: face.clone(),
@@ -124,6 +154,11 @@ fn trace(pts: &[P2], out: P2, rim: &[&RefShape], rounding: f64) -> Result<RefSha
     if let Some(span) = flat_span(pts, rounding.max(UPRIGHT * extent(pts))) {
         return line_trace(span, out, rim);
     }
+    round_trace(pts, rim)
+}
+
+/// 垂直な円筒の面の跡(円か円弧)。縁の円が全部同じで、網の点がどれもその円に乗る時だけ。
+fn round_trace(pts: &[P2], rim: &[&RefShape]) -> Result<RefShape, &'static str> {
     let circles: Vec<(P2, f64, Option<Arc>)> = rim
         .iter()
         .filter_map(|s| match **s {

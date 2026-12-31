@@ -292,15 +292,19 @@ pub fn strayed_of(value: &Value) -> Vec<EntityId> {
     Strayed::from_value(value).map_or_else(Vec::new, |s| s.0)
 }
 
-/// 破断で分けた片と元の線の対応を、出力の線の名前(`e21` → `e13`)にしたもの。
+/// 破断で分けた片と元の線、パターンの写しと元の線の対応を、出力の線の名前(`e21` → `e13`)にしたもの。
 fn split_curves(sketch: &Sketch) -> kmb_interchange::split::SplitCurves {
-    kmb_interchange::split::SplitCurves(
-        sketch
-            .split_from
-            .iter()
-            .map(|(piece, origin)| (format!("e{}", piece.0), format!("e{}", origin.0)))
-            .collect(),
-    )
+    let named =
+        |(line, from): (&EntityId, &EntityId)| (format!("e{}", line.0), format!("e{}", from.0));
+    let copies = sketch.patterns.iter().flat_map(|p| {
+        let all = p.copies.iter().chain(&p.dropped);
+        all.flat_map(|c| c.entities.iter().zip(&c.from))
+    });
+    kmb_interchange::split::SplitCurves {
+        pieces: sketch.split_from.iter().map(named).collect(),
+        copies: copies.map(named).collect(),
+        made_from: (!sketch.patterns.is_empty()).then_some(COPY_ID_BASE),
+    }
 }
 
 /// 出力の値から、補助線も含めた線を取り出す。
@@ -763,6 +767,8 @@ mod extend_shared_end_tests;
 mod fold_tests;
 #[cfg(test)]
 mod follow_change_tests;
+#[cfg(test)]
+mod kept_when_edited_tests;
 #[cfg(test)]
 mod offset_source_cut_tests;
 #[cfg(test)]
