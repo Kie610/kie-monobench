@@ -1009,6 +1009,7 @@ impl Hole {
                     }
                 }
                 Recipe::Sweep { .. }
+                | Recipe::LeaningWall { .. }
                 | Recipe::Loft { .. }
                 | Recipe::Many { .. }
                 | Recipe::Thread { .. }

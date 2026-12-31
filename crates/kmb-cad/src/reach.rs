@@ -119,12 +119,18 @@ pub fn region_lumps(recipe: &Recipe) -> Vec<Recipe> {
     };
     let mut out = Vec::new();
     for part in parts {
-        let (Recipe::Extrude { profile, .. } | Recipe::Revolve { profile, .. }) = part else {
+        let (Recipe::Extrude { profile, .. }
+        | Recipe::LeaningWall { profile, .. }
+        | Recipe::Revolve { profile, .. }) = part
+        else {
             continue;
         };
         for r in &profile.regions {
             let mut one = part.clone();
             if let Recipe::Extrude {
+                operation, profile, ..
+            }
+            | Recipe::LeaningWall {
                 operation, profile, ..
             }
             | Recipe::Revolve {

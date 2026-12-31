@@ -337,6 +337,17 @@ pub enum Recipe {
         #[serde(default, skip_serializing_if = "is_zero")]
         taper: f64,
     },
+    /// 閉じた線の壁(外周と穴)を、内側と外側を同じ向きに傾けて押し出す(薄い押し出しのテーパー)。
+    /// どの高さでも壁の厚さが変わらない。`taper` は [`Recipe::Extrude`] と同じ(0 にしない)
+    LeaningWall {
+        operation: Operation,
+        profile: Profile,
+        from: f64,
+        to: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<StopPlane>,
+        taper: f64,
+    },
     Revolve {
         operation: Operation,
         profile: Profile,
@@ -445,6 +456,41 @@ impl StopPlane {
     }
 }
 
+/// 閉じた線の壁 `profile` を、内側と外側を同じ向きに傾けて押し出した道具([`Recipe::LeaningWall`])。
+fn leaning_wall(
+    kernel: &dyn kmb_core::Kernel,
+    profile: &Profile,
+    from: f64,
+    to: f64,
+    taper: f64,
+    tag: &str,
+) -> Result<ShapeHandle, EvalError> {
+    // カーネルの傾けた押し出しは穴を外周と逆に傾けるので、穴を外周として別に傾けて引く
+    let lean = |l: &k::ProfileLoop| {
+        let alone = Profile {
+            plane: profile.plane,
+            regions: vec![k::Region {
+                outer: k::canonical_loop(l.clone(), true),
+                holes: vec![],
+            }],
+        };
+        kernel.extrude_taper(&alone, from, to, taper, tag)
+    };
+    let mut wall = None;
+    for r in &profile.regions {
+        let mut one = lean(&r.outer).map_err(kernel_err)?;
+        for h in &r.holes {
+            let inner = lean(h).map_err(kernel_err)?;
+            one = checked_boolean(kernel, BooleanOp::Subtract, one, inner).map_err(kernel_err)?;
+        }
+        wall = Some(match wall {
+            None => one,
+            Some(w) => checked_boolean(kernel, BooleanOp::Union, w, one).map_err(kernel_err)?,
+        });
+    }
+    wall.ok_or_else(|| EvalError::InvalidData("壁にする輪郭がありません".into()))
+}
+
 /// 道具 `tool`(輪郭 `profile` を `from`〜`to` に押し出した柱)の、平面 `stop` の向こう側を切り捨てる。
 /// 平面の上に大きな正方形を置いて手前へ厚く押し出した板と、道具の交わりを取る。
 fn cut_by_stop(
@@ -514,6 +560,7 @@ impl Recipe {
     pub fn operation(&self) -> Operation {
         match self {
             Recipe::Extrude { operation, .. }
+            | Recipe::LeaningWall { operation, .. }
             | Recipe::Revolve { operation, .. }
             | Recipe::Sweep { operation, .. }
             | Recipe::Loft { operation, .. } => *operation,
@@ -573,7 +620,9 @@ impl Recipe {
         }
         let mut r = self.moved(&m, op);
         match &mut r {
-            Recipe::Extrude { profile, .. } => mirror_profile(profile),
+            Recipe::Extrude { profile, .. } | Recipe::LeaningWall { profile, .. } => {
+                mirror_profile(profile)
+            }
             Recipe::Revolve { profile, angle, .. } => {
                 *angle = -*angle;
                 mirror_profile(profile);
@@ -625,6 +674,12 @@ impl Recipe {
         let mut r = self.clone();
         match &mut r {
             Recipe::Extrude {
+                operation,
+                profile,
+                stop,
+                ..
+            }
+            | Recipe::LeaningWall {
                 operation,
                 profile,
                 stop,
@@ -916,6 +971,20 @@ fn apply_part(
             }
             .map_err(kernel_err)?,
         ),
+        Recipe::LeaningWall {
+            profile,
+            from,
+            to,
+            stop,
+            taper,
+            ..
+        } => {
+            let tool = leaning_wall(kernel, profile, *from, *to, *taper, tag)?;
+            boolean(match stop {
+                Some(s) => cut_by_stop(kernel, tool, s, profile, *from, *to, tag)?,
+                None => tool,
+            })
+        }
         Recipe::Extrude {
             profile,
             from,
