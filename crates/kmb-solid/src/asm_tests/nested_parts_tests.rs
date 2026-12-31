@@ -9,7 +9,7 @@ use kmb_asm::PLACE_OCCURRENCE;
 use kmb_asm::occurrence::occurrences_of;
 use kmb_cad_pattern::{LINEAR_PATTERN, MIRROR};
 
-type Box3 = ([f64; 3], [f64; 3]);
+pub(super) type Box3 = ([f64; 3], [f64; 3]);
 
 /// 3 段の入れ子: 板(30×20×10)の部品の中に、つまみ(5×5×4)の部品、その中にピン(2×1×3)の部品。
 /// (台、部品の番号 [外, 中, 奥]、ボディ [板, つまみ, ピン])。
@@ -52,18 +52,18 @@ fn notch(t: &mut Bench, root: FeatureId) {
 }
 
 /// 部品 `id` の中のボディ(中の部品の分も)の外形の箱。
-fn boxes(t: &Bench, id: u64) -> Vec<Box3> {
+pub(super) fn boxes(t: &Bench, id: u64) -> Vec<Box3> {
     let roots = t.doc.data().component_bodies(id);
     roots.into_iter().map(|r| t.bounds(r)).collect()
 }
 
-fn raised(v: &[Box3], d: [f64; 3]) -> Vec<Box3> {
+pub(super) fn raised(v: &[Box3], d: [f64; 3]) -> Vec<Box3> {
     let up = |p: [f64; 3]| [0, 1, 2].map(|i| p[i] + d[i]);
     v.iter().map(|(a, b)| (up(*a), up(*b))).collect()
 }
 
 #[track_caller]
-fn same(what: &str, got: &[Box3], want: &[Box3]) {
+pub(super) fn same(what: &str, got: &[Box3], want: &[Box3]) {
     let ok = got.len() == want.len()
         && got
             .iter()
@@ -203,7 +203,7 @@ fn a_nest_with_a_copy_and_a_mirrored_body_inside_is_copied_as_shown() {
 }
 
 /// 板 `board` の左手前(x 2〜6、y 3〜8)に、高さ 15 の出っ張りを足す。
-fn boss_on(b: &mut DocBuilder, board: FeatureId) -> FeatureId {
+pub(super) fn boss_on(b: &mut DocBuilder, board: FeatureId) -> FeatureId {
     let s = rect_sketch(b, SketchPlane::Xy, 2.0, 3.0, 4.0, 5.0);
     let boss = Extrude {
         profile: Some(s),

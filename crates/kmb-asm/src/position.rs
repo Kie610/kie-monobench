@@ -9,7 +9,7 @@
 //! 引いた数だけ伸ばさない)。
 
 use crate::joint::{apply_dir, moved_outputs, mul, transform_of};
-use crate::part::{Part, heir_before};
+use crate::part::{Part, body_ref};
 use crate::{JOINT, Joint};
 use kmb_cad::{Exprs, angle, body_of, expr_refs, kernel_err, length, output, parse, rename};
 use kmb_core::kernel::{self as k};
@@ -42,7 +42,8 @@ fn zero_deg() -> String {
 pub struct Position {
     /// 引いた部品
     pub moving: Part,
-    /// 一緒に動かすボディ(この機能の手前で受け継いだ機能)
+    /// 一緒に動かすボディ(ボディを指す機能。動かすのはこの機能の手前での最新の形。
+    /// [`crate::part::body_ref`])
     pub bodies: Vec<FeatureId>,
     /// 一緒に動かす作業物とスケッチ(部品のボディから作った物。[`crate::part::attached_to`])
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -253,7 +254,7 @@ pub(crate) fn placement_data(
 fn center_bodies(cx: &Context<'_>, part: &Part) -> Vec<FeatureId> {
     part.roots(cx.data)
         .into_iter()
-        .map(|r| heir_before(cx.data, cx.registry, cx.report, r, None))
+        .map(|r| body_ref(cx, r))
         .collect()
 }
 
@@ -387,10 +388,7 @@ pub fn drag_position(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
             }],
         });
     }
-    let bodies: Vec<FeatureId> = set
-        .iter()
-        .map(|r| heir_before(cx.data, cx.registry, cx.report, *r, None))
-        .collect();
+    let bodies: Vec<FeatureId> = set.iter().map(|r| body_ref(cx, *r)).collect();
     let [x, y, z] = offset.map(mm);
     let p = Position {
         center_bodies: center_bodies(cx, &part),
@@ -447,7 +445,7 @@ pub fn move_part(cx: &Context<'_>, part: Part) -> Result<Outcome, kmb_core::Prob
     let name = part.label(cx.data, cx.registry, cx.report);
     let bodies: Vec<FeatureId> = moving_set(cx, &part)
         .iter()
-        .map(|r| heir_before(cx.data, cx.registry, cx.report, *r, None))
+        .map(|r| body_ref(cx, *r))
         .collect();
     let (mut data, _) = placement_data(cx)?;
     data["moving"] = serde_json::json!(part);
