@@ -176,7 +176,7 @@ fn skipped(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "target" | "node_modules" | "recovery")
 }
 
-/// 文書のファイルか(JSON で、最初の方に機能の一覧と保存形式の版がある)。
+/// 文書のファイルか(拡張子が文書の物で、頭が文書の中身)。一覧で多くのファイルを見るので頭だけを読む。
 pub fn is_document(path: &Path) -> bool {
     // 拡張子の大文字と小文字は見分けない(保存の名前の決め方 crate::document_path と同じ)
     let ext = path.extension().and_then(|x| x.to_str());
@@ -188,15 +188,66 @@ pub fn is_document(path: &Path) -> bool {
         return false;
     }
     use std::io::Read;
-    let Ok(f) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut head = String::new();
-    // 大きな文書でも、版と機能の一覧は先頭の方にある
-    let _ = f.take(64 * 1024).read_to_string(&mut head);
-    head.trim_start().starts_with('{')
-        && head.contains("\"format_version\"")
-        && head.contains("\"features\"")
+    // 大きな文書でも、版と次の番号は先頭の方にある
+    std::fs::File::open(path)
+        .and_then(|f| holds_document(f.take(64 * 1024)))
+        .unwrap_or(false)
+}
+
+/// 中身が文書か(JSON の上の階に、保存形式の版と、次の番号か機能の一覧がある)。決まった所で読むのを
+/// やめるので、JSON でない物とふつうに保存した文書は頭だけで分かる。読めない時だけ誤り。
+pub(crate) fn holds_document(file: impl std::io::Read) -> std::io::Result<bool> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    #[derive(Default)]
+    struct Marks {
+        version: bool,
+        body: bool,
+    }
+    impl Marks {
+        fn found(&self) -> bool {
+            self.version && self.body
+        }
+    }
+    impl<'de> Visitor<'de> for &mut Marks {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("文書の表")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "format_version" => {
+                        map.next_value::<u64>()?;
+                        self.version = true;
+                    }
+                    "next_id" | "features" => {
+                        self.body = true;
+                        if !self.found() {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                if self.found() {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut marks = Marks::default();
+    let reader = std::io::BufReader::new(file);
+    let read = serde_json::Deserializer::from_reader(reader).deserialize_map(&mut marks);
+    match read {
+        // 途中でやめた時も、後ろが壊れている時も、印がそろっていれば文書
+        _ if marks.found() => Ok(true),
+        Err(e) if e.is_io() => Err(e.into()),
+        _ => Ok(false),
+    }
 }
 
 /// フォルダ `root` の中を、深さ `depth` まで探す。

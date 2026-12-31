@@ -995,3 +995,37 @@ fn a_full_disk_on_stdout_is_a_file_problem() {
     assert!(err.contains("標準出力に書けません"), "{err}");
     no_crash_report(&d);
 }
+
+// 確かめること: 書き出し先に設計のファイルを書くと、入力の誤り(1)で終わって設計は変わらない。
+// 前の G-code と新しい名前へは書ける
+#[test]
+fn an_export_aimed_at_a_design_is_refused_and_the_design_is_kept() {
+    let dir = temp_dir("export-over-design");
+    let file = format!("part.{}", kmb_core::DOCUMENT_EXTENSION);
+    ok(&dir, &["sample", &file, "--cam"]);
+    std::fs::copy(dir.join(&file), dir.join("old.json")).unwrap();
+    let before = std::fs::read(dir.join(&file)).unwrap();
+    for args in [
+        vec!["gcode", &file, "old.json"],
+        vec!["sheet", &file, &file],
+        vec!["pack", &file, &file, "--gcode", "false", "--sheet", "false"],
+        vec!["run", &file, "io.export_obj", "--out", &file],
+    ] {
+        let (ok, _, err) = jc(&dir, &args);
+        assert!(
+            !ok && err.contains("設計のファイルなので"),
+            "{args:?}: {err}"
+        );
+        for design in [file.as_str(), "old.json"] {
+            assert_eq!(std::fs::read(dir.join(design)).unwrap(), before, "{args:?}");
+        }
+    }
+    assert_eq!(exit_code(&dir, &["gcode", &file, &file]), 1);
+    assert_eq!(std::fs::read(dir.join(&file)).unwrap(), before);
+    ok(&dir, &["gcode", &file, "part.nc"]);
+    let first = std::fs::read(dir.join("part.nc")).unwrap();
+    std::fs::write(dir.join("part.nc"), "G0 X0\n").unwrap();
+    ok(&dir, &["gcode", &file, "part.nc"]);
+    assert_eq!(std::fs::read(dir.join("part.nc")).unwrap(), first);
+    std::fs::remove_dir_all(dir).unwrap();
+}

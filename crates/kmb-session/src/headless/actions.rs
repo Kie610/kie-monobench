@@ -295,7 +295,10 @@ impl Headless {
 
     /// [`Ran::Files`] を `base` の名前に `-<名前の後ろ>` を付けて書く。書いた場所を返す。
     /// 名前は [`crate::output_names::output_paths`] で互いに重ならず、長すぎない形にする。
-    pub fn write_files(base: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, String> {
+    pub fn write_files(
+        base: &Path,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<Vec<PathBuf>, kmb_core::Problem> {
         let tails: Vec<&str> = files.iter().map(|(t, _)| t.as_str()).collect();
         crate::output_names::output_paths(base, &tails)
             .into_iter()

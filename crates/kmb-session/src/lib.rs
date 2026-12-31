@@ -28,6 +28,7 @@ pub mod near;
 pub use inspect::{MeasurePick, PictureSpec, body_material};
 pub mod logging;
 pub mod organize;
+mod output_guard;
 pub mod output_names;
 pub mod param_batch;
 mod param_guard;
@@ -368,9 +369,12 @@ fn held_note(g: &retry::Gave) -> String {
 
 /// 書き出したファイル(G-code・STL・画像・表など)を壊れない書き込みで置き、ログに残す。画面・CLI・
 /// MCP・[`Headless`] の書き出しはみなここを通す(途中で落ちても半分のファイルを残さず、ログも必ず残す)。
+/// 行き先が設計のファイルなら、書かずに入力の誤りで断る。文書の保存は [`save`] などを使う。
 pub fn write_output(path: &Path, contents: &[u8]) -> Result<(), kmb_core::Problem> {
-    let r = write_atomic(path, contents, false)
-        .map_err(|e| kmb_core::Problem::new(kmb_core::ProblemKind::File, e));
+    let r = output_guard::check(path).and_then(|()| {
+        write_atomic(path, contents, false)
+            .map_err(|e| kmb_core::Problem::new(kmb_core::ProblemKind::File, e))
+    });
     match &r {
         Ok(()) => log::info!("書き出した: {}({} バイト)", path.display(), contents.len()),
         Err(e) => log::warn!("書き出せない: {e}"),
