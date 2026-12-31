@@ -135,6 +135,7 @@ mod swept_hard_tests;
 mod tests;
 mod text_outline_tests;
 mod text_tests;
+mod thin_taper_tests;
 mod thread_tests;
 mod through_all_tests;
 #[cfg(test)]

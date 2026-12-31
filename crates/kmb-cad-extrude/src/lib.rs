@@ -27,6 +27,8 @@ pub const EXTRUDE_SKETCH: &str = "cad.extrude";
 /// 壁にして押し出す。スケッチの全部を使う時は開いた線も壁にする。
 /// 始まり `"start": "offset"` は、輪郭の平面から `start_offset` だけずらした所から押し出す。
 /// テーパー `taper`(角度。正は先へ行くほど細くなる)は壁を傾ける(SMLib のカーネルだけ)。
+/// `even_wall` は、閉じた線の薄い押し出しにテーパーを付けた時、壁の内側と外側を同じ向きに傾けて、
+/// どの高さでも同じ厚さにする(新しく作る時の既定。項目の無い前の文書は、内側を逆に傾けた前の形のまま)。
 /// `op_manual` は演算を手で選んだ印(画面が付ける。あれば演算をもう自動で替えない)。
 ///
 /// 押し出す物 `"source": "faces"` は、スケッチの代わりにボディの平らな面 `faces` の縁を輪郭にする
@@ -80,6 +82,10 @@ pub struct Extrude {
     /// 薄い押し出しの壁の厚さ(空なら 2 mm)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness: Option<String>,
+    /// テーパーを付けた壁(閉じた線)の内側と外側を同じ向きに傾け、厚さを保つ。項目の無い前の文書は、
+    /// 形を変えないよう保たない(新しく作る物は保つ)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub even_wall: bool,
     #[serde(default, skip_serializing_if = "Start::is_profile")]
     pub start: Start,
     /// 始まりが「オフセット」の時の、輪郭の平面からのずらし(法線の向きが正)
@@ -168,6 +174,7 @@ impl Default for Extrude {
             op_manual: false,
             thin: Thin::None,
             thickness: None,
+            even_wall: true,
             start: Start::Profile,
             start_offset: None,
             taper: None,
@@ -190,6 +197,17 @@ fn upgrade(d: &mut serde_json::Value) {
         && o.get("extent").and_then(|v| v.as_str()) == Some("all")
     {
         o.entry("extent2").or_insert_with(|| "all".into());
+    }
+    // 壁とテーパーのどちらか片方だけなら、厚さを保っても今の形は変わらない。もう片方をこれから
+    // 付けた時に新しい形になるよう印を足す(両方ある前の文書は、前の形のままにする)
+    if let Some(o) = d.as_object_mut()
+        && !o.contains_key("even_wall")
+    {
+        let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map_or("", str::trim);
+        let thin = !matches!(text("thin"), "" | "none");
+        if thin != !text("taper").is_empty() {
+            o.insert("even_wall".into(), true.into());
+        }
     }
 }
 
@@ -708,6 +726,8 @@ fn goes_into(
 /// 縁を近い形にした注意。
 struct Plan {
     profiles: Vec<kmb_core::Profile>,
+    /// `profiles` ごとの、輪郭の穴の縁に付けた壁か(テーパーは穴の壁と同じく外周と逆に傾ける)
+    around_hole: Vec<bool>,
     warn: Option<String>,
     faces: Vec<String>,
 }
@@ -850,6 +870,7 @@ impl Extrude {
                 .into_iter()
                 .map(|g| Plan {
                     profiles: vec![g.profile.profile],
+                    around_hole: vec![false],
                     warn: g.profile.approximated.then(|| {
                         "面の縁に直線と円弧でない線があるので、細かい折れ線で近い形にして押し出しました"
                             .to_string()
@@ -866,6 +887,7 @@ impl Extrude {
         };
         Ok(vec![Plan {
             profiles: vec![p],
+            around_hole: vec![false],
             warn: None,
             faces: Vec::new(),
         }])
@@ -902,6 +924,7 @@ impl Extrude {
         let mut plans = if self.thin_from_curves() {
             vec![Plan {
                 profiles: Vec::new(),
+                around_hole: Vec::new(),
                 warn: None,
                 faces: Vec::new(),
             }]
@@ -910,7 +933,10 @@ impl Extrude {
         };
         let s = self.start_offset(ctx)?;
         for plan in &mut plans {
-            plan.profiles = self.tool_profiles(ctx, std::mem::take(&mut plan.profiles))?;
+            (plan.profiles, plan.around_hole) = self
+                .tool_profiles(ctx, std::mem::take(&mut plan.profiles))?
+                .into_iter()
+                .unzip();
             if s != 0.0 {
                 for p in &mut plan.profiles {
                     p.plane = p.plane.offset(s);
@@ -921,11 +947,12 @@ impl Extrude {
     }
 
     /// 1 つの平面の道具の輪郭 `given`(薄い押し出しの線を使う時は空)を、薄い押し出しなら壁にする。
+    /// 輪郭ごとに、穴の縁に付けた壁かも返す。
     fn tool_profiles(
         &self,
         ctx: &EvalCtx<'_>,
         given: Vec<kmb_core::Profile>,
-    ) -> Result<Vec<kmb_core::Profile>, EvalError> {
+    ) -> Result<Vec<(kmb_core::Profile, bool)>, EvalError> {
         let bad = |m: String| EvalError::InvalidData(m);
         let out = match self.thin.wall() {
             Some(w) if self.thin_from_curves() => {
@@ -934,7 +961,11 @@ impl Extrude {
                     .ok_or_else(|| bad(format!("{sketch} は線のあるスケッチではありません")))?;
                 let chains = kmb_cad::thin::chains(&curves.segments);
                 let t = self.thickness(ctx)?;
-                kmb_cad::thin::walls(curves.plane, &chains, t, w).map_err(bad)?
+                kmb_cad::thin::walls(curves.plane, &chains, t, w)
+                    .map_err(bad)?
+                    .into_iter()
+                    .map(|p| (p, false))
+                    .collect()
             }
             wall => {
                 let p = given
@@ -945,7 +976,7 @@ impl Extrude {
                     return Err(bad("スケッチに閉じた輪郭がありません".into()));
                 }
                 match wall {
-                    None => vec![p],
+                    None => vec![(p, false)],
                     Some(w) => {
                         // 領域の縁(外周と穴)を壁にする。穴の縁の「内側」は領域の材料の側
                         let t = self.thickness(ctx)?;
@@ -962,16 +993,11 @@ impl Extrude {
                                     _ => w,
                                 };
                                 let c = kmb_cad::thin::loop_chain(l);
-                                v.push(kmb_core::Profile {
-                                    plane: p.plane,
-                                    regions: kmb_cad::thin::wall(
-                                        &c,
-                                        t,
-                                        side,
-                                        &format!("w{}", v.len()),
-                                    )
-                                    .map_err(bad)?,
-                                });
+                                let regions =
+                                    kmb_cad::thin::wall(&c, t, side, &format!("w{}", v.len()))
+                                        .map_err(bad)?;
+                                let plane = p.plane;
+                                v.push((kmb_core::Profile { plane, regions }, k > 0));
                             }
                         }
                         v
@@ -993,6 +1019,7 @@ impl Extrude {
     ) -> Result<Built, EvalError> {
         let Plan {
             profiles,
+            around_hole,
             warn,
             faces,
         } = plan;
@@ -1031,39 +1058,77 @@ impl Extrude {
             .filter(|t| t.abs() > 1e-9)
             .map(|t| [c, [0, 1, 2].map(|i| c[i] + n[i] * t)])
             .collect();
-        let cap = kmb_cad::prism::PrismCap::new(&loops, profile.plane.normal());
+        // 厚さを保つ壁の傾き(使わなければ `None`)。穴の縁に付けた壁は外周と逆に傾ける
+        let leaning = |p: &kmb_core::Profile, around_hole: bool| {
+            let closed = p.regions.iter().any(|r| !r.holes.is_empty());
+            (taper != 0.0 && self.thin != Thin::None && self.even_wall && closed)
+                .then_some(if around_hole { -taper } else { taper })
+        };
+        // 下絵の柱と傾き。厚さを保つ壁があれば壁ごと、なければ輪郭の全部で 1 つ
+        let walls: Vec<Option<f64>> = profiles
+            .iter()
+            .zip(&around_hole)
+            .map(|(p, h)| leaning(p, *h))
+            .collect();
+        let cap =
+            |loops: &[Vec<[f64; 3]>]| kmb_cad::prism::PrismCap::new(loops, profile.plane.normal());
+        let caps: Vec<(kmb_cad::prism::PrismCap, f64)> = if walls.iter().any(Option::is_some) {
+            profiles
+                .iter()
+                .zip(&walls)
+                .map(|(p, w)| match w {
+                    Some(t) => (cap(&outline(p)).leaning_together(), t.tan()),
+                    None => (cap(&outline(p)), taper.tan()),
+                })
+                .collect()
+        } else {
+            vec![(cap(&loops), taper.tan())]
+        };
         // テーパーは予告の時から傾いた壁で見せる(できる形と同じ寄せ方)
-        let lean = taper.tan();
         let preview = kmb_core::ToolPreview {
             op: kmb_core::ToolOp::from_boolean(self.operation.boolean()),
             lines: if taper != 0.0 && stop.is_none() {
-                tapered_lines(&cap, from, to, lean)
+                caps.iter()
+                    .flat_map(|(c, lean)| tapered_lines(c, from, to, *lean))
+                    .collect()
             } else {
                 tool_lines(&profile, from, to, stop.as_ref())
             },
-            faces: match &stop {
-                Some(s) => cap.solid_to_plane(0.0, s.point, s.normal),
-                None if taper != 0.0 => cap.solid_tapered(from, to, lean),
-                None => cap.solid(from, to),
-            },
+            faces: caps
+                .iter()
+                .flat_map(|(c, lean)| match &stop {
+                    Some(s) => c.solid_to_plane(0.0, s.point, s.normal),
+                    None => c.solid_tapered(from, to, *lean),
+                })
+                .collect(),
             profile: loops,
             arrows,
         };
-        let part = |profile: kmb_core::Profile| Recipe::Extrude {
-            operation: self.operation,
-            profile,
-            from,
-            to,
-            through: false,
-            stop,
-            taper,
+        let part = |(profile, wall): (kmb_core::Profile, Option<f64>)| match wall {
+            Some(taper) => Recipe::LeaningWall {
+                operation: self.operation,
+                profile,
+                from,
+                to,
+                stop,
+                taper,
+            },
+            None => Recipe::Extrude {
+                operation: self.operation,
+                profile,
+                from,
+                to,
+                through: false,
+                stop,
+                taper,
+            },
         };
-        let recipe = if profiles.len() == 1 {
-            part(profile)
+        let recipe = if let [wall] = walls[..] {
+            part((profile, wall))
         } else {
             // 薄い押し出しの線ごとの壁は重なることがあるので、1 つずつ効かせる(新しいボディなら足し合わせる)
             Recipe::Many {
-                parts: profiles.into_iter().map(part).collect(),
+                parts: profiles.into_iter().zip(walls).map(part).collect(),
             }
         };
         // 縁を近い形にした面は、面の縁の曲線のまま押し出した道具を使う(近い形の壁はもとの辺から
@@ -1344,6 +1409,11 @@ pub fn register(reg: &mut Registry) {
                     .help("空なら 2 mm"),
             )
             .field(
+                Field::bool("even_wall", "壁の厚さを保つ").unless("thin", "none").help(
+                    "テーパーを付けた時、閉じた線の壁の内側と外側を同じ向きに傾け、上でも下でも同じ厚さにする。外すと内側を逆に傾け、壁が先へ行くほど薄くなる(前の版で作った形)。開いた線の壁には効かない",
+                ),
+            )
+            .field(
                 Field::choice(
                     "start",
                     "開始",
@@ -1414,6 +1484,7 @@ pub fn register(reg: &mut Registry) {
                 let [op, target] = operation_fields();
                 [op.marks("op_manual"), target]
             })
+            .create_defaults(serde_json::json!({"even_wall": true}))
             .upgrade(upgrade),
         |d| Ok(Box::new(parse::<Extrude>(d)?)),
     );

@@ -20,6 +20,10 @@ pub struct PrismCap {
     /// 蓋の三角形(`loops` を並べた番号。`dir` から見て左回り)
     tris: Vec<[usize; 3]>,
     dir: P3,
+    /// `loops` ごとの、穴か
+    holes: Vec<bool>,
+    /// 壁を傾ける時、穴も外周と同じ向きへ寄せるか([`Self::leaning_together`])
+    together: bool,
 }
 
 impl PrismCap {
@@ -95,7 +99,15 @@ impl PrismCap {
             loops: rings,
             tris,
             dir,
+            holes: depth.iter().map(|d| !d.is_multiple_of(2)).collect(),
+            together: false,
         }
+    }
+
+    /// 壁を傾ける時、穴も外周と同じ向きへ寄せる(薄い押し出しの壁。どの高さでも厚さが変わらない)。
+    pub fn leaning_together(mut self) -> PrismCap {
+        self.together = true;
+        self
     }
 
     /// 平面から `from`〜`to`(`dir` の向きの距離、mm)の柱の三角形。外から見て左回り。
@@ -135,9 +147,11 @@ impl PrismCap {
 
     /// 点ごとの、材料の内へ 1 mm 寄せる向き(隣の 2 辺を 1 mm ずつ内へずらした線の交わる所)。
     /// 外周は左回り・穴は右回りにそろえてあるので、どの輪でも進む向きの左が材料の内。
+    /// [`Self::leaning_together`] なら、穴は逆(穴の内)へ。
     fn miters(&self) -> Vec<P3> {
         let mut out = Vec::new();
-        for l in &self.loops {
+        for (l, hole) in self.loops.iter().zip(&self.holes) {
+            let side = if self.together && *hole { -1.0 } else { 1.0 };
             let n = l.len();
             for k in 0..n {
                 let e1 = unit([0, 1, 2].map(|i| l[k][i] - l[(k + n - 1) % n][i]));
@@ -145,11 +159,12 @@ impl PrismCap {
                 let (a, b) = (cross(self.dir, e1), cross(self.dir, e2));
                 let c = 1.0 + dot(a, b);
                 // 折り返す尖りでは寄せる向きが決まらないので、手前の辺の内へ
-                out.push(if c < 0.1 {
+                let m = if c < 0.1 {
                     a
                 } else {
                     [0, 1, 2].map(|i| (a[i] + b[i]) / c)
-                });
+                };
+                out.push(m.map(|v| v * side));
             }
         }
         out
@@ -430,6 +445,26 @@ mod tests {
         assert!((max_x(&bottom[0]) - 10.0).abs() < 1e-9);
         // 傾けなければ今までと同じ
         assert_eq!(cap.solid_tapered(0.0, 5.0, 0.0), cap.solid(0.0, 5.0));
+    }
+
+    /// 薄い押し出しの壁: 外周も穴も同じだけ内へ寄り、上でも下でも壁の厚さは 2 mm のまま。
+    #[test]
+    fn walls_leaning_together_keep_their_thickness() {
+        let cap = PrismCap::new(
+            &[square([0.0, 0.0], 10.0, 0.0), square([0.0, 0.0], 8.0, 0.0)],
+            [0.0, 0.0, 1.0],
+        )
+        .leaning_together();
+        let half = |s: f64| {
+            cap.rings_at(s, 0.1)
+                .iter()
+                .map(|l| l.iter().map(|p| p[0]).fold(f64::MIN, f64::max))
+                .collect::<Vec<_>>()
+        };
+        for (s, want) in [(0.0, [10.0, 8.0]), (5.0, [9.5, 7.5]), (-5.0, [9.5, 7.5])] {
+            let got = half(s);
+            assert!((got[0] - want[0]).abs() < 1e-9 && (got[1] - want[1]).abs() < 1e-9);
+        }
     }
 
     #[test]
