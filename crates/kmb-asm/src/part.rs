@@ -92,6 +92,27 @@ pub fn heir_before(
     kmb_core::body_heir_before(data, registry, report, root, until)
 }
 
+/// ボディ `root` の今の形を読む・動かす機能が、データに書く機能の番号。ボディの番号はそのボディを指す印で、
+/// 再計算が読む機能の手前での最新の形に解くので、最初に作った機能を書く。途中の機能(穴・丸めなど)を
+/// 消しても参照が切れず、結合を止めて別々に戻ったボディもそれぞれ動く。表([`kmb_core::BodyTable`])で
+/// 解いた形が、受け継いだ機能([`heir_before`])と違う時は、受け継いだ機能を書く。
+pub(crate) fn body_ref(cx: &kmb_core::Context<'_>, root: FeatureId) -> FeatureId {
+    let heir = heir_before(cx.data, cx.registry, cx.report, root, None);
+    let bodies = &cx.report.bodies;
+    let tip = bodies.body_of(root).and_then(|b| {
+        // 新しい機能はロールバックの棒の位置に入る
+        match cx.data.features.get(cx.data.active_len()) {
+            Some(next) => bodies.tip_before(b, next.id),
+            None => bodies.tip(b),
+        }
+    });
+    if tip.is_some_and(|(f, slot)| f == heir && slot == "body") {
+        root
+    } else {
+        heir
+    }
+}
+
 /// 部品と一緒に動かす機能 1 つと、その動かす出力の名前。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attached {

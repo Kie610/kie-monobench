@@ -643,7 +643,7 @@ pub(crate) fn run(
                 }),
             };
             match status {
-                Some(status) => finish(entry, status, &t, &mut outputs, &mut features),
+                Some(status) => finish(entry, status, &t, &bodies, &mut outputs, &mut features),
                 None => {
                     evaluated += 1;
                     pending.push(Job {
@@ -794,7 +794,7 @@ pub(crate) fn run(
                 ))
             })
         };
-        finish(entry, status, &t, &mut outputs, &mut features);
+        finish(entry, status, &t, &bodies, &mut outputs, &mut features);
     }
     run_jobs(
         &mut pending,
@@ -845,7 +845,9 @@ pub(crate) fn run(
 
 /// 出力の名前の頭。`moved:<機能の番号>` の形は、その機能が出したボディを、ボディの名前(最後の
 /// 機能)を変えずに動かした形(ジョイント)。再計算は、それより後の機能が読むその機能の `body` と、
-/// 結果の並びのその機能の `body` を、この形に置き換える(見えるボディも動いた形になる)。
+/// 結果の並びのその機能の `body` を、この形に置き換える(見えるボディも動いた形になる)。番号は、読む入力と
+/// 同じく「そのボディ」を指す印と読み、動かす機能の手前でのそのボディの最新の形を置き換える。その機能が
+/// 抑制されていれば、ボディをそのまま渡した手前の機能の `body` も置き換える。
 /// 1 つの機能が出せるボディは `body` の 1 つなので、いくつものボディを一緒に動かすのに使う。
 /// `moved:<機能の番号>:<出力の名前>` の形は、その機能のボディ以外の出力(部品と一緒に動く作業平面
 /// など)を動かした値で、同じようにその出力を置き換える([`moved_output_slot`])。
@@ -861,9 +863,12 @@ pub fn moved_output_slot(id: FeatureId, slot: &str) -> String {
     format!("{MOVED}{}:{slot}", id.0)
 }
 
-/// 出力 `out` の [`MOVED`] の形で、動かしたボディの `body` と、動かした出力を置き換える。
+/// 機能 `by` の出力 `out` の [`MOVED`] の形で、動かしたボディの形と、動かした出力を置き換える。名指した
+/// 機能は「そのボディ」を指す印なので、ボディは `by` が読んだ形(`bodies` で解いた形)へ書き戻す。
 fn relocate(
+    by: FeatureId,
     out: &Outputs,
+    bodies: &crate::BodyTable,
     outputs: &mut HashMap<FeatureId, Outputs>,
     features: &mut [FeatureResult],
 ) {
@@ -878,16 +883,45 @@ fn relocate(
         if target == "body" && !matches!(v, Value::Shape(_)) {
             continue;
         }
-        if let Some(o) = outputs.get_mut(&id)
-            && o.contains_key(target)
-        {
-            o.insert(target.into(), v.clone());
+        let named = InputRef::Output {
+            feature: id,
+            slot: target.into(),
+        };
+        if let InputRef::Output { feature, slot } = bodies.resolve(by, &named) {
+            write_back(&(feature, slot), v, bodies, outputs, features);
         }
-        if let Some(r) = features.iter_mut().rev().find(|r| r.id == id)
-            && let FeatureStatus::Ok { outputs: o, .. } = &mut r.status
-            && o.contains_key(target)
+    }
+}
+
+/// 出力 `at` の値を `v` に置き換える(後の機能が読む `outputs` と、結果の並び `features` の両方)。
+/// 抑制した機能は結果を持たず、受け継いだボディをそのまま後ろへ渡すだけなので、その手前へたどり、
+/// ボディを見せている機能の結果まで置き換える。
+pub(crate) fn write_back(
+    at: &crate::BodyState,
+    v: &Value,
+    bodies: &crate::BodyTable,
+    outputs: &mut HashMap<FeatureId, Outputs>,
+    features: &mut [FeatureResult],
+) {
+    let mut at = Some(at);
+    while let Some((id, slot)) = at.take() {
+        if let Some(o) = outputs.get_mut(id)
+            && o.contains_key(slot)
         {
-            o.insert(target.into(), v.clone());
+            o.insert(slot.clone(), v.clone());
+        }
+        match features.iter_mut().rev().find(|r| r.id == *id) {
+            Some(FeatureResult {
+                status: FeatureStatus::Ok { outputs: o, .. },
+                ..
+            }) if o.contains_key(slot) => {
+                o.insert(slot.clone(), v.clone());
+            }
+            Some(FeatureResult {
+                status: FeatureStatus::Suppressed,
+                ..
+            }) if slot == "body" => at = bodies.heir_of(*id),
+            _ => {}
         }
     }
 }
@@ -974,6 +1008,7 @@ fn finish(
     entry: &crate::FeatureEntry,
     status: FeatureStatus,
     t: &Instant,
+    bodies: &crate::BodyTable,
     outputs: &mut HashMap<FeatureId, Outputs>,
     features: &mut Vec<FeatureResult>,
 ) {
@@ -983,7 +1018,7 @@ fn finish(
     // 入力が変わっていれば鍵が合わず使われない
     if let FeatureStatus::Ok { outputs: out, .. } = &status {
         outputs.insert(entry.id, out.clone());
-        relocate(out, outputs, features);
+        relocate(entry.id, out, bodies, outputs, features);
     }
     features.push(FeatureResult {
         id: entry.id,
@@ -1128,7 +1163,7 @@ fn run_jobs(
         log_status(entry, &status, ms);
         if let FeatureStatus::Ok { outputs: out, .. } = &status {
             outputs.insert(job.id, out.clone());
-            relocate(out, outputs, features);
+            relocate(job.id, out, bodies, outputs, features);
         }
         features[job.slot].status = status;
     }

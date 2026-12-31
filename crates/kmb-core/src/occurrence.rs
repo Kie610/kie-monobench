@@ -12,7 +12,7 @@
 use crate::bodies::{BodyId, BodyState, BodyTable};
 use crate::feature::{InputRef, Outputs};
 use crate::kernel::{IDENTITY, Matrix4, mat_mul, rigid_inverse};
-use crate::recompute::{FeatureResult, FeatureStatus, MOVED};
+use crate::recompute::{FeatureResult, FeatureStatus, MOVED, write_back};
 use crate::{DocumentData, FeatureId, Kernel, Registry, ShapeHandle, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -321,14 +321,7 @@ impl Placing {
                 }
             };
             made.insert(h);
-            if let Some(o) = outputs.get_mut(&tip.0) {
-                o.insert(tip.1.clone(), Value::Shape(h));
-            }
-            if let Some(r) = features.iter_mut().rev().find(|r| r.id == tip.0)
-                && let FeatureStatus::Ok { outputs: o, .. } = &mut r.status
-            {
-                o.insert(tip.1.clone(), Value::Shape(h));
-            }
+            write_back(&tip, &Value::Shape(h), bodies, outputs, features);
             if let Some(by) = merged
                 && let Some(r) = features.iter_mut().find(|r| r.id == occ.root)
                 && let FeatureStatus::Ok { outputs: o, .. } = &mut r.status
