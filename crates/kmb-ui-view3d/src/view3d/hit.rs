@@ -245,8 +245,173 @@ pub const DASH_OFF: f32 = 3.0;
 /// 辺を拾う、画面の上の距離(点)。
 pub const EDGE_PX: f32 = 8.0;
 
+/// 画面でこの差(点)までは、マウスから同じ近さと見る(重なって見える物は手前を選ぶ)。
+const SAME_PX: f32 = 1.0;
+
+/// 奥行きの差がこれ(mm)までは、同じ奥行きと見る(角で出会う辺の丸めの差)。
+const SAME_DEPTH: f32 = 0.01;
+
+/// 隠れているかを見る時に許す、画面の点の割合(視線の丸めと、細かい段の縁の分)。
+const COVER_PX: f32 = 0.25;
+
+/// マウスの近くにある点・辺の候補。
+pub struct Near<T> {
+    /// マウスからの画面の距離(点)
+    pub distance: f32,
+    /// 候補の、マウスにいちばん近い空間の点
+    pub at: [f32; 3],
+    /// `at` が本当の形からずれている量の上限(mm。折れ線で近似した辺だけ 0 でない)
+    pub slack: f32,
+    pub item: T,
+}
+
+/// 候補 `near` から選ぶ 1 つ。手前の面に隠れた物は除き(`see_through` なら除かない)、マウスに
+/// いちばん近い物を選ぶ。[`SAME_PX`] までの差は同じ近さと見て、手前の物を選ぶ。
+/// 頂点・辺・測る点を選ぶ道は、どれもここを通る。
+pub fn choose<T>(
+    scene: &Scene,
+    cam: &Camera,
+    rect: Rect,
+    mut near: Vec<Near<T>>,
+    see_through: bool,
+) -> Option<T> {
+    near.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    let mut best: Option<(f32, f32, T)> = None;
+    for n in near {
+        // 近い順なので、いちばん近い見えている物から離れたら終わり
+        if best.as_ref().is_some_and(|b| n.distance > b.0 + SAME_PX) {
+            break;
+        }
+        if !see_through && covered(scene, cam, rect, n.at, n.slack, 0.0) {
+            continue;
+        }
+        let depth = cam.project(n.at, rect).1;
+        best = Some(match best {
+            Some((first, front, item)) if depth <= front + SAME_DEPTH => (first, front, item),
+            Some((first, ..)) => (first, depth, n.item),
+            None => (n.distance, depth, n.item),
+        });
+    }
+    best.map(|b| b.2)
+}
+
+/// 空間の点 `p` が手前の面に隠れているか。
+///
+/// `p` を通る視線が `p` より手前で当たる三角形ごとに、その平面から `p` までの距離を見る。視線に沿った
+/// 奥行きの差でなく平面からの距離で比べるので、`p` を縁に持つ面は、どれだけ斜めから見ても `p` を隠さない。
+/// 許す距離は、網の粗さと `slack` と画面の点のわずかな割合だけで、設計の大きさに依らない。
+///
+/// `around`(画面の点)が 0 でなければ、そのぶん上下左右にずらした視線でも見る。手前の物の輪郭と重なって
+/// 見える奥の縁も隠れていると見る(ずらした分だけ、許す距離も広げる)。
+pub(super) fn covered(
+    scene: &Scene,
+    cam: &Camera,
+    rect: Rect,
+    p: [f32; 3],
+    slack: f32,
+    around: f32,
+) -> bool {
+    let (at, depth) = cam.project(p, rect);
+    let (_, _, e) = cam.basis();
+    let near = cam.near_limit(rect);
+    // `p` の奥行きでの、画面の 1 点の長さ(mm)
+    let unit = match cam.distance(rect) {
+        Some(dist) => (dist - depth).max(0.0) / dist / cam.zoom,
+        None => 1.0 / cam.zoom,
+    };
+    let base = 2.0 * scene.tolerance() as f32 + slack;
+    let hits = |offset: Vec2| {
+        let allow = base + (COVER_PX + offset.length()) * unit;
+        let (o, d) = cam.ray(at + offset, rect);
+        let (o, t_min) = match cam.eye_position(rect) {
+            Some(eye) => (eye, 0.0),
+            None => (o, f32::NEG_INFINITY),
+        };
+        scene.bodies.iter().any(|b| {
+            let mut hidden = false;
+            b.ray(o, d, t_min, |t, along| {
+                if hidden {
+                    return;
+                }
+                let h = [0, 1, 2].map(|i| o[i] + d[i] * along);
+                let z = dot(sub(h, cam.target), e);
+                let tri = &b.mesh.triangles[t as usize];
+                if z <= depth
+                    || near.is_some_and(|zmax| z > zmax)
+                    || !section_hit_allowed(scene.section, b, tri, h, d)
+                {
+                    return;
+                }
+                let [a, q, c] = tri.map(|i| b.mesh.positions[i as usize]);
+                let n = cross(sub(q, a), sub(c, a));
+                let len = dot(n, n).sqrt();
+                hidden = len > 0.0 && dot(n, sub(p, h)).abs() > allow * len;
+            });
+            hidden
+        })
+    };
+    hits(Vec2::ZERO)
+        || (around > 0.0
+            && [
+                Vec2::new(around, 0.0),
+                Vec2::new(-around, 0.0),
+                Vec2::new(0.0, around),
+                Vec2::new(0.0, -around),
+            ]
+            .into_iter()
+            .any(hits))
+}
+
+/// 線分 `p`〜`q` の、画面の点 `pos` にいちばん近い所(画面の距離と空間の点)。画面で点にしか見えない
+/// 線分(真上から見た縦の辺)は、手前の端。
+fn nearest_on_segment(
+    cam: &Camera,
+    rect: Rect,
+    pos: Pos2,
+    p: [f32; 3],
+    q: [f32; 3],
+) -> Option<(f32, [f32; 3])> {
+    let (p, q) = cam.clip_segment(p, q, rect)?;
+    let (a, da) = cam.project(p, rect);
+    let (b, db) = cam.project(q, rect);
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 < SAME_PX * SAME_PX {
+        return Some(if da >= db {
+            (a.distance(pos), p)
+        } else {
+            (b.distance(pos), q)
+        });
+    }
+    let t = ((pos - a).dot(ab) / len2).clamp(0.0, 1.0);
+    let at = a + ab * t;
+    let depth = cam.depth_at(rect, &[1.0 - t, t], &[da, db]);
+    Some((at.distance(pos), cam.unproject(at, depth, rect)))
+}
+
+/// 折れ線 `line` の `i` 番目の区間が、元の曲線からずれている量の見積もり(mm)。隣の区間との
+/// 曲がりの角 θ と長さ L から、弧と弦の隙間 L・θ/8 で見る。
+fn chord_gap(line: &[[f64; 3]], i: usize) -> f32 {
+    use kmb_core::kernel::{dot, sub};
+    let dir = |k: usize| sub(line[k + 1], line[k]);
+    let d = dir(i);
+    let len = dot(d, d).sqrt();
+    let turn = |k: usize| {
+        let o = dir(k);
+        let l = dot(o, o).sqrt();
+        if l * len > 0.0 {
+            (dot(o, d) / (l * len)).clamp(-1.0, 1.0).acos()
+        } else {
+            0.0
+        }
+    };
+    let before = if i > 0 { turn(i - 1) } else { 0.0 };
+    let after = if i + 2 < line.len() { turn(i + 1) } else { 0.0 };
+    (len * before.max(after) / 8.0) as f32
+}
+
 /// 画面上の点のいちばん近くにある、見えている辺(`edges` はボディごとの辺)。
-/// 手前の面に隠れた辺は拾わない(辺のいちばん近い点で、面の箱の木を引いた手前の面より奥なら隠れている)。
+/// 手前の面に隠れた辺は拾わない(辺のいちばん近い点で見る)。同じ所に重なって見える辺は手前を拾う。
 /// `see_through` が真(線だけの表示)なら、隠れた辺も拾う。隠したボディの辺は拾わない。
 /// 辺を拾う道はこれ 1 本(GPU の有無で拾う辺が変わらない。2026-10-24 Kie)。
 pub fn edge_at(
@@ -270,11 +435,8 @@ pub(super) fn edge_near(
     edges: &[(FeatureId, Vec<kmb_core::EdgeInfo>)],
     see_through: bool,
 ) -> Option<kmb_core::EdgePick> {
-    let size = sub(scene.max, scene.min);
-    let eps = 0.01 * dot(size, size).sqrt().max(1.0);
     let f32s = |p: [f64; 3]| p.map(|v| v as f32);
-    // 近い区間ごとに(画面の距離、辺の上のいちばん近い点、その近さ、辺)
-    let mut near: Vec<(f32, Pos2, f32, &FeatureId, &kmb_core::EdgeInfo)> = Vec::new();
+    let mut near: Vec<Near<(&FeatureId, &kmb_core::EdgeInfo)>> = Vec::new();
     for (feature, list) in edges {
         if !scene.bodies.iter().any(|b| b.feature == *feature) {
             continue;
@@ -287,45 +449,29 @@ pub(super) fn edge_near(
             {
                 continue;
             }
-            for w in edge_polyline(e).windows(2) {
-                let Some((p, q)) = clip_section_segment(scene.section, f32s(w[0]), f32s(w[1]))
+            let line = edge_polyline(e);
+            for (i, w) in line.windows(2).enumerate() {
+                let Some((distance, at)) =
+                    clip_section_segment(scene.section, f32s(w[0]), f32s(w[1]))
+                        .and_then(|(p, q)| nearest_on_segment(cam, rect, pos, p, q))
                 else {
                     continue;
                 };
-                let Some((p, q)) = cam.clip_segment(p, q, rect) else {
-                    continue;
-                };
-                let (a, da) = cam.project(p, rect);
-                let (b, db) = cam.project(q, rect);
-                let ab = b - a;
-                let len2 = ab.length_sq();
-                let t = if len2 < 1e-6 {
-                    0.0
-                } else {
-                    ((pos - a).dot(ab) / len2).clamp(0.0, 1.0)
-                };
-                let at = a + ab * t;
-                let d = at.distance(pos);
-                if d < EDGE_PX {
-                    let depth = cam.depth_at(rect, &[1.0 - t, t], &[da, db]);
-                    near.push((d, at, depth, feature, e));
+                if distance < EDGE_PX {
+                    near.push(Near {
+                        distance,
+                        at,
+                        slack: chord_gap(&line, i),
+                        item: (feature, e),
+                    });
                 }
             }
         }
     }
-    near.sort_by(|x, y| x.0.total_cmp(&y.0));
-    // 近い順に、辺の上のその点で手前の面より奥でない物を拾う
-    near.into_iter()
-        .find(|&(_, at, depth, _, _)| {
-            see_through
-                || picks_at(scene, cam, rect, at)
-                    .first()
-                    .is_none_or(|(_, hit)| depth >= cam.project(*hit, rect).1 - eps)
-        })
-        .map(|(_, _, _, feature, e)| kmb_core::EdgePick {
-            feature: *feature,
-            faces: e.faces.clone(),
-        })
+    choose(scene, cam, rect, near, see_through).map(|(feature, e)| kmb_core::EdgePick {
+        feature: *feature,
+        faces: e.faces.clone(),
+    })
 }
 
 /// 辺を包む球(真ん中と半径)。曲がった辺は折れ線の点を包む。
@@ -383,24 +529,9 @@ pub(super) fn measure_near(
     see_through: bool,
 ) -> Option<kmb_measure::Target> {
     use kmb_measure::{Target, fit_circle};
-    let size = sub(scene.max, scene.min);
-    let eps = 0.01 * dot(size, size).sqrt().max(1.0);
-    // 画面の点 `q` にある、いちばん手前の面の近さ
-    let front_at = |q: Pos2| {
-        picks_at(scene, cam, rect, q)
-            .first()
-            .map(|(_, at)| cam.project(*at, rect).1)
-    };
-    let visible = |p: [f32; 3]| {
-        if see_through {
-            return true;
-        }
-        let (q, d) = cam.project(p, rect);
-        front_at(q).is_none_or(|f| d >= f - eps)
-    };
     let f64s = |p: [f32; 3]| p.map(|v| v as f64);
     // 点の候補: 稜線の両端と、円・円弧の稜線の中心
-    let mut points: Vec<(f32, Target, [f32; 3])> = Vec::new();
+    let mut points: Vec<Near<Target>> = Vec::new();
     for b in &scene.bodies {
         for (i, line) in b.mesh.edges.iter().enumerate() {
             let mut ends = vec![line[0], line[line.len() - 1]];
@@ -410,14 +541,15 @@ pub(super) fn measure_near(
                     let at = c.center.map(|v| v as f32);
                     let d = cam.project(at, rect).0.distance(pos);
                     if d < POINT_PX {
-                        points.push((
-                            d,
-                            Target::Center {
+                        points.push(Near {
+                            distance: d,
+                            at,
+                            slack: 0.0,
+                            item: Target::Center {
                                 feature: b.feature,
                                 edge: i,
                             },
-                            at,
-                        ));
+                        });
                     }
                 }
                 if pts.first() == pts.last() {
@@ -427,56 +559,44 @@ pub(super) fn measure_near(
             for at in ends {
                 let d = cam.project(at, rect).0.distance(pos);
                 if d < POINT_PX {
-                    points.push((
-                        d,
-                        Target::Vertex {
+                    points.push(Near {
+                        distance: d,
+                        at,
+                        slack: 0.0,
+                        item: Target::Vertex {
                             feature: b.feature,
                             at: f64s(at),
                         },
-                        at,
-                    ));
+                    });
                 }
             }
         }
     }
-    points.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((_, t, _)) = points.into_iter().find(|(_, _, at)| visible(*at)) {
+    if let Some(t) = choose(scene, cam, rect, points, see_through) {
         return Some(t);
     }
-    // 辺の候補: 稜線の近く(手前の面に隠れていないもの)
-    let front = if see_through { None } else { front_at(pos) };
-    let mut best: Option<(f32, Target)> = None;
+    // 辺の候補: 稜線の近く
+    let mut lines: Vec<Near<Target>> = Vec::new();
     for b in &scene.bodies {
         for (i, line) in b.mesh.edges.iter().enumerate() {
             for w in line.windows(2) {
-                let Some((p, q)) = cam.clip_segment(w[0], w[1], rect) else {
-                    continue;
-                };
-                let (a, da) = cam.project(p, rect);
-                let (c, dc) = cam.project(q, rect);
-                let ac = c - a;
-                let l2 = ac.length_sq();
-                let t = if l2 < 1e-6 {
-                    0.0
-                } else {
-                    ((pos - a).dot(ac) / l2).clamp(0.0, 1.0)
-                };
-                let d = (a + ac * t).distance(pos);
-                let depth = cam.depth_at(rect, &[1.0 - t, t], &[da, dc]);
-                let hidden = front.is_some_and(|f| depth < f - eps);
-                if d < EDGE_PX && !hidden && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
-                    best = Some((
-                        d,
-                        Target::Edge {
+                if let Some((distance, at)) = nearest_on_segment(cam, rect, pos, w[0], w[1])
+                    && distance < EDGE_PX
+                {
+                    lines.push(Near {
+                        distance,
+                        at,
+                        slack: 0.0,
+                        item: Target::Edge {
                             feature: b.feature,
                             edge: i,
                         },
-                    ));
+                    });
                 }
             }
         }
     }
-    if let Some((_, t)) = best {
+    if let Some(t) = choose(scene, cam, rect, lines, see_through) {
         return Some(t);
     }
     pick_at(scene, cam, rect, pos).map(Target::Face)
@@ -568,6 +688,88 @@ pub fn picks_in(scene: &Scene, cam: &Camera, rect: Rect, area: &Area, crossing: 
         .filter(|(_, touches, outside)| if crossing { *touches } else { !*outside })
         .map(|f| f.0)
         .collect()
+}
+
+/// 範囲で点・辺を選ぶ時に、手前の物の輪郭と重なったと見る画面の距離(点)。
+const AREA_AROUND: f32 = SAME_PX;
+
+/// 範囲で選ぶ時に、辺が見えているかを確かめる点の数。
+const EDGE_SAMPLES: usize = 16;
+
+/// 辺 `e` を範囲で選ぶか。`crossing` なら範囲にかかった辺、そうでなければ全部入った辺。
+/// `see_through` でなければ、範囲の中に見えている所の無い辺は選ばない。
+pub fn edge_in(
+    scene: &Scene,
+    cam: &Camera,
+    rect: Rect,
+    e: &kmb_core::EdgeInfo,
+    area: &Area,
+    crossing: bool,
+    see_through: bool,
+) -> bool {
+    let line = edge_polyline(e);
+    let on_screen: Vec<Pos2> = line
+        .iter()
+        .map(|p| cam.project(p.map(|c| c as f32), rect).0)
+        .collect();
+    let taken = if crossing {
+        area.polyline_touches(&on_screen)
+    } else {
+        area.contains_all(&on_screen)
+    };
+    if !taken || see_through {
+        return taken;
+    }
+    let samples = along(&line, EDGE_SAMPLES);
+    let inside: Vec<_> = samples
+        .iter()
+        .filter(|(p, _)| area.contains(cam.project(*p, rect).0))
+        .collect();
+    // 範囲がどの点も含まないほど細くかかった辺は、辺の全体で見る
+    let seen = |(p, gap): &([f32; 3], f32)| !covered(scene, cam, rect, *p, *gap, AREA_AROUND);
+    if inside.is_empty() {
+        samples.iter().any(seen)
+    } else {
+        inside.into_iter().any(seen)
+    }
+}
+
+/// 折れ線を等しい長さに分ける `n` 個の点と、そこでの弦と弧の隙間。両端は入れない(隠れた辺も、
+/// 見えている角につながる端だけは見えている)。
+fn along(line: &[[f64; 3]], n: usize) -> Vec<([f32; 3], f32)> {
+    use kmb_core::kernel::{add, dot, scale, sub};
+    let lens: Vec<f64> = line
+        .windows(2)
+        .map(|w| dot(sub(w[1], w[0]), sub(w[1], w[0])).sqrt())
+        .collect();
+    let total: f64 = lens.iter().sum();
+    let mut out = Vec::with_capacity(n);
+    let (mut i, mut start) = (0, 0.0);
+    for k in 1..=n {
+        let s = total * k as f64 / (n + 1) as f64;
+        while i + 1 < lens.len() && s > start + lens[i] {
+            start += lens[i];
+            i += 1;
+        }
+        let Some(len) = lens.get(i) else { break };
+        let t = if *len > 0.0 { (s - start) / len } else { 0.0 };
+        let p = add(line[i], scale(sub(line[i + 1], line[i]), t));
+        out.push((p.map(|v| v as f32), chord_gap(line, i)));
+    }
+    out
+}
+
+/// 点 `p`(頂点)を範囲で選ぶか。`see_through` でなければ、手前の面に隠れた点は選ばない。
+pub fn point_in(
+    scene: &Scene,
+    cam: &Camera,
+    rect: Rect,
+    p: [f32; 3],
+    area: &Area,
+    see_through: bool,
+) -> bool {
+    area.contains(cam.project(p, rect).0)
+        && (see_through || !covered(scene, cam, rect, p, 0.0, AREA_AROUND))
 }
 
 /// 範囲で選ぶボディ(U30)。`crossing` なら範囲にかかったボディ、そうでなければ見えている所が全部

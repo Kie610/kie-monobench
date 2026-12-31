@@ -207,41 +207,34 @@ impl Workspace {
             .map(|x| x.at)
     }
 
-    /// 画面上の点 `pos` のいちばん近くの、見えている頂点。
+    /// 画面上の点 `pos` のいちばん近くの、見えている頂点(重なって見える角は手前)。
     pub(crate) fn vertex_hit(&mut self, rect: Rect, pos: Pos2) -> Option<VertexPick> {
         self.scene_edges();
         let see_through = !self.win.layout.shading.faces();
-        let front = if see_through {
-            None
-        } else {
-            view3d::picks_at(&self.cur.scene, &self.cur.camera, rect, pos)
-                .first()
-                .map(|(_, at)| self.cur.camera.project(*at, rect).1)
-        };
-        let (lo, hi) = self.cur.scene.bounds();
-        let size = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f32, f32::max);
-        let eps = 0.01 * size.max(1.0);
-        let mut best: Option<(f32, VertexPick)> = None;
+        let mut near = Vec::new();
         for (feature, list) in &self.cur.vertex_cache {
             if !self.cur.scene.bodies.iter().any(|b| b.feature == *feature) {
                 continue;
             }
             for v in list {
-                let (p, depth) = self.cur.camera.project(v.at.map(|c| c as f32), rect);
-                let d = p.distance(pos);
-                let hidden = front.is_some_and(|f| depth < f - eps);
-                if d < VERTEX_PX && !hidden && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
-                    best = Some((
-                        d,
-                        VertexPick {
-                            feature: *feature,
-                            vertex: v.name.clone(),
-                        },
-                    ));
+                let at = v.at.map(|c| c as f32);
+                let distance = self.cur.camera.project(at, rect).0.distance(pos);
+                if distance < VERTEX_PX {
+                    near.push(view3d::Near {
+                        distance,
+                        at,
+                        slack: 0.0,
+                        item: (feature, v),
+                    });
                 }
             }
         }
-        best.map(|b| b.1)
+        view3d::choose(&self.cur.scene, &self.cur.camera, rect, near, see_through).map(
+            |(feature, v)| VertexPick {
+                feature: *feature,
+                vertex: v.name.clone(),
+            },
+        )
     }
 
     /// 画面上の点 `pos` の物。選べる種類のうち、頂点 → 辺 → 面の順に拾う。
