@@ -286,6 +286,7 @@ fn fin_with_hole(gap: f64) -> Document {
                 edges: vec![[format!("f{}:end", plate.0), format!("f{}:side:e7", fin.0)]],
                 faces: vec![],
                 arcs: false,
+                ..Default::default()
             },
             "2 mm",
             false,
@@ -642,6 +643,7 @@ fn the_top_edge_of_a_cylinder_can_be_rounded_and_chamfered() {
             edges: vec![],
             faces: vec![format!("f{}:end", cyl.0)],
             arcs: true,
+            ..Default::default()
         };
         if round {
             b.feature(

@@ -859,6 +859,7 @@ fn a_design_feature_added_after_the_setup_is_flagged_on_the_setup() {
                 .collect(),
             faces: vec![],
             arcs: false,
+            ..Default::default()
         },
         "2 mm",
         false,

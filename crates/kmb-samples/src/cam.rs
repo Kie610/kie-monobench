@@ -86,6 +86,7 @@ fn build(three_d: bool) -> ReferenceCam {
                     edges: vec![],
                     faces: vec![format!("f{p}:end")],
                     arcs: false,
+                    ..Default::default()
                 },
                 "1 mm",
                 false,
@@ -106,6 +107,7 @@ fn build(three_d: bool) -> ReferenceCam {
                         .collect(),
                     faces: vec![],
                     arcs: false,
+                    ..Default::default()
                 },
                 "2 mm",
                 false,

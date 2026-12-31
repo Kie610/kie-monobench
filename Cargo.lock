@@ -2382,6 +2382,7 @@ dependencies = [
  "kmb-cam-setup",
  "kmb-cam-tool",
  "kmb-config",
+ "kmb-contract",
  "kmb-core",
  "kmb-drawing",
  "kmb-fea",

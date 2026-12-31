@@ -334,6 +334,7 @@ fn chamfering_a_pin_in_a_hole_leaves_the_hole_wall() {
         edges: vec![],
         faces: vec![format!("f{}:end", pin.0)],
         arcs: true,
+        ..Default::default()
     };
     let mut doc = b.finish("ピンの面取り");
     let v0 = volumes(&mut doc, &k);

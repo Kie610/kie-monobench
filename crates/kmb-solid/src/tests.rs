@@ -1095,6 +1095,7 @@ pub(crate) fn keyhole(w: f64, edges: &[[&str; 2]]) -> Document {
                     edges: edges.iter().map(|[a, c]| [name(a), name(c)]).collect(),
                     faces: vec![],
                     arcs: false,
+                    ..Default::default()
                 },
                 "2 mm",
                 false,

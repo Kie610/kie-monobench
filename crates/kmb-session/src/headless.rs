@@ -849,6 +849,7 @@ impl Headless {
                 .map(|f| f.id)
                 .filter(|id| !ids.contains(id)),
         );
+        self.remember_picks(depth, &touched);
         let cx = self.context(None, None, &Json::Null);
         // 作る途中に目を自分で替えた物は、もう出し直さない
         let mut mine = self
@@ -925,6 +926,42 @@ impl Headless {
                 self.doc.squash_since(depth, &label);
             }
             Err(e) => log::warn!("ボディの名前を残せない: {e}"),
+        }
+    }
+
+    /// 足した機能と直した機能 `touched` のデータに、選んだ物を後で見分けるための印を書き足す
+    /// ([`kmb_core::Descriptor::remember`])。選んだのは変更の前に計算した形なので、今の結果の形で見る。
+    /// `depth` より後の変更と同じ取り消し単位にする。
+    fn remember_picks(&mut self, depth: usize, touched: &[FeatureId]) {
+        let body = |id: FeatureId| match self.report.feature(id) {
+            Some(kmb_core::FeatureStatus::Ok { outputs, .. }) => match outputs.get("body") {
+                Some(kmb_core::Value::Shape(h)) => Some(*h),
+                _ => None,
+            },
+            _ => None,
+        };
+        let kernel = &**self.kernel();
+        let ops: Vec<Op> = touched
+            .iter()
+            .filter_map(|id| self.doc.data().feature(*id))
+            .filter_map(|f| {
+                let write = self.modules.registry.descriptor(&f.type_id)?.remember?;
+                let mut data = f.data.clone();
+                (write.0)(&mut data, kernel, &body);
+                (data != f.data).then_some(Op::SetFeatureData { id: f.id, data })
+            })
+            .collect();
+        if ops.is_empty() {
+            return;
+        }
+        let Some(label) = self.doc.undo_labels().last().map(|l| l.to_string()) else {
+            return;
+        };
+        match self.doc.apply(Transaction::new(label.clone(), ops)) {
+            Ok(()) => {
+                self.doc.squash_since(depth, &label);
+            }
+            Err(e) => log::warn!("選んだ物の印を書けない: {e}"),
         }
     }
 
