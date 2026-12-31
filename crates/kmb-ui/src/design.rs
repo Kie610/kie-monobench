@@ -64,6 +64,8 @@ mod param_validation_tests;
 #[cfg(test)]
 mod param_views_tests;
 #[cfg(test)]
+mod pick_depth_tests;
+#[cfg(test)]
 mod pick_tests;
 #[cfg(test)]
 mod polish_tests;

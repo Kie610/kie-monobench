@@ -90,8 +90,9 @@ impl Workspace {
             }
         }
         // 範囲(四角の窓か自由な形): 面を選べれば面、無ければ辺、無ければ頂点。左から右へ囲むと
-        // 全部入った物、右から左へ囲むとかかった物(U30)
+        // 全部入った物、右から左へ囲むとかかった物(U30)。面を塗る表示では、手前の面に隠れた辺と頂点は入れない
         let crossing = ev.crossing;
+        let see_through = !self.win.layout.shading.faces();
         if !f.body && !f.face_on() && f.edge_on() {
             if let Some(area) = &ev.boxed {
                 if !m.shift {
@@ -105,15 +106,8 @@ impl Workspace {
                     .iter()
                     .flat_map(|(f, l)| l.iter().map(move |e| (*f, e)))
                     .filter(|(_, e)| {
-                        let line: Vec<egui::Pos2> = view3d::edge_polyline(e)
-                            .iter()
-                            .map(|p| self.cur.camera.project(p.map(|c| c as f32), rect).0)
-                            .collect();
-                        if crossing {
-                            area.polyline_touches(&line)
-                        } else {
-                            area.contains_all(&line)
-                        }
+                        let (scene, cam) = (&self.cur.scene, &self.cur.camera);
+                        view3d::edge_in(scene, cam, rect, e, area, crossing, see_through)
                     })
                     .map(|(feature, e)| kmb_core::EdgePick {
                         feature,
@@ -141,7 +135,15 @@ impl Workspace {
                     .iter()
                     .flat_map(|(f, l)| l.iter().map(move |v| (*f, v)))
                     .filter(|(_, v)| {
-                        area.contains(self.cur.camera.project(v.at.map(|c| c as f32), rect).0)
+                        let (scene, cam) = (&self.cur.scene, &self.cur.camera);
+                        view3d::point_in(
+                            scene,
+                            cam,
+                            rect,
+                            v.at.map(|c| c as f32),
+                            area,
+                            see_through,
+                        )
                     })
                     .map(|(feature, v)| kmb_core::VertexPick {
                         feature,

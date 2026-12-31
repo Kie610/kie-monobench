@@ -163,7 +163,7 @@ fn pick_speed() {
 }
 
 /// 真上から見ると、貫通穴の上と下の縁は画面の上で重なる。隠れた下の面の辺は拾わず手前の縁を拾う
-/// (前の CPU の拾い方は、先に見つけた方を拾うので下の縁を拾うことがあった)。線だけの表示では拾える。
+/// 線だけの表示でも、重なる所は手前の縁を拾い、少し回して離れて見えれば下の縁も拾える。
 #[test]
 fn edges_hidden_below_are_not_picked_from_above() {
     let part = kmb_samples::reference_part();
@@ -175,6 +175,8 @@ fn edges_hidden_below_are_not_picked_from_above() {
     cam.fit(&ws.cur.scene, rect);
     cam.set_view(-90.0, 90.0);
     let bottom = |e: &kmb_core::EdgePick| e.faces.contains(&plate_bottom);
+    let mut turned = cam;
+    turned.set_view(-60.0, 40.0);
     let (mut found, mut through) = (0, 0);
     for (_, list) in &edges {
         for e in list {
@@ -187,12 +189,15 @@ fn edges_hidden_below_are_not_picked_from_above() {
                 );
                 found += usize::from(got.is_some());
                 let seen = view3d::edge_at(&ws.cur.scene, &cam, rect, p, &edges, true);
+                assert!(!seen.as_ref().is_some_and(bottom), "重なる所は手前");
+                let p = turned.project(q.map(|v| v as f32), rect).0;
+                let seen = view3d::edge_at(&ws.cur.scene, &turned, rect, p, &edges, true);
                 through += usize::from(seen.as_ref().is_some_and(bottom));
             }
         }
     }
     assert!(found > 0, "上の面の辺は拾える");
-    assert!(through > 0, "線だけの表示では下の面の辺も拾える");
+    assert!(through > 0, "線だけの表示では、回せば下の面の辺も拾える");
 }
 
 /// 速さを測る重い部品(200 × 200 mm の板に 20 × 20 個の貫通穴)を書く:
@@ -289,5 +294,15 @@ fn edge_pick_speed() {
                 cam.pitch.to_degrees()
             );
         }
+        // 全部を囲んで離した時に、入る辺を決める 1 回
+        let area = view3d::Area::from(rect);
+        let t = Instant::now();
+        let taken = edges
+            .iter()
+            .flat_map(|(_, l)| l)
+            .filter(|e| view3d::edge_in(&ws.cur.scene, &cam, rect, e, &area, true, false))
+            .count();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("囲み: {taken} 本が入る、{ms:.1} ms");
     }
 }
