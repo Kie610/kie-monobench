@@ -500,6 +500,12 @@ pub fn measured_values(sketch: &Sketch, sol: &Solution) -> HashMap<ConstraintId,
         .constraints
         .iter()
         .filter(|c| c.kind.value().is_some() && !c.reference)
-        .filter_map(|c| Some((c.id, measure(sketch, sol, &c.kind)?)))
+        .filter_map(|c| {
+            let v = measure(sketch, sol, &c.kind)?;
+            Some((
+                c.id,
+                sol.angles.get(&c.id).copied().unwrap_or(c.read_angle(v)),
+            ))
+        })
         .collect()
 }

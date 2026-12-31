@@ -382,6 +382,11 @@ impl Sketch {
     /// 寸法 `name` の式を `expr` にしたスケッチ(その名前の形を決める寸法が無ければ `None`)。
     pub fn with_dim_value(&self, name: &str, expr: &str) -> Option<Sketch> {
         let mut s = self.clone();
+        // 直す前の値が計算できれば、角度がどの値で合っていたかを控える(パラメータを使う寸法があると
+        // ここでは値が分からない)
+        if let Ok(old) = crate::dimension_values(self, &|_| None) {
+            s.remember_angles(self, &old, &old);
+        }
         set_dim_value(&s.dim_names, &mut s.constraints, name, expr).then_some(s)
     }
 

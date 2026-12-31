@@ -99,6 +99,13 @@ pub struct Solution {
     /// 値が 180° を越え、線がその向きにある角度の寸法([`crate::Constraint::beyond_half`])
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub beyond_half: BTreeSet<ConstraintId>,
+    /// 満たしている角度の寸法の値(rad。[`crate::Constraint::solved_angle`])
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub angles: BTreeMap<ConstraintId, f64>,
+    /// 寸法を満たすと裏返る、円弧に接してつながる線。ある時の位置は寸法が変わる前のままで、状態は
+    /// [`SolveStatus::Inconsistent`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<EntityId>,
 }
 
 /// 全体と、自由な要素ごとの自由度。要素が同じ動きを分け合うので、各要素の数は加算できない。
@@ -190,6 +197,13 @@ pub fn inconsistency_reason(sketch: &Sketch, sol: &Solution) -> Option<String> {
             .join("、");
         format!("満たせない拘束 {}件: {kinds}", conflicting.len())
     };
+    if !sol.folded.is_empty() {
+        let lines = sol.folded.iter().map(ToString::to_string);
+        text.push_str(&format!(
+            "。円弧につながる線 {} が裏返る大きさです。変えた寸法か、丸みの半径を直してください",
+            lines.collect::<Vec<_>>().join(", ")
+        ));
+    }
     if let Some(why) = &sol.offset_fault {
         text.push_str(&format!("。{why}"));
     }
@@ -620,6 +634,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
     let mut contacts = ContactState::default();
     let mut part_rows = Vec::new();
     let mut beyond_half = BTreeSet::new();
+    let mut angles = BTreeMap::new();
     let mut ids = BTreeSet::new();
     // 円周上に乗せた点と、その円・円弧(接線の拘束が、線分のその端で接するかを見る)
     let on_circle: BTreeSet<(EntityId, EntityId)> = sketch
@@ -894,15 +909,31 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
                 const EDGE: f64 = 1e-3;
                 let v = value()?;
                 let t0 = turn(p, q, r, s, &x0);
-                let round = c.beyond_half || v > PI + EDGE;
-                let mut m0 = t0.rem_euclid(if round { TAU } else { PI });
-                // 同じ 2 本の線は、半周ずれた角度とも測れる。その測り方で値に合っていれば動かさない
-                // (測った値が 0 と π の境目にある時も同じ)
-                for m in [m0 - PI, m0 + PI] {
-                    if (v - m).abs() < EDGE && (v - m0).abs() > EDGE {
-                        m0 = m;
+                // 保存されている位置を解いた時の値。位置と合わなければ(線を描き直した時など)使わない
+                let near = |a: f64, cycle: f64| (a + cycle / 2.0).rem_euclid(cycle) - cycle / 2.0;
+                let was = c.solved_angle.filter(|w| near(t0 - w, PI).abs() < EDGE);
+                let round = c.beyond_half || v.max(was.unwrap_or(v)) > PI + EDGE;
+                let cycle = if round { TAU } else { PI };
+                let mut m0 = t0.rem_euclid(cycle);
+                let changed = match was {
+                    Some(was) => {
+                        // 0 と 1 周の境目では、解いた時の値に近い方で測る
+                        m0 = was + near(t0 - was, cycle);
+                        (v - was).abs() > EDGE
+                    }
+                    // 180° を越えて解いた形が 180° より小さい値を持つなら、値が変わっている
+                    None => c.beyond_half && v < PI - EDGE,
+                };
+                // 同じ 2 本の線は、半周ずれた角度とも測れる。値が変わっていなければ、その測り方で値に
+                // 合っている形も動かさない(測った値が 0 と π の境目にある時も同じ)
+                if !changed {
+                    for m in [m0 - PI, m0 + PI] {
+                        if (v - m).abs() < EDGE && (v - m0).abs() > EDGE {
+                            m0 = m;
+                        }
                     }
                 }
+                angles.insert(c.id, v);
                 let target = t0 + (v - m0);
                 if v > PI - EDGE && wrap_pi(target - v).abs() < EDGE {
                     beyond_half.insert(c.id);
@@ -1171,6 +1202,7 @@ fn build(sketch: &Sketch, values: &HashMap<ConstraintId, f64>) -> Result<System,
         },
         part_rows,
         beyond_half,
+        angles,
     })
 }
 
@@ -1460,7 +1492,7 @@ fn solve_held(
     let opens = |z: &ZeroSpan| span(&sol.points, z.a, z.b).is_some_and(|d| d >= NO_DIRECTION_MM);
     if !closed.is_empty() && (failed(&sol) || closed.iter().any(opens)) {
         let opened = solve_as_drawn(&sketch.reopened(&closed, values), values)?;
-        if !failed(&opened) {
+        if !failed(&opened) || !opened.folded.is_empty() {
             return Ok(opened);
         }
     }
@@ -1502,7 +1534,15 @@ fn solve_as_drawn(
 ) -> Result<Solution, SketchError> {
     let mut sys = build(sketch, values)?;
     widen_long_arcs(&mut sys);
-    let (x, iterations) = crate::hold::solve_keeping_drawn(sketch, &mut sys);
+    let (x, iterations) = match crate::hold::solve_keeping_drawn(sketch, &mut sys) {
+        Ok(solved) => solved,
+        Err(folded) => {
+            // 裏返った形は渡さず、寸法が変わる前の形のまま、満たせない寸法を知らせる
+            let mut sol = finish(sketch, &sys, sys.x0.clone(), 0);
+            sol.folded = folded;
+            return Ok(sol);
+        }
+    };
     Ok(finish(sketch, &sys, x, iterations))
 }
 
@@ -1974,7 +2014,28 @@ fn finish(sketch: &Sketch, sys: &System, x: Vec<f64>, iterations: usize) -> Solu
         copies: BTreeMap::new(),
         offset_fault: None,
         beyond_half: sys.beyond_half.clone(),
+        angles: sys.angles.clone(),
+        folded: vec![],
     };
+    if !converged {
+        for (id, r) in eqs {
+            if let Some(id) = id
+                && r.eval(&x).abs() > RESIDUAL_OK
+            {
+                // 満たせなかった角度は、保存されている位置の印を変えない
+                sol.angles.remove(id);
+                if sketch
+                    .constraints
+                    .iter()
+                    .any(|c| c.id == *id && c.beyond_half)
+                {
+                    sol.beyond_half.insert(*id);
+                } else {
+                    sol.beyond_half.remove(id);
+                }
+            }
+        }
+    }
     sol.measured = sketch
         .constraints
         .iter()

@@ -143,43 +143,37 @@ impl Sketch {
     }
 }
 
-/// 全長の補助線を持つ長穴([`Sketch::add_overall_slot`])のうち、全長が両端の丸みの直径より短く、
-/// 両端が入れ替わって輪郭が交差した物の補助線。拘束の式は入れ替わった形でも成り立つので、
-/// 解けたかどうかでは分からない。
-fn crossed_slots(sketch: &Sketch, sol: &Solution) -> Vec<EntityId> {
-    let span = |a: EntityId, b: EntityId| {
-        let (p, q) = (sol.points.get(&a)?, sol.points.get(&b)?);
-        Some((q[0] - p[0]).hypot(q[1] - p[1]))
+/// 線 `line` が、全長の補助線を持つ長穴([`Sketch::add_overall_slot`])の辺か。両端の円弧に接していて、
+/// その円弧の中心が両方とも、円弧の上に端がある 1 本の線に乗っている。
+fn side_of_overall_slot(sketch: &Sketch, line: EntityId) -> bool {
+    let caps = |line: EntityId| {
+        sketch.constraints.iter().filter_map(move |c| match c.kind {
+            K::Tangent { line: l, circle } if l == line => Some(circle),
+            _ => None,
+        })
     };
     let has = |k: K| sketch.constraints.iter().any(|c| c.kind == k);
-    // 先の点 `tip` が乗る、中心が `line` の上にある円弧の半径
-    let cap = |tip: EntityId, line: EntityId| {
-        sketch.constraints.iter().find_map(|c| match c.kind {
-            K::PointOnCircle { point, circle } if point == tip => match sketch.entity(circle)? {
-                Entity::Arc { center, start, .. } => {
-                    let point = *center;
-                    has(K::PointOnLine { point, line }).then(|| span(point, *start))?
-                }
-                _ => None,
-            },
-            _ => None,
-        })
+    let spans = |circle: EntityId, line: EntityId, tips: [EntityId; 2]| {
+        let center = match sketch.entity(circle) {
+            Some(Entity::Arc { center, .. }) => *center,
+            _ => return false,
+        };
+        has(K::PointOnLine {
+            point: center,
+            line,
+        }) && tips
+            .into_iter()
+            .any(|point| has(K::PointOnCircle { point, circle }))
     };
-    let crossed = |line: EntityId, a: EntityId, b: EntityId| {
-        Some(span(a, b)? < cap(a, line)? + cap(b, line)? - COLLAPSE_MM)
-    };
-    sketch
-        .entities
-        .iter()
-        .filter_map(|e| match e {
-            Entity::Line { id, a, b, .. } => crossed(*id, *a, *b)?.then_some(*id),
-            _ => None,
+    caps(line).count() == 2
+        && sketch.entities.iter().any(|e| match e {
+            Entity::Line { id, a, b, .. } => caps(line).all(|c| spans(c, *id, [*a, *b])),
+            _ => false,
         })
-        .collect()
 }
 
-/// `after`(スケッチ `sketch` を解いた形)で初めて潰れた・飛んだ要素か、初めて輪郭が交差した
-/// 長穴があれば、その最初の物の理由。直す前の形 `old` のスケッチに無い要素は見ない。
+/// `after`(スケッチ `sketch` を解いた形)で初めて潰れた・飛んだ要素か、初めて
+/// 裏返った線があれば、その最初の物の理由。直す前の形 `old` のスケッチに無い要素は見ない。
 fn newly(
     (old_sketch, old): (&Sketch, &Solution),
     sketch: &Sketch,
@@ -192,18 +186,30 @@ fn newly(
     if let Some(id) = first(collapsed(sketch, after), collapsed(old_sketch, old)) {
         return Some(collapse_reason(sketch, id));
     }
-    first(crossed_slots(sketch, after), crossed_slots(old_sketch, old)).map(|_| {
+    let line = first(after.folded.clone(), old.folded.clone())?;
+    Some(if side_of_overall_slot(sketch, line) {
         message(
             "feature-sketch-refuse-short-slot",
             &[],
             "長穴の全長が幅より短くなるので付けません".into(),
         )
+    } else {
+        message(
+            "feature-sketch-refuse-fold",
+            &[("entity", line.to_string())],
+            format!("円弧につながる線 {line} が裏返る大きさなので付けません"),
+        )
     })
+}
+
+/// 解けなかった形で、理由が線の裏返りでない物。解けない理由は別の確かめで出す。
+fn unsolved(sol: &Solution) -> bool {
+    matches!(sol.status, crate::SolveStatus::Inconsistent { .. }) && sol.folded.is_empty()
 }
 
 /// 拘束 `candidate`(寸法なら値 `value`。長さは mm、角度は rad)を今の形に足すと、
 /// 必ず潰れる選び方か([`Sketch::degenerate_why`])、解いた形で前は無事だった線・円が点に
-/// 潰れる・点が遠くへ飛ぶ・長穴の輪郭が交差するなら、その理由。前から潰れていた要素は数えない(開いた図を止めない)。
+/// 潰れる・点が遠くへ飛ぶ・円弧につながる線が裏返るなら、その理由。前から潰れていた要素は数えない(開いた図を止めない)。
 /// 足すと解けなくなる場合は、解けない理由の側で知らせるのでここでは `None`。
 pub fn refusal(
     sketch: &Sketch,
@@ -223,14 +229,14 @@ pub fn refusal(
         values.insert(id, v);
     }
     let after = solve(&s, &values).ok()?;
-    if matches!(after.status, crate::SolveStatus::Inconsistent { .. }) {
+    if unsolved(&after) {
         return None;
     }
     newly((sketch, &before), &s, &after)
 }
 
 /// 直す前の `before` と直した後の `after`(それぞれの寸法の値で解く)を比べ、前は無事だった
-/// 要素が潰れた・飛んだ、長穴の輪郭が交差したなら、その理由。要素を消す・新しく足す変更は、両方にある要素だけを見る。
+/// 要素が潰れた・飛んだ、円弧につながる線が裏返ったなら、その理由。要素を消す・新しく足す変更は、両方にある要素だけを見る。
 /// どちらかが解けなければ `None`(解けない理由は別の確かめで出す)。
 pub fn collapse_after(
     before: &Sketch,
@@ -240,7 +246,7 @@ pub fn collapse_after(
 ) -> Option<WarningMessage> {
     let old = solve(before, before_values).ok()?;
     let new = solve(after, after_values).ok()?;
-    if matches!(new.status, crate::SolveStatus::Inconsistent { .. }) {
+    if unsolved(&new) {
         return None;
     }
     newly((before, &old), after, &new)

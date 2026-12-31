@@ -3,7 +3,8 @@
 
 use crate::model::{Constraint, ConstraintId, ConstraintKind, Entity, EntityId, Sketch};
 use crate::solver::Solution;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::f64::consts::PI;
 
 /// 当たり判定の結果。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,8 +105,45 @@ impl Sketch {
         }
         for c in &mut self.constraints {
             c.beyond_half = sol.beyond_half.contains(&c.id);
+            if let Some(v) = sol.angles.get(&c.id) {
+                c.solved_angle = Some(*v);
+            }
         }
         self.adopt_copies(&sol.copies);
+    }
+
+    /// 値の分からない角度の寸法([`crate::Constraint::solved_angle`] を持たない物)に、保存されている位置が
+    /// 満たしている値を控える。直す前のスケッチ `before` にもある寸法は、直す前の値 `old` で、新しく付けた
+    /// 寸法は今の値 `new` で確かめる。どちらの値にも合わない位置には控えない。
+    pub fn remember_angles(
+        &mut self,
+        before: &Sketch,
+        old: &HashMap<ConstraintId, f64>,
+        new: &HashMap<ConstraintId, f64>,
+    ) {
+        let drawn = self.drawn_points();
+        let heading = |line: EntityId| {
+            let (a, b) = self.entity(line)?.ends()?;
+            let (p, q) = (drawn.get(&a)?, drawn.get(&b)?);
+            Some((q[1] - p[1]).atan2(q[0] - p[0]))
+        };
+        let known: BTreeSet<ConstraintId> = before.constraints.iter().map(|c| c.id).collect();
+        let found: Vec<Option<f64>> = self
+            .constraints
+            .iter()
+            .map(|c| match c.kind {
+                ConstraintKind::Angle { a, b, .. } if !c.reference && c.solved_angle.is_none() => {
+                    let values = if known.contains(&c.id) { old } else { new };
+                    let v = *values.get(&c.id)?;
+                    let off = (heading(b)? - heading(a)? - v).rem_euclid(PI);
+                    (off.min(PI - off) < 1e-6).then_some(v)
+                }
+                _ => None,
+            })
+            .collect();
+        for (c, v) in self.constraints.iter_mut().zip(found) {
+            c.solved_angle = c.solved_angle.or(v);
+        }
     }
 
     pub fn add_point(&mut self, x: f64, y: f64) -> EntityId {
