@@ -68,7 +68,8 @@ pub fn register(reg: &mut Registry) {
             .create_defaults(serde_json::json!({"corner": "ball", "chain": true, "method": "blend"}))
             .role(kmb_interchange::role::kind::EDIT_FROM_FACE)
             .fixes_for_size()
-            .upgrade(upgrade::<Fillet>),
+            .upgrade(upgrade::<Fillet>)
+            .remember(ends::remember::<FilletRow>),
         |d| Ok(Box::new(parse::<Fillet>(d)?)),
     );
     reg.register_described(
@@ -112,7 +113,8 @@ pub fn register(reg: &mut Registry) {
             .create_defaults(serde_json::json!({"corner": "patch", "chain": true, "method": "blend"}))
             .role(kmb_interchange::role::kind::EDIT_FROM_FACE)
             .fixes_for_size()
-            .upgrade(upgrade::<Chamfer>),
+            .upgrade(upgrade::<Chamfer>)
+            .remember(ends::remember::<ChamferRow>),
         |d| Ok(Box::new(parse::<Chamfer>(d)?)),
     );
 }

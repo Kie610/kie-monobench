@@ -11,19 +11,21 @@ use kmb_cad::*;
 use kmb_core::kernel::{self as k, P3, Plane, Profile, ProfileEdge, ProfileLoop, Region, Segment};
 use kmb_core::{
     BooleanOp, EdgeInfo, EvalCtx, EvalError, FaceInfo, Feature, FeatureId, Field, InputRef,
-    Outputs, Ref, RefKind, Registry, Retarget, Value,
+    Outputs, Ref, RefKind, Registry, Retarget, Seen, Value,
 };
 use serde::{Deserialize, Serialize};
 
 mod arc;
 mod commands;
 mod corner;
+mod ends;
 mod limits;
 mod renamed;
 mod shadow;
 mod shell;
 pub use commands::{EdgeCommands, register};
 use corner::{ball_corner, corners, patch_corner};
+pub use ends::EdgeEnds;
 use limits::{fit_value, limits};
 use shadow::{OUTLINE_TOL, reach, run_out, shadow};
 pub use shell::{SHELL, Shell, ShellDirection};
@@ -69,14 +71,19 @@ pub struct EdgeSelection {
     /// 項目の無い前の文書は、形を変えないよう入れない(画面から新しく足すものは入れる)
     #[serde(default, skip_serializing_if = "is_false")]
     pub arcs: bool,
+    /// `edges` の辺の、選んだ時に両端で会っていた面(覚えていない辺は無い)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ends: Vec<EdgeEnds>,
 }
 
 impl EdgeSelection {
     /// `chain` が真なら、選んだ辺から接してつながる辺もたどって入れる(面のまわりの辺はそのまま)。
-    /// 1 枚に戻った面の辺に付けた時は、その知らせを `notes` に足す([`renamed::note`])。
+    /// 1 枚に戻った面の辺([`renamed::note`])と、片方の端が動いた辺([`ends::note`])に付けた時は、
+    /// その知らせを `notes` に足す。`planar` は分かれる前の名前の面が平らか。
     fn resolve(
         &self,
         all: &[EdgeInfo],
+        planar: &dyn Fn(&str) -> bool,
         chain: bool,
         notes: &mut Vec<String>,
     ) -> Result<Vec<EdgeInfo>, EvalError> {
@@ -94,6 +101,23 @@ impl EdgeSelection {
                 })
                 .collect();
             let names = [a.as_str(), b.as_str()];
+            // 端の面を覚えている切れ端の辺は、番号でなく端の面で決める
+            if ends::on_a_piece(names)
+                && let Some(chosen) = self.ends.iter().find(|e| e.is_of(names))
+            {
+                match ends::find(all, names, &chosen.at, planar) {
+                    ends::Found::Same(e) => found = vec![e],
+                    ends::Found::OneEnd(e) => {
+                        notes.push(ends::note(names));
+                        found = vec![e];
+                    }
+                    // 両端の面がどちらも無くなった時は、切れ端が 1 枚に戻ったのかを下で確かめる
+                    ends::Found::None if found.is_empty() => {}
+                    ends::Found::Many | ends::Found::None => {
+                        return Err(EvalError::InvalidData(ends::unsure(names, &chosen.at)));
+                    }
+                }
+            }
             if found.is_empty()
                 && let Some(e) = renamed::find(all, names)
             {
@@ -176,6 +200,10 @@ pub struct FilletRow {
     /// 断面のつなぎ方
     #[serde(default, skip_serializing_if = "Continuity::is_g1")]
     pub continuity: Continuity,
+    /// `edges` の辺が分かれた面の切れ端の物の時、選んだ時に両端で会っていた面([`EdgeEnds`])。
+    /// 文書へ入れる時に書く。項目の無い辺は面の名前の組だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ends: Vec<EdgeEnds>,
 }
 
 /// フィレットの半径の種類。
@@ -261,6 +289,10 @@ pub struct ChamferRow {
     pub flip: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub straight_only: bool,
+    /// `edges` の辺が分かれた面の切れ端の物の時、選んだ時に両端で会っていた面([`EdgeEnds`])。
+    /// 文書へ入れる時に書く。項目の無い辺は面の名前の組だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ends: Vec<EdgeEnds>,
 }
 
 /// 面取りの種類(スケッチの面取りともそろえる)。
@@ -338,6 +370,7 @@ pub trait EdgeRow {
     fn value(&self) -> &str;
     fn value_mut(&mut self) -> &mut String;
     fn straight_only(&self) -> bool;
+    fn ends(&self) -> &[EdgeEnds];
     fn new(edges: Vec<Ref>, value: String, straight_only: bool) -> Self;
     /// 前の形の値の項目名
     const VALUE: &'static str;
@@ -356,6 +389,9 @@ impl EdgeRow for FilletRow {
     fn straight_only(&self) -> bool {
         self.straight_only
     }
+    fn ends(&self) -> &[EdgeEnds] {
+        &self.ends
+    }
     fn new(edges: Vec<Ref>, radius: String, straight_only: bool) -> Self {
         FilletRow {
             edges,
@@ -365,6 +401,7 @@ impl EdgeRow for FilletRow {
             end_radius: None,
             mid_radii: None,
             continuity: Continuity::G1,
+            ends: vec![],
         }
     }
     const VALUE: &'static str = "radius";
@@ -383,6 +420,9 @@ impl EdgeRow for ChamferRow {
     fn straight_only(&self) -> bool {
         self.straight_only
     }
+    fn ends(&self) -> &[EdgeEnds] {
+        &self.ends
+    }
     fn new(edges: Vec<Ref>, distance: String, straight_only: bool) -> Self {
         ChamferRow {
             edges,
@@ -391,6 +431,7 @@ impl EdgeRow for ChamferRow {
             angle: None,
             flip: false,
             straight_only,
+            ends: vec![],
         }
     }
     const VALUE: &'static str = "distance";
@@ -541,6 +582,7 @@ fn row_selection(row: &impl EdgeRow) -> Result<EdgeSelection, EvalError> {
         edges: vec![],
         faces: vec![],
         arcs: !row.straight_only(),
+        ends: row.ends().to_vec(),
     };
     for r in row.refs() {
         match r {
@@ -1067,12 +1109,17 @@ fn apply(
     if method == Method::Blend || uneven {
         all.extend(kernel.curve_edges(body).map_err(kernel_err)?);
     }
+    let faces = kernel.faces(body).map_err(kernel_err)?;
+    let flat = |name: &str| {
+        let mut parts = faces.iter().filter(|f| renamed::whole(&f.name) == name);
+        parts.next().is_some_and(|f| f.planar.is_some()) && parts.all(|f| f.planar.is_some())
+    };
     // 辺ごとの大きさと行(誤りの文で行を示す)
     let mut picked: Vec<(EdgeInfo, Shape, usize)> = Vec::new();
     let mut warnings = Vec::new();
     for (row, (select, shape)) in rows.iter().enumerate() {
         let found = select
-            .resolve(&all, chain, &mut warnings)
+            .resolve(&all, &flat, chain, &mut warnings)
             .map_err(|e| in_row(e, row, rows.len()))?;
         for e in found {
             if shape.is_uneven() && !e.curve.is_empty() {
@@ -1089,7 +1136,6 @@ fn apply(
     // 円の辺を先に処理する(まっすぐな辺を先に丸めた後だと、円の柱のブーリアンが壊れやすい)
     picked.sort_by_key(|p| p.0.arc.is_none());
     let edges: Vec<EdgeInfo> = picked.iter().map(|p| p.0.clone()).collect();
-    let faces = kernel.faces(body).map_err(kernel_err)?;
     // 面の網が取れなければ、収まるかは調べずに進める(従来どおり)
     let mesh = kernel.mesh(body, OUTLINE_TOL).ok();
     // 辺ごとの形(2 つの距離・距離と角度は、辺の両側の面の向きで決める)

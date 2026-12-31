@@ -1055,6 +1055,9 @@ pub struct Descriptor {
     /// 画面は直す前にこれを通す。機能の計算は前の形もそのまま読む
     #[serde(skip)]
     pub upgrade: Option<Upgrade>,
+    /// 選んだ物を後で見分けるための印を、データに書き足す(例: 選んだ辺の両端で会う面)
+    #[serde(skip)]
+    pub remember: Option<Remember>,
     /// 役割の印(画面が名前でなく役割で探す種類だけ。[`crate::KindRole`])
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<crate::KindRole>,
@@ -1091,6 +1094,25 @@ impl std::fmt::Debug for Upgrade {
 }
 
 impl PartialEq for Upgrade {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// 機能のボディの、利用者が見て選んだ時の形(計算できていなければ `None`)。
+pub type Seen<'a> = &'a dyn Fn(crate::FeatureId) -> Option<crate::ShapeHandle>;
+
+/// [`Descriptor::remember`] の書き足し方。比べる時はどれも同じとみなす(関数は比べられないため)。
+#[derive(Clone, Copy)]
+pub struct Remember(pub fn(&mut serde_json::Value, &dyn crate::Kernel, Seen<'_>));
+
+impl std::fmt::Debug for Remember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Remember")
+    }
+}
+
+impl PartialEq for Remember {
     fn eq(&self, _: &Self) -> bool {
         true
     }
@@ -1165,6 +1187,7 @@ impl Descriptor {
             parent: None,
             create_defaults: None,
             upgrade: None,
+            remember: None,
             role: None,
             fixes: Vec::new(),
             on_bodies: None,
@@ -1202,6 +1225,13 @@ impl Descriptor {
     /// 前の形のデータの直し方([`Descriptor::upgrade`])。
     pub fn upgrade(mut self, f: fn(&mut serde_json::Value)) -> Self {
         self.upgrade = Some(Upgrade(f));
+        self
+    }
+
+    /// 選んだ物の印の書き足し方([`Descriptor::remember`])。文書を変える側(ホスト)が、機能を足した時と
+    /// 直した時に、同じ取り消し単位で通す。文書を開いただけでは通さない。
+    pub fn remember(mut self, f: fn(&mut serde_json::Value, &dyn crate::Kernel, Seen<'_>)) -> Self {
+        self.remember = Some(Remember(f));
         self
     }
 

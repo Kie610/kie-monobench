@@ -11,7 +11,7 @@ use kmb_core::kernel::P3;
 const SAME_POINT: f64 = 1e-6;
 
 /// 分かれる前の面の名前。切れ端の名前(`元#k`・`元~機能#k`)でなければ、そのまま返す。
-fn whole(name: &str) -> &str {
+pub(crate) fn whole(name: &str) -> &str {
     name.match_indices(['#', kmb_core::SPLIT_BY])
         .map(|(at, _)| &name[..at])
         .find(|head| kmb_core::rejoined_face(name, [*head]).is_some())
@@ -44,20 +44,27 @@ pub(crate) fn find<'a>(all: &'a [EdgeInfo], [a, b]: [&str; 2]) -> Option<&'a Edg
     one(a, b).or_else(|| one(b, a))
 }
 
+fn near(p: P3, q: P3) -> bool {
+    (0..3).all(|i| (p[i] - q[i]).abs() < SAME_POINT)
+}
+
+/// 点 `p` で終わる辺の両側の面(点に集まる面。同じ名前が何度も出る)。
+pub(crate) fn meets(all: &[EdgeInfo], p: P3) -> impl Iterator<Item = &str> {
+    all.iter()
+        .filter(move |o| near(o.a, p) || near(o.b, p))
+        .flat_map(|o| o.faces.iter().map(String::as_str))
+}
+
 /// 辺 `e` が、後の機能に切られていないか。
 fn uncut(all: &[EdgeInfo], e: &EdgeInfo) -> bool {
-    let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < SAME_POINT);
     if e.arc.is_some() && near(e.a, e.b) {
         return true;
     }
     let by = maker(&e.faces[0]);
     by == maker(&e.faces[1])
         && [e.a, e.b].iter().all(|p| {
-            let mut others = all
-                .iter()
-                .filter(|o| near(o.a, *p) || near(o.b, *p))
-                .flat_map(|o| &o.faces)
-                .filter(|f| !e.faces.contains(f))
+            let mut others = meets(all, *p)
+                .filter(|f| !e.faces.iter().any(|s| s == f))
                 .peekable();
             others.peek().is_some() && others.all(|f| maker(f) == by)
         })

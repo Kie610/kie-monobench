@@ -41,6 +41,7 @@ fn extruded(draw: impl FnOnce(&mut Sketch) -> u32, fillet: Option<&str>) -> (Doc
                         ]],
                         faces: vec![],
                         arcs: false,
+                        ..Default::default()
                     },
                     r,
                     false,
