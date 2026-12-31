@@ -630,6 +630,7 @@ pub fn sign_of(v: f64) -> f64 {
     if v < 0.0 { -1.0 } else { 1.0 }
 }
 
+#[derive(Clone)]
 pub struct System {
     pub x0: Vec<f64>,
     /// (由来の拘束。None は円弧の内部の式, 残差)
@@ -1263,19 +1264,19 @@ pub fn solve_values_driven(
 
 /// `sys` の式に、据える所の式 `extra` と、それだけが使う変数の初めの値 `aux`(`sys` の変数の後ろに
 /// 並べる)を足して解く。`weight` は足した変数まで並べる(0 の変数は動かさない)。据えたままでは式を
-/// 満たせない時と、形の性質が変わる時は `None`(呼ぶ側がほかの据え方で解く)。
+/// 満たせない時と、形の性質が変わる時は、一度に解いた形を「保って解けていない」として返す。
 pub fn solve_values_holding(
     sys: &System,
     extra: Vec<Residual>,
     aux: &[f64],
     weight: &[f64],
-) -> Option<(Vec<f64>, usize)> {
+) -> Solved {
     let mut eqs = sys.equations.clone();
     eqs.extend(extra.into_iter().map(|r| (None, r)));
     let x0: Vec<f64> = sys.x0.iter().chain(aux).copied().collect();
     let (mut x, iterations, kept) = values_following(&eqs, &sys.traits, &x0, Some(weight));
     x.truncate(sys.x0.len());
-    kept.then_some((x, iterations))
+    (x, iterations, kept)
 }
 
 fn values_following(

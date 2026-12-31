@@ -194,6 +194,10 @@ pub struct Pattern {
     pub expressions: Option<crate::PatternExpressions>,
     #[serde(default)]
     pub copies: Vec<PatternCopy>,
+    /// 数を減らして消えた写し。同じ番号の写しをもう一度作る時に要素の番号を使い直し、押し出しが選んだ
+    /// 領域の名前に残った線が、消えた写しの物だと分かるようにする
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<PatternCopy>,
 }
 
 /// 写しの置き方。
@@ -252,6 +256,7 @@ impl Sketch {
             expressions: Some(crate::PatternExpressions::from_def(&def)),
             def,
             copies,
+            dropped: vec![],
         });
         self.add_constraint(ConstraintKind::Pattern { pattern: id });
         Some(id)
@@ -356,6 +361,7 @@ impl Sketch {
                 expressions: Some(crate::PatternExpressions::from_def(&def)),
                 def,
                 copies,
+                dropped: vec![],
             },
         );
         true
@@ -724,7 +730,14 @@ impl Sketch {
                 *id = *n;
             }
         };
+        let used: BTreeSet<EntityId> = m.values().copied().collect();
         for p in &mut self.patterns {
+            // 詰めた番号が、消えた写しの番号と重なることがある
+            p.dropped
+                .retain(|c| !c.entities.iter().any(|e| used.contains(e)));
+            for c in &mut p.dropped {
+                c.from.iter_mut().for_each(g);
+            }
             p.def.entities_mut().iter_mut().for_each(g);
             match &mut p.def {
                 PatternDef::Circular(c) => {

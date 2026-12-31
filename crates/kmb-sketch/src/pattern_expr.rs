@@ -201,13 +201,17 @@ impl Sketch {
             }
             s.entities.retain(|e| !gone.contains(&e.id()));
             s.centerlines.retain(|e| !gone.contains(e));
-            s.patterns[at].copies.retain(|c| live.contains(&c.index));
+            let (kept, lost) = std::mem::take(&mut s.patterns[at].copies)
+                .into_iter()
+                .partition(|c| live.contains(&c.index));
+            s.patterns[at].copies = kept;
+            s.patterns[at].dropped.extend::<Vec<_>>(lost);
             let existing = s.patterns[at].copies.iter().map(|c| c.index).collect();
             let next = s.next_ids;
             let mut added = s
                 .generate_missing(&def, &existing)
                 .ok_or("パターンの元の図形が見つかりません")?;
-            s.give_copy_ids(s.patterns[at].id, &mut added);
+            s.give_copy_ids(at, &mut added);
             s.next_ids = next;
             s.patterns[at].def = def;
             s.patterns[at].copies.extend(added);
@@ -216,8 +220,10 @@ impl Sketch {
         Ok(s)
     }
 
-    /// 式の値で足した写し `added` の要素を、[`copy_id`] の番号に付け替える。
-    fn give_copy_ids(&mut self, pattern: PatternId, added: &mut [crate::PatternCopy]) {
+    /// 式の値で足した `at` 番目のパターンの写し `added` の要素を、消える前の番号か、無ければ [`copy_id`] の
+    /// 番号に付け替える。
+    fn give_copy_ids(&mut self, at: usize, added: &mut [crate::PatternCopy]) {
+        let pattern = self.patterns[at].id;
         let fresh: BTreeSet<EntityId> = added
             .iter()
             .flat_map(|c| c.entities.iter().copied())
@@ -231,8 +237,17 @@ impl Sketch {
             .collect();
         let mut m: BTreeMap<EntityId, EntityId> = BTreeMap::new();
         for c in added.iter_mut() {
+            let dropped = &mut self.patterns[at].dropped;
+            let was = dropped
+                .iter()
+                .position(|d| d.index == c.index)
+                .map(|i| dropped.remove(i))
+                .filter(|d| d.from == c.from && d.entities.iter().all(|e| !used.contains(&e.0)));
             for (at, e) in c.entities.iter_mut().enumerate() {
-                let mut id = copy_id(pattern, c.index, at);
+                let mut id = match &was {
+                    Some(d) => d.entities[at].0,
+                    None => copy_id(pattern, c.index, at),
+                };
                 while !used.insert(id) {
                     id = if id >= ID_LIMIT { COPY_ID_BASE } else { id + 1 };
                 }
