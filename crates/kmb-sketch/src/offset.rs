@@ -250,13 +250,15 @@ impl Sketch {
             copies: Default::default(),
             offset_fault: None,
             beyond_half: Default::default(),
+            angles: Default::default(),
+            folded: vec![],
         };
         self.constraints
             .iter()
             .filter(|c| c.kind.value().is_some())
             .map(|c| {
                 let v = crate::measure(self, &sol, &c.kind).unwrap_or(distance);
-                (c.id, v)
+                (c.id, c.read_angle(v))
             })
             .collect()
     }

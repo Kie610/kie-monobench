@@ -603,6 +603,11 @@ pub struct Constraint {
     /// 1 周で測った向きにあるか。位置だけからは、200° と、同じ 2 本の線の 20° を見分けられない
     #[serde(default, skip_serializing_if = "is_false")]
     pub beyond_half: bool,
+    /// 保存されている位置が満たしている、角度の寸法の値(rad)。同じ 2 本の線は 150° とも 330° とも
+    /// 測れるので、値がちょうど半周変わったことは位置だけからは分からない。値が分からない文書(持たない)では、
+    /// 今の値に合っている形を動かさない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solved_angle: Option<f64>,
 }
 
 impl Constraint {
@@ -616,6 +621,20 @@ impl Constraint {
             label: None,
             side: None,
             beyond_half: false,
+            solved_angle: None,
+        }
+    }
+
+    /// 形から測った角度 `measured`(rad)の、この寸法での読み。半周ずれた測り方の値([`Constraint::solved_angle`])で
+    /// 合っていれば、その値を返す(測った値で解き直しても線が回らない)。
+    pub(crate) fn read_angle(&self, measured: f64) -> f64 {
+        let same = |v: &f64| {
+            let off = (v - measured).rem_euclid(std::f64::consts::PI);
+            off.min(std::f64::consts::PI - off) < 1e-6
+        };
+        match self.kind {
+            ConstraintKind::Angle { .. } => self.solved_angle.filter(same).unwrap_or(measured),
+            _ => measured,
         }
     }
 }

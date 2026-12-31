@@ -21,9 +21,14 @@ const PARALLEL: f64 = 1e-6;
 
 /// 保存された位置から、値の変わった寸法に合わせて解く。(解, 反復の回数)を返す。
 ///
+/// 円弧に接してつながる線が裏返る形しか無ければ、その線を `Err` で返す([`folded`])。
+///
 /// 半周以上回す角度の寸法があれば、半分だけ回した形を先に解く。一度に解くと近い方(逆)へ回り、途中で
 /// 線が重なってオフセットの角が決まらなくなる。
-pub(crate) fn solve_keeping_drawn(sketch: &Sketch, sys: &mut System) -> (Vec<f64>, usize) {
+pub(crate) fn solve_keeping_drawn(
+    sketch: &Sketch,
+    sys: &mut System,
+) -> Result<(Vec<f64>, usize), Vec<EntityId>> {
     let mut ends = vec![];
     for (i, (_, r)) in sys.equations.iter_mut().enumerate() {
         if let Residual::Angle(a, b, c, d, v) = r {
@@ -37,29 +42,30 @@ pub(crate) fn solve_keeping_drawn(sketch: &Sketch, sys: &mut System) -> (Vec<f64
     if ends.is_empty() {
         return solve_leg(sketch, sys);
     }
-    let (x, first) = solve_leg(sketch, sys);
+    let half = solve_leg(sketch, sys);
     for (i, end) in ends {
         if let Residual::Angle(.., v) = &mut sys.equations[i].1 {
             *v = end;
         }
     }
+    let (x, first) = half?;
     let x0 = std::mem::replace(&mut sys.x0, x);
-    let (x, second) = solve_leg(sketch, sys);
+    let end = solve_leg(sketch, sys);
     sys.x0 = x0;
-    (x, first + second)
+    end.map(|(x, second)| (x, first + second))
 }
 
 /// `sys` の初めの位置から、値の変わった寸法に合わせて解く。
-fn solve_leg(sketch: &Sketch, sys: &System) -> (Vec<f64>, usize) {
+fn solve_leg(sketch: &Sketch, sys: &System) -> Result<(Vec<f64>, usize), Vec<EntityId>> {
     let changed = changed_dimensions(sketch, sys);
     if changed.is_empty() {
         let (x, iterations, _) = solve_values(sys);
-        return (x, iterations);
+        return Ok((x, iterations));
     }
     if let Some(found) =
         keep_lines(sketch, sys, &changed).or_else(|| keep_sources(sketch, sys, &changed))
     {
-        return found;
+        return Ok(found);
     }
     let weight = anchor_weights(sketch, sys, &changed);
     let (mut x, mut iterations, kept) = match &weight {
@@ -73,10 +79,15 @@ fn solve_leg(sketch: &Sketch, sys: &System) -> (Vec<f64>, usize) {
             .or_else(|| weight.as_ref().and_then(|_| keep_form(sketch, sys, None)));
         if let Some((found, more)) = form {
             (x, iterations) = (found, iterations + more);
+        } else {
+            let lines = folded(sketch, sys, &x);
+            if !lines.is_empty() {
+                return Err(lines);
+            }
         }
     }
     let Some(weight) = weight else {
-        return (x, iterations);
+        return Ok((x, iterations));
     };
     // 据えた変数の、重みで測り直した丸めの誤差(1e-30 mm ほど)は保存された値へ戻す。
     // 固定した点が 0 からわずかにずれると、形状カーネルが同じ平面の判定でつまずく
@@ -85,7 +96,42 @@ fn solve_leg(sketch: &Sketch, sys: &System) -> (Vec<f64>, usize) {
             x[v] = sys.x0[v];
         }
     }
-    (x, iterations)
+    Ok((x, iterations))
+}
+
+/// 円弧と端でつながって接する線分のうち、初めの位置では円弧からなめらかに続いていて、`x` では裏返って
+/// 円弧の側へ折り返している物(丸みの直径より狭くした角丸の長方形の辺など)。
+///
+/// 円弧の中心が線分の左右どちらにあるかで見る。形ごと回しても変わらず、裏返った時だけ入れ替わる。
+fn folded(sketch: &Sketch, sys: &System, x: &[f64]) -> Vec<EntityId> {
+    let x0 = &sys.x0;
+    let mut out = BTreeSet::new();
+    for c in sketch.constraints.iter().filter(|c| !c.reference) {
+        let K::Tangent { line, circle } = c.kind else {
+            continue;
+        };
+        let (
+            Some(Entity::Line { a, b, .. }),
+            Some(Entity::Arc {
+                center, start, end, ..
+            }),
+        ) = (sketch.entity(line), sketch.entity(circle))
+        else {
+            continue;
+        };
+        let [a, b, center, start, end] = [a, b, center, start, end].map(|p| sys.points[p]);
+        let meets = |p: Pt| {
+            [start, end]
+                .iter()
+                .any(|q| dist(p.get(x0), q.get(x0)) < SAME_MM)
+        };
+        let side = |x: &[f64]| signed_distance(center, a, b, x);
+        let smooth = (side(x0).abs() - dist(center.get(x0), start.get(x0))).abs() < SAME_MM;
+        if (meets(a) || meets(b)) && smooth && side(x0) * side(x) < 0.0 {
+            out.insert(line);
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// 保存された位置で残差が 0 でない寸法(値が変わった寸法)。

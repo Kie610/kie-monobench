@@ -35,6 +35,8 @@ fn settle(s: &mut Sketch, set: &[(ConstraintId, f64)]) -> SolveStatus {
         copies: Default::default(),
         offset_fault: None,
         beyond_half: Default::default(),
+        angles: Default::default(),
+        folded: vec![],
     };
     let mut values: HashMap<ConstraintId, f64> = s
         .constraints

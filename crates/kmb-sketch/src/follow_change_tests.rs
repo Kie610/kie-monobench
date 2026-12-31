@@ -305,6 +305,90 @@ fn an_angle_already_satisfied_the_other_way_round_does_not_move() {
     assert!((a.turn(50.0) - 230.0).abs() < 1e-3);
 }
 
+/// ちょうど半周ずれた値に変えると、線がその向きへ回る(寸法を直した時も、パラメータで変わった時も、解く値が
+/// 変わるだけで同じ)。
+#[test]
+fn an_angle_changed_by_exactly_a_half_turn_turns_the_line() {
+    for offset in [None, Some(true), Some(false)] {
+        for path in [
+            [150.0, 330.0, 150.0],
+            [330.0, 150.0, 330.0],
+            [40.0, 220.0, 40.0],
+        ] {
+            let mut a = angled(100.0, offset);
+            for deg in path {
+                let got = a.turn(deg);
+                assert!(
+                    (got - deg).abs() < 1e-3,
+                    "{path:?}(写し {offset:?}): {deg} 度で {got} 度"
+                );
+            }
+        }
+    }
+}
+
+/// 値を控えていない前の文書は、180° を越える値が半周ずれた形で合っていても、開いただけでは動かない。直す時は、
+/// 直す前の値を控えてから値を変えるので回る。
+#[test]
+fn an_older_document_turns_only_when_its_value_is_edited() {
+    let old = angled(150.0, None);
+    let text = serde_json::to_string(&old.s).unwrap();
+    assert!(!text.contains("solved_angle") && !text.contains("beyond_half"));
+    let deg = |v: f64| std::collections::HashMap::from([(old.angle, f64::to_radians(v))]);
+    let read = |s: &Sketch, sol: &Solution| {
+        let u = heading(s, sol, old.source[1], old.corner);
+        u[1].atan2(u[0]).to_degrees().rem_euclid(360.0)
+    };
+    let sol = solve(&old.s, &deg(330.0)).unwrap();
+    assert!((read(&old.s, &sol) - 150.0).abs() < 1e-3, "開いただけ");
+    // 直す前の値が 330° でも、線は 150° を向いている。150° へ直す時は動かさない
+    for (was, now) in [(150.0, 330.0), (330.0, 150.0), (330.0, 340.0)] {
+        let mut s = old.s.clone();
+        s.remember_angles(&old.s, &deg(was), &deg(now));
+        let sol = solve(&s, &deg(now)).unwrap();
+        let got = read(&s, &sol);
+        assert!((got - now).abs() < 1e-3, "{was} → {now}: {got}");
+    }
+    // 新しく付けた寸法は、付けた値で合っている
+    let mut none = old.s.clone();
+    none.constraints.retain(|c| c.id != old.angle);
+    let mut s = old.s.clone();
+    s.remember_angles(&none, &Default::default(), &deg(150.0));
+    let sol = solve(&s, &deg(330.0)).unwrap();
+    assert!((read(&s, &sol) - 330.0).abs() < 1e-3);
+}
+
+/// 満たせない角度は、保存する印も、合っていた値も変えない。拘束を外せば続きから回る。
+#[test]
+fn an_angle_that_cannot_be_reached_is_not_remembered() {
+    let mut a = angled(100.0, None);
+    a.turn(150.0);
+    let fixes = a.source.map(|line| {
+        let [_, tip] = ends(&a.s, line);
+        a.s.add_constraint(K::Fix { point: tip })
+    });
+    let values = std::collections::HashMap::from([(a.angle, 330f64.to_radians())]);
+    let sol = solve(&a.s, &values).unwrap();
+    assert!(matches!(sol.status, SolveStatus::Inconsistent { .. }));
+    assert!(sol.angles.is_empty() && sol.beyond_half.is_empty());
+    a.s.constraints.retain(|c| !fixes.contains(&c.id));
+    assert!((a.turn(330.0) - 330.0).abs() < 1e-3);
+}
+
+/// 寸法の名前で値を直す入口(CLI・MCP・パラメータの表)でも、直す前の値を控える。
+#[test]
+fn an_angle_edited_by_its_name_turns_the_line() {
+    let mut a = angled(150.0, None);
+    let c = a.s.constraints.iter_mut().find(|c| c.id == a.angle);
+    *c.unwrap().kind.value_mut().unwrap() = "150 deg".into();
+    a.s.dim_names.insert(a.angle, "d1".into());
+    let s = a.s.with_dim_value("d1", "330 deg").unwrap();
+    let sol = solve(&s, &dimension_values(&s, &|_| None).unwrap()).unwrap();
+    let u = heading(&s, &sol, a.source[1], a.corner);
+    let got = u[1].atan2(u[0]).to_degrees().rem_euclid(360.0);
+    assert!((got - 330.0).abs() < 1e-3, "{got}");
+}
+
 #[test]
 fn the_copy_follows_after_a_corner_is_added_to_the_source() {
     for outward in [true, false] {

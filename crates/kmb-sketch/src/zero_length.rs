@@ -9,7 +9,7 @@
 use crate::model::{Constraint, ConstraintId, ConstraintKind as K, Entity, EntityId, Sketch};
 use crate::solver::Solution;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// 両端がこれより近ければ、座標から向きは分からないとみなす距離(mm)。0 の寸法を解いた時に
 /// 残る丸め(拘束を満たしたとみなす残差 1e-7 mm まで)より大きく、向きの読める短い線より小さい。
@@ -317,8 +317,27 @@ impl Sketch {
                 root.insert(a, b);
             }
         };
+        // 長さの寸法が今の長さと違う線は、形を保って動かす物に数えない(両端は別々に動く。全長の長穴の
+        // 補助線の両端は、それぞれの円弧と一緒に動く)
+        let drawn = self.drawn_points();
+        let resized: BTreeSet<EntityId> = self
+            .constraints
+            .iter()
+            .filter(|c| !c.reference)
+            .filter_map(|c| match c.kind {
+                K::Length { line, .. } => {
+                    let (a, b) = self.entity(line)?.ends()?;
+                    let gap = span(&drawn, a, b)? - values.get(&c.id)?;
+                    (gap.abs() > NO_DIRECTION_MM).then_some(line)
+                }
+                _ => None,
+            })
+            .collect();
         for e in &self.entities {
             for (a, b) in links(e) {
+                if resized.contains(&e.id()) {
+                    continue;
+                }
                 if !closed.iter().any(|z| z.joins(a, b)) {
                     join(a, b);
                 }
@@ -329,6 +348,26 @@ impl Sketch {
                 && !c.reference
             {
                 join(a, b);
+            }
+        }
+        // 円弧の上の点(長穴の先など)は円弧と一緒に動かす。置いて行くと、円弧の反対側に付く。
+        // 潰れた線の両端をつなぐ組は、その線を開けなくなるので除く
+        for c in self.constraints.iter().filter(|c| !c.reference) {
+            let K::PointOnCircle { point, circle } = c.kind else {
+                continue;
+            };
+            let Some(Entity::Arc { center, .. }) = self.entity(circle) else {
+                continue;
+            };
+            let (Some(p), Some(q)) = (find(&root, point), find(&root, *center)) else {
+                continue;
+            };
+            let shut = |z: &ZeroSpan| {
+                let ends = (find(&root, z.a), find(&root, z.b));
+                ends == (Some(p), Some(q)) || ends == (Some(q), Some(p))
+            };
+            if !closed.iter().any(shut) {
+                root.insert(p, q);
             }
         }
 

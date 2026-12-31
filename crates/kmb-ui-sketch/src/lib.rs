@@ -166,7 +166,7 @@ fn refuse_broken_dims(
 fn refuse_broken_dims_with(
     host: &EditorHost<'_>,
     before: &Sketch,
-    after: Sketch,
+    mut after: Sketch,
     editor: &mut view::Editor,
     extra: Option<(&str, kmb_core::Quantity)>,
 ) -> Option<Sketch> {
@@ -188,12 +188,14 @@ fn refuse_broken_dims_with(
                 // (寸法の値を直す、拘束を付けるなど、どの入口から直しても同じに確かめる)
                 if let (Ok(old), Ok(new)) =
                     (kmb_sketch::dimension_values(before, &lookup), after_values)
-                    && let Some(why) = kmb_sketch::collapse_after(before, &old, &after, &new)
                 {
-                    let text = editor.say(&why);
-                    editor.dim_error = Some(text.clone());
-                    editor.notice = Some(text);
-                    return None;
+                    if let Some(why) = kmb_sketch::collapse_after(before, &old, &after, &new) {
+                        let text = editor.say(&why);
+                        editor.dim_error = Some(text.clone());
+                        editor.notice = Some(text);
+                        return None;
+                    }
+                    after.remember_angles(before, &old, &new);
                 }
                 Some(after)
             }

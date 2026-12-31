@@ -648,6 +648,8 @@ pub struct System {
     pub part_rows: Vec<(usize, ConstraintId, usize)>,
     /// 1 本目から左回りに 1 周で測って、180° 以上の値の向きへ解く角度の寸法
     pub beyond_half: BTreeSet<ConstraintId>,
+    /// 角度の寸法の値(rad)
+    pub angles: BTreeMap<ConstraintId, f64>,
 }
 
 /// 形の性質。拘束の式は満たしたまま、形が裏返ったり交差したりした解を見分ける。
