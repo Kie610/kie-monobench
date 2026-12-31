@@ -2579,3 +2579,33 @@ fn the_ai_reads_inertia_and_the_mass_properties_table() {
     assert!(text.contains("組立全体"), "{r}");
     assert!(text.contains(&format!("{total:.1}")), "{total} {r}");
 }
+
+// 確かめること: AI からの書き出し(操作・G-code・STL)の行き先が設計のファイルなら、入力の誤りで断って
+// 設計は変わらない。前の書き出しへは書ける
+#[test]
+fn an_export_aimed_at_a_design_is_refused() {
+    let root = temp_root("export-over-design");
+    let name = format!("part.{}", kmb_core::DOCUMENT_EXTENSION);
+    let mut s = Session::new(root.clone());
+    s.sample(true, false, false).unwrap();
+    s.save(Some(&name), true).unwrap();
+    std::fs::copy(root.join(&name), root.join("old.stl")).unwrap();
+    let before = std::fs::read(root.join(&name)).unwrap();
+    let obj = |s: &mut Session, out: &str| {
+        s.run_action_at("io.export_obj", None, None, &Value::Null, Some(out))
+    };
+    for (out, r) in [
+        (name.as_str(), obj(&mut s, &name)),
+        (name.as_str(), s.gcode(None, Some(&name), None)),
+        ("old.stl", s.export("old.stl", None, None, None, false)),
+    ] {
+        let e = r.unwrap_err();
+        assert_eq!(e.kind, kmb_core::ProblemKind::Input, "{e}");
+        assert!(e.message.contains("設計のファイルなので"), "{e}");
+        assert_eq!(std::fs::read(root.join(out)).unwrap(), before);
+    }
+    std::fs::write(root.join("part.obj"), "v 0 0 0\n").unwrap();
+    obj(&mut s, "part.obj").unwrap();
+    assert_ne!(std::fs::read(root.join("part.obj")).unwrap(), b"v 0 0 0\n");
+    std::fs::remove_dir_all(&root).ok();
+}

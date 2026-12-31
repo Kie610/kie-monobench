@@ -15,6 +15,9 @@ common-named-parameter-angle = 角度の欄に長さを書いています
 
 common-open-dwg = DWG は読めません。元のソフトで DXF か STEP に書き出してから開いてください
 common-open-dwg-version = 版の印: { $version }
+common-output-design = { $path } は設計のファイルなので、書き出しませんでした。別の名前にしてください
+common-output-design-name = { $path } は設計のファイルの名前なので、書き出しませんでした。別の拡張子にしてください
+common-output-unreadable = { $path } を読めず、設計のファイルかどうか確かめられないので、書き出しませんでした: { $reason }
 common-param-batch-enable = まとめて適用
 common-param-batch-enable-tip = 変えた式をため、適用でまとめて確定します。切ると未適用の式を捨てます。
 common-param-batch-apply = 適用

@@ -39,7 +39,7 @@ fn output(
         }
         Ran::Files { files, info } => {
             show_output_warnings(&info);
-            Headless::write_files(path, &files).map_err(|e| Problem::new(ProblemKind::File, e))?;
+            Headless::write_files(path, &files)?;
             Ok(())
         }
         _ => Err(unavailable("指定した操作はファイルを書き出しません")),
