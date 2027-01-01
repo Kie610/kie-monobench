@@ -29,6 +29,12 @@ fn told(m: &str) -> Option<Vec<f64>> {
     (!sizes.is_empty()).then_some(sizes)
 }
 
+/// 体積を比べる時に許す差。円錐の面のある立体の体積は、全体の 1e-6 ほど環境で揺れる。丸めの大きさが
+/// 0.005 mm 違えば、これより大きく変わる。
+fn slack(p: &Part) -> f64 {
+    1e-3 + 3e-6 * p.volume
+}
+
 /// 大きさ `r` で作れて、体積が `want(r)` だけ変わること。`too_large` なら断られ、案内された大きさで
 /// 作れて体積も合うこと。
 fn sized(
@@ -55,9 +61,7 @@ fn sized(
         (made, _) => panic!("{name}: {made:?}"),
     };
     let want = want(r);
-    // 円錐の面の体積は、計算の精度の分だけ違う
-    let tol = 1e-3 + 2e-5 * want.abs();
-    assert!((v - want).abs() < tol, "{name}({r}): {v} vs {want}");
+    assert!((v - want).abs() < slack(p), "{name}({r}): {v} vs {want}");
 }
 
 /// 幅の違う面取り `row`(2 つの距離か、距離と角度)の [`sized`]。`want` は 2 つの幅から。
@@ -88,7 +92,10 @@ fn uneven(
         .0;
     let d2 = angle.map_or_else(|| sizes[1], |a| sizes[0] * a.to_radians().tan());
     let want = want(sizes[0], d2);
-    assert!((v - want).abs() < 0.03, "{name}({sizes:?}): {v} vs {want}");
+    assert!(
+        (v - want).abs() < slack(p),
+        "{name}({sizes:?}): {v} vs {want}"
+    );
 }
 
 /// 直角の辺を大きさ `r` にした時に削る体積。辺の長さは、両側の面から u だけ入った所で `l + s·u`。
