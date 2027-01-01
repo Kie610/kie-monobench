@@ -120,7 +120,13 @@ pub(super) fn lines(
     offset_sketch(b, s, offset)
 }
 
-fn circle(b: &mut DocBuilder, plane: SketchPlane, offset: f64, c: [f64; 2], r: f64) -> FeatureId {
+pub(super) fn circle(
+    b: &mut DocBuilder,
+    plane: SketchPlane,
+    offset: f64,
+    c: [f64; 2],
+    r: f64,
+) -> FeatureId {
     let mut s = SketchBuilder::new(plane);
     let o = s.fixed_point(c[0], c[1]);
     s.circle(o, &format!("{} mm", 2.0 * r), r);
@@ -138,7 +144,7 @@ fn section(b: &mut DocBuilder, round: bool, z: f64, r: f64) -> FeatureId {
 }
 
 /// 角 `p` から幅 `w`・高さ `h` の長方形。
-fn rect(p: [f64; 2], w: f64, h: f64) -> [[f64; 2]; 4] {
+pub(super) fn rect(p: [f64; 2], w: f64, h: f64) -> [[f64; 2]; 4] {
     let [x, y] = p;
     [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 }

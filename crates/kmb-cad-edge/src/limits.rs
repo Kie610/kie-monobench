@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// 足元の線が面の外側の縁に重なっているとみなす距離(mm)。網のずれより大きい
+const FOOT_TOL: f64 = 0.01;
+
 /// 収まる最大の値 `max` から、実際に使う値(0.01 mm 単位に切り下げ、面が消えない余裕を残す)。
 pub(super) fn fit_value(max: f64) -> f64 {
     ((max - FIT_MARGIN) * 100.0).floor() / 100.0
@@ -17,12 +20,15 @@ pub(super) fn fit_value(max: f64) -> f64 {
 /// `taper` なら、辺の端が面のとがった角(角すいの先・三角の面の角)の時に、そこへ向かって幅が 0 まで
 /// 狭まる所を数えない([`tapered_width`])。カーネルの丸めは、とがった角の所を相手の面まで切り詰めて
 /// 作れるため。柱で削る作り方では数える。
+///
+/// `feet` は、面の上に載った出っ張りの足元を探す辺([`foot_gap`])。空なら、足元では狭めない。
 pub(super) fn limits(
     mesh: &k::Mesh,
     faces: &[FaceInfo],
     edges: &[EdgeInfo],
     shapes: &[Shape],
     taper: bool,
+    feet: &[EdgeInfo],
 ) -> Vec<Option<f64>> {
     let normal = |name: &str| {
         faces
@@ -43,10 +49,122 @@ pub(super) fn limits(
                 if let Some(w) = face_width(mesh, face, e, n, other, edges, taper) {
                     max = max.min(w / per);
                 }
+                if let Some(w) = foot_gap(mesh, face, e, n, other, feet) {
+                    max = max.min(w / (per * (1.0 + OVERRUN)));
+                }
             }
             max.is_finite().then_some(max)
         })
         .collect()
+}
+
+/// 面の上の座標(辺 `e` に沿った位置と、辺から離れる向きの距離)への写し方。面の外向きの法線は `n`、
+/// 辺の向こうの面の法線は `other`。
+fn on_face(e: &EdgeInfo, n: P3, other: P3) -> (P3, P3) {
+    let d = k::normalize(k::sub(e.b, e.a));
+    // 面の上を辺から離れる向き(出っ張った辺では相手の面の法線と逆、へこんだ辺では同じ側)
+    let w = k::cross(d, n);
+    if (k::dot(w, other) > 0.0) == e.convex {
+        (d, k::scale(w, -1.0))
+    } else {
+        (d, w)
+    }
+}
+
+/// 出っ張ったまっすぐな辺 `e` から、面 `face` の上に島のように載った出っ張りの足元(へこんだ辺)までの
+/// 距離の最小。足元が無ければ `None`。面の外側の縁に届く壁の足元は [`face_width`] が数える。
+fn foot_gap(
+    mesh: &k::Mesh,
+    face: &str,
+    e: &EdgeInfo,
+    n: P3,
+    other: P3,
+    feet: &[EdgeInfo],
+) -> Option<f64> {
+    let mut feet = feet
+        .iter()
+        .filter(|f| !f.convex && f.faces.iter().any(|x| x == face))
+        .peekable();
+    if !e.convex || e.arc.is_some() || feet.peek().is_none() {
+        return None;
+    }
+    let (d, w) = on_face(e, n, other);
+    let to2 = |p: P3| {
+        let q = k::sub(p, e.a);
+        [k::dot(q, d), k::dot(q, w)]
+    };
+    let border = outer_loop(&face_border(mesh, face, to2)?, key);
+    let length = k::dot(k::sub(e.b, e.a), d);
+    feet.filter_map(|f| {
+        let line: Vec<[f64; 2]> = f.polyline(64).into_iter().map(to2).collect();
+        let flat = |p: &[f64; 2]| [p[0], p[1], 0.0];
+        let outer = line.iter().all(|p| {
+            border
+                .iter()
+                .any(|(a, b)| kept::distance(&[flat(a), flat(b)], flat(p)) < FOOT_TOL)
+        });
+        (!outer)
+            .then(|| {
+                line.windows(2)
+                    .filter_map(|s| nearest_over(s[0], s[1], length))
+                    .min_by(f64::total_cmp)
+            })
+            .flatten()
+    })
+    .min_by(f64::total_cmp)
+}
+
+/// 線分 `a`–`b` の、辺の長さ 0〜`length` の範囲に入る所の、辺からの距離の最小。
+fn nearest_over(a: [f64; 2], b: [f64; 2], length: f64) -> Option<f64> {
+    let (a, b) = if a[0] <= b[0] { (a, b) } else { (b, a) };
+    let (lo, hi) = (a[0].max(0.0), b[0].min(length));
+    if lo > hi {
+        return None;
+    }
+    let at = |x: f64| a[1] + (x - a[0]) / (b[0] - a[0]).max(1e-300) * (b[1] - a[1]);
+    Some(if b[0] - a[0] < 1e-9 {
+        a[1].min(b[1])
+    } else {
+        at(lo).min(at(hi))
+    })
+}
+
+/// 面 `face` の三角形の辺のうち、1 つの三角形にしか使われない物(面の縁)。面が網になければ `None`。
+fn face_border(
+    mesh: &k::Mesh,
+    face: &str,
+    to2: impl Fn(P3) -> [f64; 2],
+) -> Option<Vec<([f64; 2], [f64; 2])>> {
+    use std::collections::HashMap;
+    let fi = mesh.face_names.iter().position(|f| f == face)? as u32;
+    // 端点の組 → (向き付きの端点, 使う三角形の数)
+    type Uses = HashMap<((i64, i64), (i64, i64)), ([f64; 2], [f64; 2], i32)>;
+    let mut count: Uses = HashMap::new();
+    for (t, _) in mesh
+        .triangles
+        .iter()
+        .zip(&mesh.triangle_faces)
+        .filter(|(_, f)| **f == fi)
+    {
+        let c = t.map(|i| to2(mesh.positions[i as usize].map(f64::from)));
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+            let (ka, kb) = (key(a), key(b));
+            let k = if ka <= kb { (ka, kb) } else { (kb, ka) };
+            count.entry(k).or_insert((a, b, 0)).2 += 1;
+        }
+    }
+    (!count.is_empty()).then(|| {
+        count
+            .into_values()
+            .filter(|(_, _, c)| *c == 1)
+            .map(|(a, b, _)| (a, b))
+            .collect()
+    })
+}
+
+/// 同じ点とみなす丸め(0.0001 mm)。
+fn key(p: [f64; 2]) -> (i64, i64) {
+    ((p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64)
 }
 
 /// 面 `face`(外向きの法線 `n`)の上を、辺 `e` から直角に進んで縁に当たるまでの距離の最小。
@@ -60,47 +178,13 @@ fn face_width(
     edges: &[EdgeInfo],
     taper: bool,
 ) -> Option<f64> {
-    use std::collections::HashMap;
-    let fi = mesh.face_names.iter().position(|f| f == face)? as u32;
-    let v = k::sub(e.b, e.a);
-    let length = k::dot(v, v).sqrt();
-    let d = k::scale(v, 1.0 / length);
-    // 面の上を辺から離れる向き(出っ張った辺では相手の面の法線と逆、へこんだ辺では同じ側)
-    let mut w = k::cross(d, n);
-    if (k::dot(w, other) > 0.0) == e.convex {
-        w = k::scale(w, -1.0);
-    }
-    let to2 = |p: [f32; 3]| {
-        let q = k::sub([p[0] as f64, p[1] as f64, p[2] as f64], e.a);
+    let (d, w) = on_face(e, n, other);
+    let length = k::dot(k::sub(e.b, e.a), d);
+    let to2 = |p: P3| {
+        let q = k::sub(p, e.a);
         [k::dot(q, d), k::dot(q, w)]
     };
-    // 面の三角形の辺のうち、1 つの三角形にしか使われないものが面の縁
-    let key = |p: [f64; 2]| ((p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64);
-    // 端点の組 → (向き付きの端点, 使う三角形の数)
-    type Uses = HashMap<((i64, i64), (i64, i64)), ([f64; 2], [f64; 2], i32)>;
-    let mut count: Uses = HashMap::new();
-    for (t, _) in mesh
-        .triangles
-        .iter()
-        .zip(&mesh.triangle_faces)
-        .filter(|(_, f)| **f == fi)
-    {
-        let c = t.map(|i| to2(mesh.positions[i as usize]));
-        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
-            let (ka, kb) = (key(a), key(b));
-            let k = if ka <= kb { (ka, kb) } else { (kb, ka) };
-            count.entry(k).or_insert((a, b, 0)).2 += 1;
-        }
-    }
-    if count.is_empty() {
-        return None;
-    }
-    let border: Vec<([f64; 2], [f64; 2])> = count
-        .into_values()
-        .filter(|(_, _, c)| *c == 1)
-        .map(|(a, b, _)| (a, b))
-        .collect();
-    let border = outer_loop(&border, key);
+    let border = outer_loop(&face_border(mesh, face, to2)?, key);
     // 面の向こうの縁の線(両端)が、同じ面に掛ける別の選んだ辺の上にあれば、その辺
     let shared = |a: [f64; 2], b: [f64; 2]| {
         edges.iter().find(|o| {

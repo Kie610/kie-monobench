@@ -68,7 +68,7 @@ pub(super) fn cylinder(
 }
 
 /// 平らな面の選び方(外向きの法線と、面を含む平面の上の点)。
-type Plane = ([f64; 3], [f64; 3]);
+pub(super) type Plane = ([f64; 3], [f64; 3]);
 const NX: [f64; 3] = [-1.0, 0.0, 0.0];
 const Y: [f64; 3] = [0.0, 1.0, 0.0];
 const NZ: [f64; 3] = [0.0, 0.0, -1.0];
@@ -80,7 +80,11 @@ const fn top(z: f64) -> Plane {
 }
 
 /// 2 つの平面の間の辺の参照(切り欠きで分かれた面は、それぞれ 1 本)。
-fn edges_of(faces: &[FaceInfo], id: FeatureId, pair: [Plane; 2]) -> Vec<serde_json::Value> {
+pub(super) fn edges_of(
+    faces: &[FaceInfo],
+    id: FeatureId,
+    pair: [Plane; 2],
+) -> Vec<serde_json::Value> {
     let on = |(n, p): Plane| {
         faces
             .iter()

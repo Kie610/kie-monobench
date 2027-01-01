@@ -1201,6 +1201,20 @@ pub fn piece_count(kernel: &dyn kmb_core::Kernel, shape: ShapeHandle) -> Option<
     pieces(kernel, shape)
 }
 
+/// 面を動かして削った後 `after` で、形が前 `before` より多くの塊に分かれた時の注意。足元を削られた
+/// 出っ張りが、離れたまま同じボディに残っているのに気付かないのを防ぐ(形は作る)。
+pub fn came_apart(
+    kernel: &dyn kmb_core::Kernel,
+    before: ShapeHandle,
+    after: ShapeHandle,
+) -> Option<kmb_core::WarningMessage> {
+    (pieces(kernel, after)? > pieces(kernel, before)?).then(|| kmb_core::WarningMessage {
+        id: "feature-face-came-apart-warning".into(),
+        args: Default::default(),
+        fallback: "面を動かすと、形が離れた塊に分かれます(面の上に載った形の足元が無くなっていないか確かめてください)".into(),
+    })
+}
+
 /// 形の網の、頂点でつながる三角形の組の数(離れた塊ごとに 1 つ。空洞の殻も 1 つに数える)。
 /// 面ごとに重ねて持つ頂点は、位置を 0.001 mm で丸めて 1 つにする。網が作れなければ `None`。
 fn pieces(kernel: &dyn kmb_core::Kernel, shape: ShapeHandle) -> Option<usize> {

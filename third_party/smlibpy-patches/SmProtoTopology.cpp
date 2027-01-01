@@ -30,6 +30,10 @@
 //   fails. MakeEdgeInFace() can fail after it has put the Edge into the Brep; the curves were then
 //   deleted under that Edge, and GlueCoincidentBrepVertices or the Edge's destructor read them
 //   (inner shell of a box with a thin boss stacked on a wide one).
+//   SmProtoTopologyManager::ResolveOverlappingProtoEdges takes the ProtoEdges it deletes off every
+//   ProtoFace that lists them, not only off the first one found. Another ProtoFace kept pointers to
+//   them, and UpdateFaces read them: a crash now and then (moving the outer wall of a box with a
+//   cavity inward past the cavity).
 // The original notices follow unchanged.
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -7222,8 +7226,7 @@ SmBoolean bDebugMe=FALSE;
       //   bFoundOverlapGroup = TRUE - found a Overlapping Group to process
   
       // locals
-      SmBoolean                 bReplaceCoinPE = FALSE ;
-      SmProtoFace             * pPF            = NULL ;
+      SmTArray<SmProtoFace *>   sReplacePFs ; // kie-monobench patch: every ProtoFace that listed one of the overlapping PEs
       SmTArray<SmProtoFace *>   sPFs           = GetProtoFaces() ;
       
       // gwc - does this next section need to be rewritten for multiple CoinPF cases
@@ -7235,11 +7238,12 @@ SmBoolean bDebugMe=FALSE;
 
       // PFs keep a list of coincident PEs. Remember when any Overlap PE is also a PF coincident PE so that stale pointers can be refreshed.
       
-      // remember the first pPF where any of the sOverLappingGroup are listed as a pPF->CoinProtoEdge - gwc: should we check all pPF and keep a list?
+      // remember every pPF where any of the sOverLappingGroup are listed as a pPF->CoinProtoEdge (kie-monobench patch)
       for(jj=0;jj<sPFs.GetSize();jj++)
         {
-          // remember 1st ProtoFace found with CoinPEs from this OverlappingPE group - gwc: should we check all pPF and keep a list?
-          pPF = sPFs[jj] ; 
+          // kie-monobench patch: look at all ProtoFaces. Two or more can share the overlapping PEs, and each of
+          // them would keep pointers to the PEs deleted below.
+          SmProtoFace * pPF = sPFs[jj] ; 
 
           // locals
           SmTArray<SmProtoEdge *> * pCoinPEs = pPF->GetCoincProtoEdges() ;
@@ -7250,10 +7254,7 @@ SmBoolean bDebugMe=FALSE;
 
           // remember when elements were removed from pCoinPEs
           if(pCoinPEs->GetSize() != sSize )
-            {
-              bReplaceCoinPE = TRUE ;
-              break ;
-            }
+            { sReplacePFs.Add(pPF) ; }
         } // end check for these PEs on existing PFs
   
       // next: Delete all OverlappingPE->EdgeDef and any PV that has no remaining PEs
@@ -7342,8 +7343,7 @@ SmBoolean bDebugMe=FALSE;
       // arrive here when:
       //   pTopo1         = 1st min dim Brep1 src object found, lDim1 = dim of pTopo1
       //   pTopo2         = 1st min dim Brep2 src object found, lDim2 = dim of pTopo2
-      //   bReplaceCoinPE = TRUE when any Overlap PE is also a Face coincident PE
-      //   pF             = First Face where any Overlapping PE was listed as a CoinFace (bReplaceCoinPE == TRUE), else NULL
+      //   sReplacePFs    = every ProtoFace where any Overlapping PE was listed as a CoinFace (kie-monobench patch)
       // all PE[ii]->OverlapGroupPEs have been removed from ProtoTopo model and deleted
       // all PE[ii]->OverlapGroupPVs whose PE counts went to zero have been deleted
       
@@ -7575,11 +7575,10 @@ SmBoolean bDebugMe=FALSE;
                                                        //                FALSE = rpNewPE was found
                                                        // 
               // when any OverlappingPE was a CoinPE in pPF - add all New or Found PEs back into the PF->CoincPE list
-              if(pNewPE && bReplaceCoinPE)
+              if(pNewPE)
                 {
-                  SmTArray< SmProtoEdge* > * pCoinPEs;
-                  pCoinPEs = pPF->GetCoincProtoEdges();
-                  pCoinPEs->AddUnique(pNewPE) ;
+                  for(ULONG ll=0;ll<sReplacePFs.GetSize();ll++)
+                    { pNewPE->RelateCoincidentPF(sReplacePFs[ll]) ; }
                 }
             } // end for each curve interval
         } // end for each curve classification

@@ -244,6 +244,33 @@ fn failed(what: &'static str) -> impl Fn(String) -> KernelError {
     move |m| KernelError::Failed(format!("{what}: {m}"))
 }
 
+/// 輪郭を、穴を除いた輪郭と、穴ごとの輪郭(反時計回りに直した物)に分ける。
+fn without_holes(profile: &Profile) -> (Profile, Vec<Profile>) {
+    let region = |outer: &ProfileLoop| {
+        let mut outer = outer.clone();
+        if outer.signed_area() < 0.0 {
+            outer.reverse();
+        }
+        k::Region {
+            outer,
+            holes: vec![],
+        }
+    };
+    let of = |regions| Profile {
+        plane: profile.plane,
+        regions,
+    };
+    let regions = &profile.regions;
+    (
+        of(regions.iter().map(|r| region(&r.outer)).collect()),
+        regions
+            .iter()
+            .flat_map(|r| &r.holes)
+            .map(|l| of(vec![region(l)]))
+            .collect(),
+    )
+}
+
 /// ロフトの断面を、穴を除いた外側の断面と、穴ごとの断面の並び(反時計回りに直した穴)に分ける。
 /// 穴は断面ごとに同じ数とし、前の断面の穴にいちばん近い穴を同じ穴とみなす。
 fn hollow(sections: &[k::Profile]) -> Result<(Vec<k::Profile>, Vec<Vec<k::Profile>>), String> {
@@ -889,6 +916,42 @@ const THIN_ANGLE: f64 = 1e-3;
 fn is_closed_solid(brep: &ffi::Brep) -> Result<bool, KernelError> {
     let (manifold, solids, _) = brep.check().map_err(failed("立体の検査"))?;
     Ok(manifold && solids >= 1)
+}
+
+/// 面 `n` 枚のうち、`keep` に無い面。
+fn keep_mask(keep: &[usize], n: usize) -> Vec<bool> {
+    (0..n).map(|i| !keep.contains(&i)).collect()
+}
+
+/// 面 `keep` を `distance` だけ動かした板 `slab` が、動かす面に接していない面(`apart`)まで取り込んだか。
+/// カーネルは、面のそばに載った出っ張りを丸ごと含めた板を、閉じた立体として返すことがある。
+/// 動かした先の面は、離れた面とちょうど重なってよい。
+fn takes_in(
+    src: &ffi::Brep,
+    slab: &ffi::Brep,
+    keep: &[usize],
+    apart: &[bool],
+    distance: f64,
+) -> Result<bool, KernelError> {
+    let gap = |i: usize, p: P3| src.face_distance(i, p).map_err(failed("面までの距離"));
+    for f in slab
+        .faces(ffi::FACE_INNER_POINT)
+        .map_err(failed("面の列挙"))?
+    {
+        let mut near = f64::INFINITY;
+        for &i in keep {
+            near = near.min(gap(i, f.point)?);
+        }
+        if (near - distance).abs() < 1e-5 {
+            continue;
+        }
+        for i in (0..apart.len()).filter(|i| apart[*i]) {
+            if gap(i, f.point)? < 1e-6 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// 2 つの輪が触れるとみなす距離(mm)。スケッチが線の端をまとめる距離より広い。
@@ -1653,10 +1716,23 @@ impl Kernel for SmlibKernel {
         scale: f64,
         tag: &str,
     ) -> Result<ShapeHandle, KernelError> {
-        let surfaces =
-            skin::sweep(profile, path, twist, scale, tag).map_err(KernelError::Failed)?;
-        let h = self.skin_solid(surfaces, tag, "スイープ")?;
-        self.not_inside_out(h, "スイープ")
+        let solid = |profile: &Profile| {
+            let surfaces =
+                skin::sweep(profile, path, twist, scale, tag).map_err(KernelError::Failed)?;
+            let h = self.skin_solid(surfaces, tag, "スイープ")?;
+            self.not_inside_out(h, "スイープ")
+        };
+        let (outer, holes) = without_holes(profile);
+        if holes.is_empty() || !skin::is_closed(path) {
+            return solid(profile);
+        }
+        // 閉じた経路では外の壁と穴の壁をつなぐ端の面が無く、縫うと穴の中も中身のある立体になる。
+        // 穴は別に掃引して引く
+        let mut h = solid(&outer)?;
+        for hole in &holes {
+            h = self.boolean(BooleanOp::Subtract, h, solid(hole)?)?;
+        }
+        Ok(h)
     }
 
     fn wrap_solid(
@@ -1988,6 +2064,13 @@ impl Kernel for SmlibKernel {
                 // 前のオフセットでできた面(SMLib が B-spline で近似した面)は、凸の辺を延ばす指定では
                 // 板が崩れることがある。崩れたら指定を外して作り直す
                 let mut found = None;
+                // 動かす面に接していない面(面の上に載った出っ張りなど)
+                let mut apart: Vec<bool> = keep_mask(&keep, src.names.len());
+                for e in src.brep.all_edges().map_err(failed("辺の列挙"))? {
+                    if e.faces.iter().any(|f| keep.contains(f)) {
+                        e.faces.iter().for_each(|f| apart[*f] = false);
+                    }
+                }
                 for flags in [3, 2, 1, 0] {
                     let Ok(slab) = src.brep.shell_with(&open, distance, flags) else {
                         continue;
@@ -1999,7 +2082,12 @@ impl Kernel for SmlibKernel {
                             "offset slab {flags}: manifold {manifold} solids {solids} volume {v}"
                         );
                     }
-                    if manifold && solids >= 1 && v.is_finite() && v > 1e-9 {
+                    if manifold
+                        && solids >= 1
+                        && v.is_finite()
+                        && v > 1e-9
+                        && !takes_in(&src.brep, &slab, &keep, &apart, distance.abs())?
+                    {
                         found = Some(slab);
                         break;
                     }
