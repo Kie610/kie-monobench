@@ -345,6 +345,17 @@ impl Feature for Sketch3d {
             out.insert("profile".to_string(), profile.to_value());
             out.insert("faces".to_string(), faces.to_value());
         }
+        if let kmb_sketch::SolveStatus::Inconsistent { conflicting } = &sol.status {
+            let ids: Vec<String> = conflicting.iter().map(ToString::to_string).collect();
+            kmb_core::withhold(
+                &mut out,
+                format!(
+                    "スケッチの寸法か拘束を直してください。満たせない拘束 {}件: {}",
+                    ids.len(),
+                    ids.join(", ")
+                ),
+            );
+        }
         kmb_core::add_warnings(&mut out, warnings);
         Ok(out)
     }

@@ -173,6 +173,9 @@ pub(crate) fn fixes(own: &[kmb_core::Fix], h: &Health) -> Vec<String> {
     if m.contains("設定の欄「") {
         v.push("機能を編集して、空の欄を埋める(選び直す)");
     }
+    if m.contains("の形が決まっていないので計算しません") {
+        v.push("文に出ている元の機能を編集して直す(直すとこの機能も計算し直す)");
+    }
     if m.contains("参照が切れ") || m.contains("見つかりません") || m.contains("ありません")
     {
         v.push("前の機能を変えた・抑制した・消した時は、面や辺を選び直す(編集パネルの「選んだ面に付け替える」も使える)");

@@ -542,24 +542,13 @@ impl Feature for Sketch {
         if let Some(reason) = sketch.spline_fault(&solution) {
             return Err(EvalError::InvalidData(reason));
         }
-        // 線が裏返る大きさの時の位置は、寸法が変わる前の形のまま。その形を後ろの機能に渡すと、寸法と違う形が
-        // 黙ってできるので、形の出力を空にして後ろだけを誤りにする(解は残し、スケッチは直せる)
-        let nothing = Sketch::default();
-        let mut shaped = solution.clone();
-        let shape = if solution.folded.is_empty() {
-            sketch
-        } else {
-            shaped.points.clear();
-            shaped.lone.clear();
-            &nothing
-        };
-        let (profile, _) = profile_of(&default_profile_sketch(shape), &shaped, plane);
-        let faces = faces_of(shape, &shaped, plane);
-        let curves = curves_of(shape, &shaped, plane);
-        let paths = Paths(entity_segments(shape, &shaped, true));
-        let items = sketch_items(shape, &shaped, plane);
+        let (profile, _) = profile_of(&default_profile_sketch(sketch), &solution, plane);
+        let faces = faces_of(sketch, &solution, plane);
+        let curves = curves_of(sketch, &solution, plane);
+        let paths = Paths(entity_segments(sketch, &solution, true));
+        let items = sketch_items(sketch, &solution, plane);
         let mut out: Outputs = [
-            ("points".to_string(), points_of(&shaped, plane).to_value()),
+            ("points".to_string(), points_of(&solution, plane).to_value()),
             ("sketch".to_string(), solution.to_value()),
             ("profile".to_string(), profile.to_value()),
             ("faces".to_string(), faces.to_value()),
@@ -568,11 +557,17 @@ impl Feature for Sketch {
             ("items".to_string(), items.to_value()),
             (
                 kmb_interchange::split::SPLIT_OUTPUT.to_string(),
-                split_curves(shape).to_value(),
+                split_curves(sketch).to_value(),
             ),
         ]
         .into();
         if let Some(reason) = inconsistency_reason(sketch, &solution) {
+            // 解けない時の位置は寸法と合わない。そのまま後ろの機能に渡すと、寸法と違う大きさの形が黙って
+            // できるので使わせない(解と線は残し、スケッチを見て直せるようにする)
+            kmb_core::withhold(
+                &mut out,
+                format!("スケッチの寸法か拘束を直してください。{reason}"),
+            );
             out.insert("diagnosis".into(), SolveDiagnosis(reason).to_value());
         }
         if let Some(p) = placed {
@@ -779,6 +774,8 @@ mod removal_connection_tests;
 mod semicircle_radius_tests;
 #[cfg(test)]
 mod small_drift_tests;
+#[cfg(test)]
+mod unsolved_tests;
 #[cfg(test)]
 mod zero_dimension_tests;
 #[cfg(test)]

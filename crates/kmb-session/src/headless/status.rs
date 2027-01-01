@@ -108,6 +108,11 @@ impl Headless {
         match v {
             Value::Scalar(q) => q.to_string(),
             Value::Shape(h) => format!("形状 {}", h.0),
+            Value::Custom { type_key, .. }
+                if type_key == <kmb_core::Withheld as kmb_core::Payload>::TYPE =>
+            {
+                "後ろの機能に使わせない".into()
+            }
             Value::Custom { type_key, .. } => self
                 .modules
                 .extensions

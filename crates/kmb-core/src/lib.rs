@@ -48,7 +48,8 @@ pub use extension::{JobChange, JobControl, JobProgress};
 pub use face_names::{FaceAliases, SPLIT_BY, rejoined_face, rejoined_note};
 pub use feature::{
     CONCURRENT, EvalCtx, EvalError, Factory, Feature, InputRef, ModelParam, Names, Outputs,
-    Registry, Value, WARNINGS, add_warnings, expr_inputs, template_inputs, warnings_of,
+    Registry, Value, WARNINGS, WITHHELD, add_warnings, expr_inputs, template_inputs, warnings_of,
+    withhold,
 };
 pub use ids::{FeatureId, ParamId};
 pub use kernel::{
@@ -63,7 +64,7 @@ pub use modules::{Module, Modules, registry_of};
 pub use names::{numbered_name, unique_name};
 pub use payload::{
     LINES_TYPE, Lines, PICTURE, POINTS_TYPE, Payload, Picture, PointId, Points, TOOL_PREVIEW,
-    ToolOp, ToolPreview, WIRES_TYPE, Warnings, Wire, Wires,
+    ToolOp, ToolPreview, WIRES_TYPE, Warnings, Wire, Wires, Withheld,
 };
 pub use problem::{Problem, ProblemKind};
 pub use recompute::{
