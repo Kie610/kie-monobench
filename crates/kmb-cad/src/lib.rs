@@ -9,6 +9,7 @@ pub mod cylinder;
 mod face_profile;
 mod flush;
 mod inspect;
+pub mod pieces;
 pub mod plane;
 mod point_ref;
 pub mod refind;
@@ -31,6 +32,7 @@ pub use face_profile::{
 };
 pub use flush::{EXTENSIONS, FlushTarget, extend_flush};
 pub use inspect::{InspectCommands, MEASURE};
+pub use pieces::FaceAround;
 pub use target::default_body;
 pub use visibility::SET_VISIBILITY;
 

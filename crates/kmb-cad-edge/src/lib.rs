@@ -74,6 +74,9 @@ pub struct EdgeSelection {
     /// `edges` の辺の、選んだ時に両端で会っていた面(覚えていない辺は無い)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ends: Vec<EdgeEnds>,
+    /// `faces` の面の、選んだ時のまわりの面(覚えていない面は無い)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub around: Vec<FaceAround>,
 }
 
 impl EdgeSelection {
@@ -204,6 +207,10 @@ pub struct FilletRow {
     /// 文書へ入れる時に書く。項目の無い辺は面の名前の組だけで探す
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ends: Vec<EdgeEnds>,
+    /// `edges` の面が分かれた面の切れ端の時、選んだ時のまわりの面([`FaceAround`])。文書へ入れる時に書く。
+    /// 項目の無い面は名前だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub around: Vec<FaceAround>,
 }
 
 /// フィレットの半径の種類。
@@ -293,6 +300,10 @@ pub struct ChamferRow {
     /// 文書へ入れる時に書く。項目の無い辺は面の名前の組だけで探す
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ends: Vec<EdgeEnds>,
+    /// `edges` の面が分かれた面の切れ端の時、選んだ時のまわりの面([`FaceAround`])。文書へ入れる時に書く。
+    /// 項目の無い面は名前だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub around: Vec<FaceAround>,
 }
 
 /// 面取りの種類(スケッチの面取りともそろえる)。
@@ -371,6 +382,7 @@ pub trait EdgeRow {
     fn value_mut(&mut self) -> &mut String;
     fn straight_only(&self) -> bool;
     fn ends(&self) -> &[EdgeEnds];
+    fn around(&self) -> &[FaceAround];
     fn new(edges: Vec<Ref>, value: String, straight_only: bool) -> Self;
     /// 前の形の値の項目名
     const VALUE: &'static str;
@@ -392,6 +404,9 @@ impl EdgeRow for FilletRow {
     fn ends(&self) -> &[EdgeEnds] {
         &self.ends
     }
+    fn around(&self) -> &[FaceAround] {
+        &self.around
+    }
     fn new(edges: Vec<Ref>, radius: String, straight_only: bool) -> Self {
         FilletRow {
             edges,
@@ -402,6 +417,7 @@ impl EdgeRow for FilletRow {
             mid_radii: None,
             continuity: Continuity::G1,
             ends: vec![],
+            around: vec![],
         }
     }
     const VALUE: &'static str = "radius";
@@ -423,6 +439,9 @@ impl EdgeRow for ChamferRow {
     fn ends(&self) -> &[EdgeEnds] {
         &self.ends
     }
+    fn around(&self) -> &[FaceAround] {
+        &self.around
+    }
     fn new(edges: Vec<Ref>, distance: String, straight_only: bool) -> Self {
         ChamferRow {
             edges,
@@ -432,6 +451,7 @@ impl EdgeRow for ChamferRow {
             flip: false,
             straight_only,
             ends: vec![],
+            around: vec![],
         }
     }
     const VALUE: &'static str = "distance";
@@ -583,6 +603,7 @@ fn row_selection(row: &impl EdgeRow) -> Result<EdgeSelection, EvalError> {
         faces: vec![],
         arcs: !row.straight_only(),
         ends: row.ends().to_vec(),
+        around: row.around().to_vec(),
     };
     for r in row.refs() {
         match r {
@@ -1111,13 +1132,19 @@ fn apply(
     }
     let faces = kernel.faces(body).map_err(kernel_err)?;
     let flat = |name: &str| {
-        let mut parts = faces.iter().filter(|f| renamed::whole(&f.name) == name);
+        let mut parts = faces
+            .iter()
+            .filter(|f| kmb_cad::pieces::whole(&f.name) == name);
         parts.next().is_some_and(|f| f.planar.is_some()) && parts.all(|f| f.planar.is_some())
     };
     // 辺ごとの大きさと行(誤りの文で行を示す)
     let mut picked: Vec<(EdgeInfo, Shape, usize)> = Vec::new();
     let mut warnings = Vec::new();
     for (row, (select, shape)) in rows.iter().enumerate() {
+        let mut select = select.clone();
+        select.faces =
+            kmb_cad::pieces::faces_now(kernel, body, &select.faces, &select.around, &mut warnings)
+                .map_err(|m| in_row(EvalError::InvalidData(m), row, rows.len()))?;
         let found = select
             .resolve(&all, &flat, chain, &mut warnings)
             .map_err(|e| in_row(e, row, rows.len()))?;

@@ -9,6 +9,8 @@ use kmb_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::pieces::whole;
+
 /// 軸。`Vector` は機能の数の欄(向きと通る点)で決める。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -188,18 +190,37 @@ impl AxisRef {
 
 /// ボディ `shape` の、両側の面が `faces` の辺を軸にした時の通る点と向き(まっすぐな辺はその直線、
 /// 円の辺は円の中心を通る円の軸)。曲がった辺や見つからない辺は `None`。
+///
+/// 面が溝などで分かれて切れ端の番号が変わっても、選んだ軸は同じ所に残る。まっすぐな辺は 2 つの平面の
+/// 境目、円の辺は平面とそれに垂直な円筒の境目なので、分かれる前が同じ面の組の辺はどれも同じ軸になる。
+/// 組の名前の辺が無い時は、その中の辺を使う(1 本の軸にそろわなければ `None`)。
 pub fn edge_axis(
     kernel: &dyn k::Kernel,
     shape: k::ShapeHandle,
     faces: &[String; 2],
 ) -> Option<(P3, P3)> {
-    let same = |f: &[String; 2]| {
-        (f[0] == faces[0] && f[1] == faces[1]) || (f[0] == faces[1] && f[1] == faces[0])
+    let between = |e: &kmb_core::EdgeInfo, name: fn(&str) -> &str| {
+        let [a, b] = [name(&faces[0]), name(&faces[1])];
+        let [p, q] = [name(&e.faces[0]), name(&e.faces[1])];
+        (p == a && q == b) || (p == b && q == a)
     };
     let mut all = kernel.edges(shape).unwrap_or_default();
     all.extend(kernel.arc_edges(shape).unwrap_or_default());
-    let e = all.iter().find(|e| same(&e.faces))?;
-    line_of(e)
+    if let Some(e) = all.iter().find(|e| between(e, |n| n)) {
+        return line_of(e);
+    }
+    let mut lines = all.iter().filter(|e| between(e, whole)).map(line_of);
+    let first = lines.next()??;
+    lines
+        .all(|l| l.is_some_and(|l| on_one_line(first, l)))
+        .then_some(first)
+}
+
+/// 2 本の軸(通る点と向き)が、同じ向きの同じ直線か。
+fn on_one_line((p, d): (P3, P3), (q, e): (P3, P3)) -> bool {
+    let len = |v: P3| k::dot(v, v).sqrt();
+    let off = k::cross(k::sub(q, p), d);
+    k::dot(d, e) > (1.0 - 1e-12) * len(d) * len(e) && len(off) < 1e-6 * len(d)
 }
 
 /// 機能 `feature` のボディの、両側の面が `faces` の辺が円の辺か。

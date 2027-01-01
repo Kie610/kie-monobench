@@ -26,6 +26,7 @@ fn shell(faces: Vec<Ref>, direction: ShellDirection) -> Shell {
         thickness: "2 mm".into(),
         direction,
         tangent_chain: false,
+        around: vec![],
     }
 }
 
@@ -329,6 +330,7 @@ fn a_sealed_void_survives_a_cut_beside_it() {
             thickness: "1 mm".into(),
             direction: ShellDirection::Inside,
             tangent_chain: false,
+            around: vec![],
         })
         .unwrap(),
     );
@@ -502,6 +504,7 @@ fn shell_of_a_body_refuses_when_the_closed_void_is_not_made() {
                 thickness: "0.5 mm".into(),
                 direction: dir,
                 tangent_chain: false,
+                around: vec![],
             })
             .unwrap(),
         );

@@ -75,6 +75,10 @@ pub struct Revolve {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub faces: Vec<kmb_core::Ref>,
+    /// `faces` の面が分かれた面の切れ端の時、選んだ時のまわりの面([`kmb_cad::FaceAround`])。文書へ
+    /// 入れる時に書く。項目の無い面は名前だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub around: Vec<kmb_cad::FaceAround>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<String>,
     pub axis: Axis,
@@ -117,6 +121,7 @@ impl Default for Revolve {
             profile: None,
             source: Source::Sketch,
             faces: vec![],
+            around: vec![],
             regions: vec![],
             axis: Axis::Auto,
             angle: full_turn(),
@@ -435,7 +440,27 @@ impl Feature for Revolve {
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
-        let (profiles, warnings) = self.profiles(ctx)?;
+        let mut moved = Vec::new();
+        let faces = kmb_cad::pieces::refs_now(
+            ctx.kernel(),
+            &|f| body_of(ctx, f),
+            &self.faces,
+            &self.around,
+            &mut moved,
+        )?;
+        if faces != self.faces {
+            // 番号が変わった切れ端は、今の名前で選んだ物として計算する
+            let now = Revolve {
+                faces,
+                around: Vec::new(),
+                ..self.clone()
+            };
+            let mut out = now.evaluate(ctx)?;
+            kmb_core::add_warnings(&mut out, moved);
+            return Ok(out);
+        }
+        let (profiles, mut warnings) = self.profiles(ctx)?;
+        warnings.extend(moved);
         let parts = profiles
             .into_iter()
             .map(|profile| self.recipe(ctx, profile))
@@ -667,7 +692,8 @@ pub fn register(reg: &mut Registry) {
             )
             .fields(operation_fields())
             .fix("", "回転の軸が輪郭を横切っていないか、軸を選び直して確かめる")
-            .fix("平面の上にありません", "右クリックの「回転軸を選ぶ」で、輪郭と同じ平面にある原点の軸かスケッチの線を選び直す"),
+            .fix("平面の上にありません", "右クリックの「回転軸を選ぶ」で、輪郭と同じ平面にある原点の軸かスケッチの線を選び直す")
+            .remember(kmb_cad::pieces::remember),
         |d| Ok(Box::new(parse::<Revolve>(d)?)),
     );
 }

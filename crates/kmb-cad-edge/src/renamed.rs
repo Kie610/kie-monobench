@@ -7,16 +7,10 @@
 use kmb_core::EdgeInfo;
 use kmb_core::kernel::P3;
 
+use kmb_cad::pieces::whole;
+
 /// 端が同じ点とみなす距離(mm)。
 const SAME_POINT: f64 = 1e-6;
-
-/// 分かれる前の面の名前。切れ端の名前(`元#k`・`元~機能#k`)でなければ、そのまま返す。
-pub(crate) fn whole(name: &str) -> &str {
-    name.match_indices(['#', kmb_core::SPLIT_BY])
-        .map(|(at, _)| &name[..at])
-        .find(|head| kmb_core::rejoined_face(name, [*head]).is_some())
-        .unwrap_or(name)
-}
 
 /// 面を作った機能の印(名前の先頭の `f3`)。
 fn maker(name: &str) -> &str {
