@@ -681,6 +681,10 @@ impl Feature for Constraint {
         Ok(v)
     }
 
+    fn optional_inputs(&self) -> Vec<InputRef> {
+        crate::joint::attached_inputs(&self.attached).collect()
+    }
+
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         if self.bodies.is_empty() {
             return Err(bad("動かすボディがありません"));

@@ -102,6 +102,13 @@ impl From<ExprError> for EvalError {
 pub trait Feature {
     /// 依存先を宣言する。再計算はこれで依存を調べ、評価の順序とキャッシュを決める。
     fn inputs(&self) -> Result<Vec<InputRef>, EvalError>;
+    /// [`Feature::inputs`] のうち、元の機能が値を出していなくても(抑制した・削除した・計算できない)、
+    /// 無いまま計算できる物。例えば部品を動かす機能が一緒に動かすスケッチは、無くなっても部品は動かせる。
+    /// 値が無ければ [`EvalCtx::output`] は誤りを返すので、機能はそれを飛ばす。元の機能がタイムラインで
+    /// 後ろにある時と、形が決まっていない時([`withhold`])は、ほかの入力と同じく止まる。
+    fn optional_inputs(&self) -> Vec<InputRef> {
+        Vec::new()
+    }
     /// 入力から出力を作る。入力とカーネルには `ctx` からのみ触る。
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError>;
     /// パラメータ名の変更に合わせて、式を書き換えたデータを返す。`old` が自分の持つ

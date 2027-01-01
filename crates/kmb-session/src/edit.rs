@@ -521,7 +521,7 @@ pub fn joints_losing_partner(
                 == Some(kmb_interchange::role::kind::JOINT)
         })
         .map(|f| f.id)
-        .filter(|&f| uses(data, registry, f).iter().any(|u| ids.contains(u)))
+        .filter(|&f| needs(data, registry, f).iter().any(|u| ids.contains(u)))
         .collect()
 }
 
@@ -587,13 +587,14 @@ pub fn groups_emptied<'a>(data: &'a DocumentData, ids: &[FeatureId]) -> Vec<&'a 
         .collect()
 }
 
-/// 機能 `ids` を使っている機能(`ids` 自身を除く。タイムラインの順)。消す前の確かめに使う。
+/// 機能 `ids` が無いと計算できない機能のうち、直接使う物(`ids` 自身を除く。タイムラインの順)。
+/// 消す前の確かめに使う。
 pub fn users(data: &DocumentData, registry: &Registry, ids: &[FeatureId]) -> Vec<FeatureId> {
     data.features
         .iter()
         .map(|f| f.id)
         .filter(|f| !ids.contains(f))
-        .filter(|&f| uses(data, registry, f).iter().any(|u| ids.contains(u)))
+        .filter(|&f| needs(data, registry, f).iter().any(|u| ids.contains(u)))
         .collect()
 }
 
@@ -602,7 +603,7 @@ pub fn dependents(data: &DocumentData, registry: &Registry, ids: &[FeatureId]) -
     let mut gone: Vec<FeatureId> = ids.to_vec();
     let mut out = Vec::new();
     for f in data.features.iter().map(|f| f.id) {
-        if !gone.contains(&f) && uses(data, registry, f).iter().any(|u| gone.contains(u)) {
+        if !gone.contains(&f) && needs(data, registry, f).iter().any(|u| gone.contains(u)) {
             gone.push(f);
             out.push(f);
         }
@@ -634,8 +635,8 @@ pub fn move_conflict(
         }
     }
     // 動かす機能を使うものが前に来る
-    for f in users(data, registry, &[id]) {
-        if pos(f).is_some_and(|p| p < me) {
+    for f in data.features.iter().map(|f| f.id).filter(|f| *f != id) {
+        if uses(data, registry, f).contains(&id) && pos(f).is_some_and(|p| p < me) {
             return Some(format!(
                 "{}は{}を使うので、それより後ろへは動かせません",
                 names(data, &[f]),
@@ -962,7 +963,6 @@ pub enum GroupMode {
     Gather,
 }
 
-/// 機能 `id` が使う、前の機能。
 /// 機能 `id` が使う機能(タイムラインの順)。右クリックの「スケッチを編集」に使う。
 pub fn used_features(data: &DocumentData, registry: &Registry, id: FeatureId) -> Vec<FeatureId> {
     let used = uses(data, registry, id);
@@ -973,17 +973,36 @@ pub fn used_features(data: &DocumentData, registry: &Registry, id: FeatureId) ->
         .collect()
 }
 
+/// 機能 `id` が使う前の機能の全部(無くても計算できる物も。並べ替えの確かめと、たどる時に使う)。
 fn uses(data: &DocumentData, registry: &Registry, id: FeatureId) -> HashSet<FeatureId> {
+    sources(data, registry, id, |_, _| true)
+}
+
+/// 機能 `id` が使う前の機能のうち、無いと計算できない物(部品と一緒に動かすだけのスケッチなど、
+/// [`kmb_core::Feature::optional_inputs`] は入れない)。消す時の確かめに使う。
+fn needs(data: &DocumentData, registry: &Registry, id: FeatureId) -> HashSet<FeatureId> {
+    sources(data, registry, id, |optional, i| !optional.contains(i))
+}
+
+/// 機能 `id` の入力のうち、`keep`(無くてもよい入力の並び, 入力)が真の物を出す機能。
+fn sources(
+    data: &DocumentData,
+    registry: &Registry,
+    id: FeatureId,
+    keep: impl Fn(&[InputRef], &InputRef) -> bool,
+) -> HashSet<FeatureId> {
     let Some(f) = data.feature(id) else {
         return HashSet::new();
     };
     let Some(Ok(feature)) = registry.instantiate(&f.type_id, &f.data) else {
         return HashSet::new();
     };
+    let optional = feature.optional_inputs();
     feature
         .inputs()
         .unwrap_or_default()
         .into_iter()
+        .filter(|i| keep(&optional, i))
         .filter_map(|r| match r {
             InputRef::Output { feature, .. } => Some(feature),
             InputRef::Param { .. } | InputRef::Units => None,

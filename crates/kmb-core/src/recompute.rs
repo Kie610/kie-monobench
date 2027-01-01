@@ -571,16 +571,12 @@ pub(crate) fn run(
             && registry.has_mark(&entry.type_id, crate::CONCURRENT))
         .then(|| {
             catch_unwind(AssertUnwindSafe(|| {
-                registry
-                    .instantiate(&entry.type_id, &entry.data)?
-                    .ok()?
-                    .inputs()
-                    .ok()
-                    .map(|v| {
-                        v.iter()
-                            .map(|i| bodies.resolve(entry.id, i))
-                            .collect::<Vec<_>>()
-                    })
+                let feature = registry.instantiate(&entry.type_id, &entry.data)?.ok()?;
+                let resolve = |v: Vec<InputRef>| -> Vec<InputRef> {
+                    v.iter().map(|i| bodies.resolve(entry.id, i)).collect()
+                };
+                let optional = resolve(feature.optional_inputs());
+                Some((resolve(feature.inputs().ok()?), optional))
             }))
             .ok()
             .flatten()
@@ -595,7 +591,7 @@ pub(crate) fn run(
                 pending.iter().any(|j| j.id == f)
             })
         };
-        if concurrent.as_deref().is_none_or(waits) {
+        if concurrent.as_ref().is_none_or(|(v, _)| waits(v)) {
             run_jobs(
                 &mut pending,
                 data,
@@ -613,13 +609,14 @@ pub(crate) fn run(
                 stops,
             );
         }
-        if let Some(inputs) = concurrent {
+        if let Some((inputs, optional)) = concurrent {
             let mut hasher = DefaultHasher::new();
             entry.type_id.hash(&mut hasher);
             entry.data.to_string().hash(&mut hasher);
             let checked = inputs.iter().try_for_each(|input| {
                 check_input(
                     input,
+                    &optional,
                     i,
                     &position,
                     &params,
@@ -716,9 +713,15 @@ pub(crate) fn run(
                 let mut hasher = DefaultHasher::new();
                 entry.type_id.hash(&mut hasher);
                 entry.data.to_string().hash(&mut hasher);
+                let optional: Vec<InputRef> = feature
+                    .optional_inputs()
+                    .iter()
+                    .map(|o| bodies.resolve(entry.id, o))
+                    .collect();
                 for input in &inputs {
                     if let Err(st) = check_input(
                         &bodies.resolve(entry.id, input),
+                        &optional,
                         i,
                         &position,
                         &params,
@@ -1265,6 +1268,7 @@ fn error(message: String) -> FeatureStatus {
 #[allow(clippy::too_many_arguments)]
 fn check_input(
     input: &InputRef,
+    optional: &[InputRef],
     index: usize,
     position: &HashMap<FeatureId, usize>,
     params: &[ParamResult],
@@ -1325,6 +1329,15 @@ fn check_input(
             Ok(())
         }
         InputRef::Output { feature, slot } => {
+            // 無くてもよい入力は、元が値を出していなければ、無いことを鍵に入れて計算する
+            // (値が戻ったら計算し直す)
+            if optional.contains(input)
+                && !outputs.contains_key(feature)
+                && position.get(feature).is_none_or(|&p| p < index)
+            {
+                (feature, slot, "無い").hash(hasher);
+                return Ok(());
+            }
             let out = upstream(*feature)?;
             if let Some(crate::Withheld(reason)) = out
                 .get(crate::WITHHELD)
