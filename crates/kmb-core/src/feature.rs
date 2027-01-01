@@ -35,6 +35,18 @@ pub fn add_warnings(out: &mut Outputs, list: Vec<String>) {
     );
 }
 
+/// 後ろの機能に出力を使わせない理由のスロット。機能は計算できて直すための結果を持つが、その形が
+/// 決まりどおりでない時に入れる(例: 寸法が合わないスケッチ)。画面は出力をそのまま読める。
+pub const WITHHELD: &str = "withheld";
+
+/// この出力を読む後ろの機能を、`reason` を付けた誤りにする。
+pub fn withhold(out: &mut Outputs, reason: String) {
+    out.insert(
+        WITHHELD.into(),
+        crate::Payload::to_value(&crate::Withheld(reason)),
+    );
+}
+
 /// 出力の中の警告。
 pub fn warnings_of(out: &Outputs) -> Vec<String> {
     crate::warnings_with(out, |_| None)

@@ -118,6 +118,15 @@ impl Payload for Warnings {
     const TYPE: &'static str = "core.warnings";
 }
 
+/// 後ろの機能に出力を使わせない理由(出力 [`crate::WITHHELD`])。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Withheld(pub String);
+
+impl Payload for Withheld {
+    const TYPE: &'static str = "core.withheld@1";
+}
+
 /// 形を作る機能の道具の線を入れる出力の名前(押し出しなど)。
 pub const TOOL_PREVIEW: &str = "tool_preview";
 

@@ -50,6 +50,28 @@ fn double_factory(d: &serde_json::Value) -> Result<Box<dyn Feature>, EvalError> 
     Ok(Box::new(DoubleFeature(FeatureId(id))))
 }
 
+/// `{"expr": "..."}` を評価して `value` に出し、負なら後ろに使わせない
+struct WithholdingFeature(String);
+impl Feature for WithholdingFeature {
+    fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
+        expr_inputs(&self.0)
+    }
+    fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        let q = ctx.expr(&self.0)?;
+        let mut out: Outputs = [("value".to_string(), Value::Scalar(q))].into();
+        if q.value < 0.0 {
+            withhold(&mut out, "負の数です".into());
+        }
+        Ok(out)
+    }
+}
+fn withholding_factory(d: &serde_json::Value) -> Result<Box<dyn Feature>, EvalError> {
+    let e = d["expr"]
+        .as_str()
+        .ok_or(EvalError::InvalidData("expr がありません".into()))?;
+    Ok(Box::new(WithholdingFeature(e.to_string())))
+}
+
 /// 宣言せずにパラメータを読む(契約違反)
 struct SneakyFeature;
 impl Feature for SneakyFeature {
@@ -437,6 +459,38 @@ fn failures_block_downstream_but_not_the_rest() {
         matches!(r.feature(s), Some(FeatureStatus::Error { message }) if message.contains("宣言"))
     );
     assert!(matches!(r.feature(u), Some(FeatureStatus::Error { .. })));
+}
+
+/// 使わせない印の付いた出力は画面などが読めるが、読む機能は理由の付いた誤りになり、その後ろは止まる。
+/// 印が外れれば計算する。
+#[test]
+fn withheld_outputs_stop_the_features_that_read_them() {
+    let mut reg = registry();
+    reg.register("test.withholding@1", withholding_factory);
+    let mut doc = Document::new();
+    add_param(&mut doc, "n", "1");
+    let a = add_feature(&mut doc, "test.withholding@1", json!({"expr": "n"}));
+    let b = add_feature(&mut doc, "test.double@1", json!({"source": a.0}));
+    let c = add_feature(&mut doc, "test.double@1", json!({"source": b.0}));
+    for (n, whole) in [(1.0, true), (-1.0, false), (1.0, true)] {
+        let id = doc.data().params[0].id;
+        let expr = n.to_string();
+        doc.apply(Transaction::new("値", vec![Op::SetParamExpr { id, expr }]))
+            .unwrap();
+        let r = doc.recompute(&reg, &NullKernel);
+        assert_eq!(scalar(&r, a), Quantity::scalar(n));
+        if whole {
+            assert_eq!(scalar(&r, c), Quantity::scalar(4.0 * n));
+            continue;
+        }
+        assert!(
+            matches!(r.feature(b), Some(FeatureStatus::Error { message })
+                if message.contains("負の数です") && message.contains(&a.to_string()))
+        );
+        assert!(
+            matches!(r.feature(c), Some(FeatureStatus::Blocked { feature: Some(f), .. }) if *f == b)
+        );
+    }
 }
 
 #[test]

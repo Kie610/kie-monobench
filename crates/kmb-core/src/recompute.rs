@@ -1326,6 +1326,17 @@ fn check_input(
         }
         InputRef::Output { feature, slot } => {
             let out = upstream(*feature)?;
+            if let Some(crate::Withheld(reason)) = out
+                .get(crate::WITHHELD)
+                .and_then(crate::Payload::from_value)
+            {
+                let name = data
+                    .feature(*feature)
+                    .map_or(String::new(), |f| f.name.clone());
+                return Err(error(format!(
+                    "元の機能「{name}」({feature})の形が決まっていないので計算しません。{reason}"
+                )));
+            }
             let v = out
                 .get(slot)
                 .ok_or_else(|| error(format!("{feature} に出力 {slot} がありません")))?;

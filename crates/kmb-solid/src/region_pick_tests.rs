@@ -39,11 +39,8 @@ fn a_plate_with_two_holes_touching_at_one_point_extrudes() {
     assert!(close(v, (600.0 - 50.0 * PI) * 5.0, rel), "{v}");
 }
 
-#[test]
-fn a_flat_loop_of_a_3d_sketch_extrudes() {
-    let kernel = TestKernel::new();
-    let mut reg = registry();
-    kmb_sketch_3d::register(&mut reg);
+/// 高さ 5 mm の平面の上の、1 辺 10 mm の正方形の輪。(スケッチ、下の辺の両端)
+fn square_3d() -> (kmb_sketch_3d::Sketch3d, [kmb_sketch::EntityId; 2]) {
     let mut s = kmb_sketch_3d::Sketch3d::default();
     let p: Vec<_> = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
         .iter()
@@ -52,6 +49,49 @@ fn a_flat_loop_of_a_3d_sketch_extrudes() {
     for k in 0..4 {
         s.add_line(p[k], p[(k + 1) % 4]);
     }
+    (s, [p[0], p[1]])
+}
+
+/// 寸法が合わず解けない 3D スケッチからは形を作らず、押し出しに理由を出す。
+#[test]
+fn a_3d_sketch_that_cannot_be_solved_stops_the_extrude() {
+    let kernel = TestKernel::new();
+    let mut reg = registry();
+    kmb_sketch_3d::register(&mut reg);
+    for (second, whole) in [("10 mm", true), ("12 mm", false)] {
+        let (mut s, [a, b]) = square_3d();
+        for value in ["10 mm", second] {
+            s.add_constraint(kmb_sketch_3d::Kind3d::Distance {
+                a,
+                b,
+                value: value.into(),
+            });
+        }
+        let mut b = DocBuilder::new();
+        let sketch = b.feature(kmb_sketch_3d::SKETCH3D, "3D スケッチ", s);
+        let extrude = Extrude {
+            profile: Some(sketch),
+            distance: "4 mm".into(),
+            ..Default::default()
+        };
+        let body = b.feature(EXTRUDE, "押し出し", extrude);
+        let report = b.finish("平らな輪").recompute(&reg, &*kernel);
+        match report.feature(body).expect("押し出しの結果") {
+            kmb_core::FeatureStatus::Ok { .. } => assert!(whole, "{second}"),
+            kmb_core::FeatureStatus::Error { message } => {
+                assert!(!whole && message.contains("3D スケッチ"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_flat_loop_of_a_3d_sketch_extrudes() {
+    let kernel = TestKernel::new();
+    let mut reg = registry();
+    kmb_sketch_3d::register(&mut reg);
+    let (s, _) = square_3d();
     let mut b = DocBuilder::new();
     let sketch = b.feature(kmb_sketch_3d::SKETCH3D, "3D スケッチ", s);
     b.feature(
