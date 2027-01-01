@@ -31,9 +31,25 @@ pub struct SaveDone {
     pub(crate) result: Result<DiskStamp, WriteError>,
     /// 書いた中身
     pub(crate) saved: DocumentData,
+    kept_backup: bool,
 }
 
 impl SaveDone {
+    /// 元のファイルが壊れていたので、正常な `.bak` を替えずに残したか。
+    pub fn kept_backup(&self) -> bool {
+        self.kept_backup
+    }
+
+    /// [`Self::kept_backup`] が真の時に、保存した人へ伝える文(CLI・MCP)。
+    pub fn backup_note(&self) -> Option<String> {
+        self.kept_backup.then(|| {
+            format!(
+                "元のファイルは壊れていたので、1 つ前の控え {} は替えずに残した",
+                crate::backup_path(&self.path).display()
+            )
+        })
+    }
+
     /// 書けなかった時の理由。
     pub fn error(&self) -> Option<&str> {
         self.result.as_ref().err().map(WriteError::text)
@@ -74,6 +90,7 @@ impl SaveJob {
     /// 裏の糸で呼んでよい。書く前に、書く中身を開く時と同じ読み込みで読み戻す。読めない物で元の
     /// ファイルを置き換えると、保存できたように見えて次に開けず、.bak も 1 つ前に押し出される
     /// (形の再計算はしない。重いため)。履歴を書けなくても保存は成功のまま(ログに残す)。
+    /// 元のファイルが壊れていて `.bak` が正常なら、`.bak` は替えない([`SaveDone::kept_backup`])。
     /// 上書きを選んでいない保存は、始めた後でほかが書き換えた(作った)ファイルを置き換えずに断る
     /// ([`SaveDone::changed_elsewhere`])。
     pub fn write(self) -> SaveDone {
@@ -86,15 +103,20 @@ impl SaveJob {
             saved,
             base,
         } = self;
-        let result = write_text(&path, &text, features, &snap, &note, &base);
+        let (result, kept_backup) = match write_text(&path, &text, features, &snap, &note, &base) {
+            Ok((stamp, kept)) => (Ok(stamp), kept),
+            Err(e) => (Err(e), false),
+        };
         SaveDone {
             path,
             result,
             saved,
+            kept_backup,
         }
     }
 }
 
+/// 書いたファイルの控えと、正常な `.bak` を替えずに残したか([`SaveDone::kept_backup`])を返す。
 fn write_text(
     path: &Path,
     text: &str,
@@ -102,7 +124,7 @@ fn write_text(
     snap: &history::Snapshot,
     note: &str,
     base: &Baseline,
-) -> Result<DiskStamp, WriteError> {
+) -> Result<(DiskStamp, bool), WriteError> {
     let checked = std::time::Instant::now();
     if let Err(e) = Document::from_json(text) {
         let e = format!(
@@ -117,17 +139,15 @@ fn write_text(
         text.len(),
         checked.elapsed()
     );
-    if let Err(e) = crate::replace_unless_changed(path, text.as_bytes(), base) {
-        match &e {
+    let kept =
+        crate::replace_unless_changed(path, text.as_bytes(), base).inspect_err(|e| match e {
             WriteError::Changed(e) => log::warn!("保存しない: {e}"),
             WriteError::Failed(e) => log::error!("保存できない: {e}"),
-        }
-        return Err(e);
-    }
+        })?;
     log::info!("保存した: {}", path.display());
     let stamp = DiskStamp::written(path, text.as_bytes());
     if let Err(e) = history::record_json(path, text.trim_end_matches('\n'), features, snap, note) {
         log::warn!("版の履歴を残せない: {e}");
     }
-    Ok(stamp)
+    Ok((stamp, kept))
 }

@@ -31,3 +31,4 @@ common-recovery-count = 自動保存の写し: { $count } 個
 common-recovery-confirm = { $count } 個の写しを捨てます。元に戻せません
 common-recovery-remains = 削除後も写しのファイルが残っています。使用中のアプリやフォルダの権限を確認してください
 common-recovery-discard-error = 写し「{ $name }」を捨てられません: { $reason }
+common-save-kept-backup = { $path } に保存しました。元のファイルは壊れていたので、1 つ前の控え { $backup } は替えずに残しました

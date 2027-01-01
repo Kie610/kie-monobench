@@ -85,6 +85,75 @@ fn saving_refuses_a_document_that_could_not_be_opened_again() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// 確かめること: 壊れた設計(途中で切れた・空・0 で埋まった・文字として読めない)の上へ保存しても、
+/// 正常な `.bak` が残り、そこから戻せる。次の保存からはまた 1 つ前の中身が `.bak` になる。
+#[test]
+fn saving_over_a_broken_file_keeps_the_healthy_backup() {
+    let whole = doc_with("2 mm").to_json();
+    let mut not_text = whole.clone().into_bytes();
+    let at = whole.find("2 mm").unwrap();
+    not_text[at] = 0xff;
+    for (name, broken) in [
+        ("cut", whole.as_bytes()[..whole.len() / 2].to_vec()),
+        ("empty", Vec::new()),
+        ("zeros", vec![0; whole.len()]),
+        ("not-text", not_text),
+    ] {
+        let d = temp(&format!("broken-{name}"));
+        let p = d.join("部品.kmb");
+        save(&p, &doc_with("1 mm")).unwrap();
+        save(&p, &doc_with("2 mm")).unwrap();
+        let bak = std::fs::read(backup_path(&p)).unwrap();
+        std::fs::write(&p, &broken).unwrap();
+        let job = || SaveJob::new(&p, &doc_with("3 mm"), history::Snapshot::default(), "");
+        let done = job().write();
+        assert!(done.error().is_none(), "{name}: {:?}", done.error());
+        assert_eq!(load(&p).unwrap().data().params[0].expr, "3 mm", "{name}");
+        assert_eq!(std::fs::read(backup_path(&p)).unwrap(), bak, "{name}");
+        assert!(done.kept_backup(), "{name}: 替えなかったと知らせる");
+        assert!(temp_files(&d).is_empty(), "{name}");
+        assert!(!job().write().kept_backup(), "{name}");
+        let old = load(&backup_path(&p)).unwrap();
+        assert_eq!(old.data().params[0].expr, "3 mm", "{name}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+/// 確かめること: 壊れていない元(この版で開けない新しい形式も)と、残す `.bak` が無いか壊れている時の
+/// 壊れた元は、そのまま `.bak` に写す。
+#[test]
+fn saving_still_copies_the_old_file_when_there_is_nothing_better_to_keep() {
+    let d = temp("backup-copied");
+    let p = d.join("部品.kmb");
+    let good = doc_with("1 mm").to_json();
+    let mut newer: serde_json::Value = serde_json::from_str(&good).unwrap();
+    newer["format_version"] = (kmb_core::FORMAT_VERSION + 1).into();
+    let newer = newer.to_string();
+    assert!(Document::from_json(&newer).is_err(), "この版では開けない");
+    let cut = &good[..good.len() / 2];
+    for (name, old, bak) in [
+        ("正常な元", good.as_str(), Some(good.as_str())),
+        ("新しい版の元", newer.as_str(), Some(good.as_str())),
+        (".bak が無い", cut, None),
+        (".bak も壊れている", cut, Some("")),
+    ] {
+        std::fs::write(&p, old).unwrap();
+        match bak {
+            Some(b) => std::fs::write(backup_path(&p), b).unwrap(),
+            None => std::fs::remove_file(backup_path(&p)).unwrap(),
+        }
+        let done = SaveJob::new(&p, &doc_with("3 mm"), history::Snapshot::default(), "").write();
+        assert!(done.error().is_none(), "{name}: {:?}", done.error());
+        assert!(!done.kept_backup(), "{name}");
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&p)).unwrap(),
+            old,
+            "{name}"
+        );
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
 // 同じフォルダで続けて確かめる:
 // - 最近のファイルは新しい順で重ならず、壊れたファイルは空として読む
 // - 留める・外す・一覧を消すができ、前の版の recent.json も読める

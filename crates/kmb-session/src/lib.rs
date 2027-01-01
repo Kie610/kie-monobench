@@ -212,19 +212,22 @@ pub fn backup_path(path: &Path) -> PathBuf {
 }
 
 /// 壊れない書き込み。同じフォルダの一時ファイルに書いて置き換える。
-/// `backup` が真で元のファイルがあれば、元を `.bak` に残す。
+/// `backup` が真で元のファイルがあれば、元を `.bak` に残す。元が JSON として壊れていて、今の `.bak` が
+/// 壊れていない時は、`.bak` を替えない。
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>, backup: bool) -> Result<(), String> {
     let steps = &mut retry::RealSteps;
     write_atomic_with(path, contents.as_ref(), backup, &Baseline::Any, steps)
+        .map(|_| ())
         .map_err(WriteError::into_text)
 }
 
 /// 直前の版を `.bak` に残す壊れない書き込み。`path` が `base` から変わっていたら置き換えずに断る。
+/// 元が壊れていたので `.bak` を替えなかった時は真を返す。
 pub(crate) fn replace_unless_changed(
     path: &Path,
     contents: &[u8],
     base: &Baseline,
-) -> Result<(), WriteError> {
+) -> Result<bool, WriteError> {
     write_atomic_with(path, contents, true, base, &mut retry::RealSteps)
 }
 
@@ -262,14 +265,15 @@ pub(crate) fn changed_note(path: &Path) -> String {
 
 /// [`write_atomic`] と [`replace_unless_changed`] の中身。1 回の動きを `steps` から呼ぶ(試験は偽の
 /// 動きに替える)。`base` とは、`.bak` に写す前と置き換える直前に比べる。掴まれて試し直す時は、待つ
-/// 間に掴んでいたソフトが書き換えるので、置き換えを試すたびに比べ直す。
+/// 間に掴んでいたソフトが書き換えるので、置き換えを試すたびに比べ直す。元が壊れていたので `.bak` を
+/// 替えなかった時は真を返す。
 fn write_atomic_with(
     path: &Path,
     contents: &[u8],
     backup: bool,
     base: &Baseline,
     steps: &mut dyn retry::Steps,
-) -> Result<(), WriteError> {
+) -> Result<bool, WriteError> {
     let changed = std::cell::Cell::new(false);
     let look = |s: &mut dyn retry::Steps| match base.changed_now(path) {
         Ok(false) => Ok(()),
@@ -310,11 +314,13 @@ fn write_atomic_with(
         let _ = std::fs::remove_file(&tmp);
         WriteError::Changed(changed_note(path))
     };
+    let mut kept = false;
     if backup && path.exists() {
         let bak = backup_path(path);
         let copied = retry::retry(steps, &format!("元を写す {}", bak.display()), |s| {
             look(s)?;
-            s.copy(path, &bak)
+            kept = only_backup_is_whole(path, &bak)?;
+            if kept { Ok(()) } else { s.copy(path, &bak) }
         });
         if changed.get() {
             return Err(refuse());
@@ -327,6 +333,13 @@ fn write_atomic_with(
                 held_note(&g),
                 g.error
             )));
+        }
+        if kept {
+            log::warn!(
+                "{} は壊れているので {} に写さず、前の控えを残した",
+                path.display(),
+                bak.display()
+            );
         }
     }
     retry::retry(steps, &format!("置き換える {}", path.display()), |s| {
@@ -351,7 +364,28 @@ fn write_atomic_with(
             let _ = std::fs::remove_file(&tmp);
             format!("{} に置き換えられません: {}", path.display(), g.error)
         })
-    })
+    })?;
+    Ok(kept)
+}
+
+/// 元 `path` が壊れていて、控え `bak` は壊れていないか。壊れた元で `.bak` を置き換えると、戻せる
+/// 中身が無くなる。控えを読むのは元が壊れている時だけ。
+fn only_backup_is_whole(path: &Path, bak: &Path) -> std::io::Result<bool> {
+    if is_whole_json(&std::fs::read(path)?) {
+        return Ok(false);
+    }
+    match std::fs::read(bak) {
+        Ok(b) => Ok(is_whole_json(&b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// 中身が JSON として最後まで読めるか。文書は組み立てない(大きな文書の保存を遅くしないため。この版で
+/// 開けない新しい形式の文書も、壊れた物とは見ない)。
+fn is_whole_json(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .is_ok_and(|t| serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok())
 }
 
 /// 掴まれて諦めた時に誤りの文へ足す理由(試し直していなければ空)。

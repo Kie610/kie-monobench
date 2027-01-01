@@ -229,18 +229,25 @@ impl Session {
             None => None,
         };
         // overwrite は、開いた後にほかで書き換えられたファイルへの上書きも許す
-        let p = self.work.save_to(p.as_deref(), None, "", overwrite)?;
-        match asked.filter(|a| *a != p) {
-            Some(a) => Ok(json!({
-                "saved": p.display().to_string(),
-                "note": format!(
-                    "{} は文書の拡張子ではないので、文書の拡張子を足して設計の文書として保存した。\
-                     別の形式が要る時は書き出し(export)を使う",
-                    a.display()
-                ),
-            })),
-            None => Ok(json!({"saved": p.display().to_string()})),
+        let done = self
+            .work
+            .begin_save(p.as_deref(), None, "", overwrite)?
+            .write();
+        let kept = done.backup_note();
+        let p = self.work.finish_save(done)?;
+        let renamed = asked.filter(|a| *a != p).map(|a| {
+            format!(
+                "{} は文書の拡張子ではないので、文書の拡張子を足して設計の文書として保存した。\
+                 別の形式が要る時は書き出し(export)を使う",
+                a.display()
+            )
+        });
+        let notes: Vec<String> = renamed.into_iter().chain(kept).collect();
+        let mut reply = json!({"saved": p.display().to_string()});
+        if !notes.is_empty() {
+            reply["note"] = notes.join("。").into();
         }
+        Ok(reply)
     }
 
     /// パラメータの式を変える。なければ足す。
