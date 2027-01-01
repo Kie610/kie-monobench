@@ -359,6 +359,7 @@ fn the_rim_of_an_obliquely_cut_cylinder_keeps_the_size_all_round() {
 
         let d = 1.0;
         p.run(FLAT, d, 1, rim).unwrap();
+        assert!(p.notes.is_empty(), "{deg} 度: {:?}", p.notes);
         let k = deg.to_radians().tan();
         // 面取りの後の縁のうち、切った平面に載る線
         let lines = p.curves();
@@ -382,6 +383,42 @@ fn the_rim_of_an_obliquely_cut_cylinder_keeps_the_size_all_round() {
         let m = m.unwrap_err();
         assert!(m.contains("曲がった辺") && m.contains("等しい距離"), "{m}");
     }
+}
+
+/// 60 度に切った円柱の縁は、大きさによって形状カーネルが面取りの幅をそろえて作れない。その時は、面取りの
+/// 面の幅を一定にして作り、幅が場所で変わることを注意で言う。
+#[test]
+fn the_rim_of_a_steeply_cut_cylinder_is_made_and_tells_that_the_width_varies() {
+    if TestKernel::new().is_truck() {
+        kmb_contract::skip!("truck は円筒を斜めに切った縁を列挙できない");
+    }
+    let rim = |e: &EdgeInfo| !e.curve.is_empty();
+    let mut p = oblique(60.0);
+    p.run(FLAT, 1.3, 1, rim).unwrap();
+    assert!(p.notes.is_empty(), "{:?}", p.notes);
+    let (v, _) = p.run(FLAT, 1.0, 1, rim).unwrap();
+    assert!(
+        matches!(&p.notes[..], [n] if n.contains("幅が場所によって約 0.")),
+        "{:?}",
+        p.notes
+    );
+    // 面取りの面の幅 w を一定にした三角形を、縁(長半径 20、短半径 10 の楕円)に沿って足す。三角形の重心は
+    // 縁の曲がりの内側にあるので、その分だけ短い道を通る
+    let c = 60.0_f64.to_radians().cos();
+    let steps = || (0..360).map(|i| f64::from(i) * PI / 180.0);
+    // 両面の法線の間の角
+    let phi = |a: f64| (-(1.0 - c * c).sqrt() * a.cos()).acos();
+    let w = steps().map(|a| 2.0 * (phi(a) / 2.0).cos()).sum::<f64>() / 360.0;
+    let want = steps()
+        .map(|a| {
+            let (f, speed) = (phi(a), (20.0 * a.sin()).hypot(10.0 * a.cos()));
+            let bend = 200.0 / speed.powi(3);
+            let side = w / 2.0 / (f / 2.0).cos();
+            let inward = side * (1.0 - f.cos()) / 3.0;
+            w * w * (f / 2.0).tan() / 4.0 * (1.0 - bend * inward) * speed * PI / 180.0
+        })
+        .sum::<f64>();
+    assert!((v / -want - 1.0).abs() < 0.05, "{v} vs -{want}");
 }
 
 /// 先に付けた距離 2 の面取りと出会う縁を、ほぼ同じ大きさ(1.99・2・2.01)にする。面取りで終わる 1 本は、

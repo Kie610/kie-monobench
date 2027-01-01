@@ -5,6 +5,23 @@ use super::*;
 /// 両面の角度が辺に沿って変わらないとみなす、面取りの面の幅の揺れの割合
 const SAME_ANGLE: f64 = 0.01;
 
+/// 面取りの、カーネルへ渡す決め方。
+pub(super) struct Curved {
+    pub law: k::BlendLaw,
+    /// 距離 1 あたりの大きさ
+    pub per: f64,
+    /// 半径を辺に沿って変える決め方の時だけ、それで作れない時の代わり
+    pub loose: Option<Loose>,
+}
+
+/// 面取りの面の幅を一定にする決め方。角度が変わる縁では、面の上の幅が場所で変わる。
+pub(super) struct Loose {
+    /// 距離 1 あたりの、面取りの面の幅
+    pub per: f64,
+    /// 距離 1 あたりの、面の上の幅の最小と最大(面を平らとみなした目安)
+    pub range: [f64; 2],
+}
+
 /// 辺の上の 1 点での、両側の面の向きと曲がり。
 struct Seam {
     /// 両面の外向きの法線の内積(φ を法線の間の角とする cos φ)
@@ -13,7 +30,7 @@ struct Seam {
     bend: [f64; 2],
 }
 
-/// 辺 `e` を距離 `d` で面取りする時の、カーネルへ渡す決め方と、距離 1 あたりの大きさ。`line` は辺の上の点。
+/// 辺 `e` を距離 `d` で面取りする時の、カーネルへ渡す決め方。`line` は辺の上の点。
 /// 両側とも距離 `d` の時の、面取りの面の幅(両側の面に接する所の間の距離)2·d·cos(φ/2) にそろえる。
 /// - φ が辺に沿って変わらない(球を平面や同じ軸の円筒で切った縁など): その幅を一定にする。
 /// - φ が変わる(斜めに切った円柱の縁など): その幅になる円の半径を、辺に沿って変えて渡す。幅を一定に
@@ -26,7 +43,7 @@ pub(super) fn chamfer(
     e: &EdgeInfo,
     line: &[P3],
     d: f64,
-) -> Option<(k::BlendLaw, f64)> {
+) -> Option<Curved> {
     let seams = seams(kernel, body, e, line)?;
     // なめらかにつながる所は角が無く、数えない
     let chords: Vec<f64> = seams
@@ -40,7 +57,11 @@ pub(super) fn chamfer(
     let mean = chords.iter().sum::<f64>() / chords.len() as f64;
     let even = chords.iter().all(|c| (c - mean).abs() < SAME_ANGLE * mean);
     if even || chords.len() < line.len() || line.len() < 3 {
-        return Some((k::BlendLaw::Chord, mean));
+        return Some(Curved {
+            law: k::BlendLaw::Chord,
+            per: mean,
+            loose: None,
+        });
     }
     let last = (line.len() - 1) as f64;
     let radii: Vec<(f64, f64)> = seams
@@ -54,7 +75,16 @@ pub(super) fn chamfer(
     // 閉じた辺は両端が同じ点なので、向きが分かるように始めの次の点を渡す
     let closed = same_point(line[0], line[line.len() - 1]);
     let start = line[usize::from(closed)];
-    Some((k::BlendLaw::Variable { start, radii }, max / d))
+    let widest = chords.iter().copied().fold(0.0, f64::max);
+    let narrowest = chords.iter().copied().fold(f64::INFINITY, f64::min);
+    Some(Curved {
+        law: k::BlendLaw::Variable { start, radii },
+        per: max / d,
+        loose: Some(Loose {
+            per: mean,
+            range: [mean / widest, mean / narrowest],
+        }),
+    })
 }
 
 /// 辺 `e` の上の点 `line` での、両側の面の向きと曲がり。なめらかにつながる所は `None`。

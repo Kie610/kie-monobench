@@ -200,6 +200,7 @@ an_uneven_chamfer_at_a_step_stops_at_the_wall = "truck の回(辺の丸めと面
 an_edge_between_two_slanted_faces_is_cut_to_its_ends = "truck の回(辺の丸めと面取り)"
 a_size_as_deep_as_the_pocket_uses_up_the_wall = "truck の回(辺の丸めと面取り)"
 the_rim_of_an_obliquely_cut_cylinder_keeps_the_size_all_round = "truck の回(円筒を斜めに切った縁)"
+the_rim_of_a_steeply_cut_cylinder_is_made_and_tells_that_the_width_varies = "truck の回(円筒を斜めに切った縁)"
 an_edge_meeting_a_chamfer_of_almost_the_same_size = "truck の回(辺の丸めと面取り)"
 a_large_size_beside_a_slanted_side_is_made_or_tells_one_that_works = "truck の回(辺の丸めと面取り)"
 the_told_size_fits_every_edge_of_the_row_in_its_own_kind = "truck の回(辺の丸めと面取り)"

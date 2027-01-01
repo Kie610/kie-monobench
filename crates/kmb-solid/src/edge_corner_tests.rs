@@ -24,6 +24,8 @@ pub(super) struct Part {
     faces: usize,
     /// 最後に作れた形
     last: Option<ShapeHandle>,
+    /// 最後に作れた形の注意
+    pub(super) notes: Vec<String>,
 }
 
 impl Part {
@@ -41,6 +43,7 @@ impl Part {
             volume,
             faces,
             last: None,
+            notes: Vec::new(),
         }
     }
 
@@ -87,6 +90,10 @@ impl Part {
         data["chain"] = json!(false);
         data["method"] = json!("blend");
         let f = insert(&mut self.doc, kind, data);
+        let report = self.doc.recompute(&registry(), &*self.k);
+        if let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(f) {
+            self.notes = kmb_core::warnings_of(outputs).to_vec();
+        }
         let made = shape(&mut self.doc, f, &self.k);
         // 次の大きさは、丸める前の立体に付ける
         assert!(self.doc.undo());

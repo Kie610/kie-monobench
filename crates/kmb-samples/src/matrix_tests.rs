@@ -33,6 +33,9 @@ fn modules() -> Modules {
 /// 普段の検査で試す割合(8 手に 1 つ)。
 const SAMPLE_EVERY: u64 = 8;
 
+/// ハッシュで選ばれなくても、普段の検査でいつも試す手(形の核が落ちたことがある物)。
+const ALWAYS: [&str; 1] = ["3D の見本 / 面 f16:side:c5 / cad.chamfer"];
+
 const BASELINE: &str = include_str!("../tests/matrix_baseline.txt");
 
 /// 名前の安定なハッシュ(FNV-1a。Rust の版や実行ごとに変わらない)。
@@ -244,7 +247,7 @@ const SAMPLES: [&str; 5] = [
 /// 見本 `name` を試し、落ちた手と、前に通ったのに誤りになった手を失敗にする。
 fn check(name: &str, full: bool) -> Outcomes {
     let t = std::time::Instant::now();
-    let take = |k: &str| full || stable_hash(k).is_multiple_of(SAMPLE_EVERY);
+    let take = |k: &str| full || ALWAYS.contains(&k) || stable_hash(k).is_multiple_of(SAMPLE_EVERY);
     let out = sweep(name, sample(name), &take);
     eprintln!(
         "{name}: {} 手(通った {}、計算の誤り {}、落ちた {})、{:.1} 秒",

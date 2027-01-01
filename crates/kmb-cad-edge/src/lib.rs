@@ -1324,7 +1324,8 @@ fn apply(
     }
     if method == Method::Blend {
         match make(&shapes) {
-            Ok(h) => {
+            Ok((h, notes)) => {
+                warnings.extend(notes);
                 let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
                 kmb_core::add_warnings(&mut out, warnings);
                 return Ok(out);
@@ -1585,7 +1586,7 @@ fn stagger_ranks(
 }
 
 /// 選んだ辺を、渡した大きさで作ってみる関数
-type Make<'a> = dyn Fn(&[Shape]) -> Result<kmb_core::ShapeHandle, kmb_core::KernelError> + 'a;
+type Make<'a> = dyn Fn(&[Shape]) -> Result<Made, kmb_core::KernelError> + 'a;
 
 /// 行 `row`(全部で `n` 行)の大きさが、両側の面の幅に収まらない時の誤り。その行の辺のうち、いちばん
 /// 小さくしないと収まらない辺を挙げる(ほかの辺の値を案内すると、その値にしてもまた断られる)。
@@ -1758,9 +1759,13 @@ fn same_point(p: P3, q: P3) -> bool {
     k::dot(v, v) < 1e-6
 }
 
+/// 作った形と、注意の文。
+type Made = (kmb_core::ShapeHandle, Vec<String>);
+
 /// カーネルの丸めで、辺 `edges` をそれぞれの大きさ `shapes` で丸める(面取りする)。
 /// 面取りの距離は面の上の幅なので、両側の面に接する円の半径 d / tan(φ/2)(φ は両面の法線の
-/// 間の角。直角なら d)にして渡す。平面でない面の辺は [`curved::chamfer`]。
+/// 間の角。直角なら d)にして渡す。平面でない面の辺は [`curved::chamfer`]。半径を辺に沿って変える面取りを
+/// カーネルが作れない時は、面取りの面の幅を一定にして作り、幅が場所で変わることを注意で知らせる。
 /// 丸める前の網 `mesh` があれば、辺から離れた形が残っているかも確かめる([`kept`])。
 #[allow(clippy::too_many_arguments)]
 fn blend(
@@ -1773,7 +1778,7 @@ fn blend(
     faces: &[FaceInfo],
     mesh: Option<&k::Mesh>,
     tag: &str,
-) -> Result<kmb_core::ShapeHandle, kmb_core::KernelError> {
+) -> Result<Made, kmb_core::KernelError> {
     let normal = |name: &str| {
         faces
             .iter()
@@ -1781,67 +1786,89 @@ fn blend(
             .and_then(|f| f.planar)
             .map(|p| p.normal)
     };
-    let blends: Vec<kmb_core::EdgeBlend> = edges
-        .iter()
-        .zip(shapes)
-        .zip(laws)
-        .map(|((e, shape), (law, law_size, g2))| {
-            let line = e.polyline(8);
-            let point = if line.len() == 2 {
-                k::scale(k::add(line[0], line[1]), 0.5)
-            } else {
-                line[line.len() / 2]
-            };
-            let mut flat_law = k::BlendLaw::Constant;
-            let (size, flat) = match *shape {
-                Shape::Round(r) => (r, false),
-                // 幅の違う面取りはここへ来ない(柱で削る)。来ても同じ幅にする
-                Shape::Flat(d)
-                | Shape::Two { d, .. }
-                | Shape::Angle { d, .. }
-                | Shape::Uneven { d, .. } => {
-                    let per = match (normal(&e.faces[0]), normal(&e.faces[1])) {
-                        // 平面とそれに垂直な円筒の境目は、直角で、辺から離れる向きに曲がっていない
-                        _ if e
-                            .arc
-                            .is_some_and(|a| beside_cylinder(kernel, body, e, &a, line[0])) =>
-                        {
-                            1.0
+    let mut loose: Vec<(usize, curved::Loose, f64)> = Vec::new();
+    let mut blends: Vec<kmb_core::EdgeBlend> = Vec::with_capacity(edges.len());
+    for (i, ((e, shape), (law, law_size, g2))) in edges.iter().zip(shapes).zip(laws).enumerate() {
+        let line = e.polyline(8);
+        let point = if line.len() == 2 {
+            k::scale(k::add(line[0], line[1]), 0.5)
+        } else {
+            line[line.len() / 2]
+        };
+        let mut flat_law = k::BlendLaw::Constant;
+        let (size, flat) = match *shape {
+            Shape::Round(r) => (r, false),
+            // 幅の違う面取りはここへ来ない(柱で削る)。来ても同じ幅にする
+            Shape::Flat(d)
+            | Shape::Two { d, .. }
+            | Shape::Angle { d, .. }
+            | Shape::Uneven { d, .. } => {
+                let per = match (normal(&e.faces[0]), normal(&e.faces[1])) {
+                    // 平面とそれに垂直な円筒の境目は、直角で、辺から離れる向きに曲がっていない
+                    _ if e
+                        .arc
+                        .is_some_and(|a| beside_cylinder(kernel, body, e, &a, line[0])) =>
+                    {
+                        1.0
+                    }
+                    (Some(na), Some(nb)) if e.arc.is_none() => {
+                        let cos = k::dot(na, nb);
+                        ((1.0 + cos) / (1.0 - cos)).sqrt()
+                    }
+                    _ => match curved::chamfer(kernel, body, e, &line, d) {
+                        Some(c) => {
+                            flat_law = c.law;
+                            loose.extend(c.loose.map(|l| (i, l, d)));
+                            c.per
                         }
-                        (Some(na), Some(nb)) if e.arc.is_none() => {
-                            let cos = k::dot(na, nb);
-                            ((1.0 + cos) / (1.0 - cos)).sqrt()
-                        }
-                        _ => match curved::chamfer(kernel, body, e, &line, d) {
-                            Some((law, per)) => {
-                                flat_law = law;
-                                per
-                            }
-                            None => 1.0,
-                        },
-                    };
-                    (d * per, true)
-                }
-            };
-            let mut b = kmb_core::EdgeBlend::new(e.faces.clone(), point, size, flat);
-            if flat {
-                b.law = flat_law;
-            } else {
-                b.law = law.clone();
-                if !law.is_constant() {
-                    b.size = *law_size;
-                }
-                b.g2 = *g2;
-                b.weight = weight;
+                        None => 1.0,
+                    },
+                };
+                (d * per, true)
             }
-            b
-        })
-        .collect();
-    let h = kernel.blend_edges(body, &blends, tag)?;
-    if let Some(mesh) = mesh {
-        kept::check(kernel, body, mesh, faces, edges, shapes, h)?;
+        };
+        let mut b = kmb_core::EdgeBlend::new(e.faces.clone(), point, size, flat);
+        if flat {
+            b.law = flat_law;
+        } else {
+            b.law = law.clone();
+            if !law.is_constant() {
+                b.size = *law_size;
+            }
+            b.g2 = *g2;
+            b.weight = weight;
+        }
+        blends.push(b);
     }
-    Ok(h)
+    let run = |blends: &[kmb_core::EdgeBlend]| {
+        let h = kernel.blend_edges(body, blends, tag)?;
+        if let Some(mesh) = mesh {
+            kept::check(kernel, body, mesh, faces, edges, shapes, h)?;
+        }
+        Ok(h)
+    };
+    let err = match run(&blends) {
+        Ok(h) => return Ok((h, Vec::new())),
+        Err(e) => e,
+    };
+    if loose.is_empty() || matches!(err, kmb_core::KernelError::Unsupported(_)) {
+        return Err(err);
+    }
+    let mut notes = Vec::new();
+    for (i, l, d) in loose {
+        blends[i].law = k::BlendLaw::Chord;
+        blends[i].size = d * l.per;
+        notes.push(format!(
+            "面 {} と {} の間の辺は、面取りの幅を {} mm にそろえて作れないので、幅が場所によって約 {:.2}〜{:.2} mm になりました",
+            edges[i].faces[0],
+            edges[i].faces[1],
+            mm(d),
+            d * l.range[0],
+            d * l.range[1],
+        ));
+    }
+    // 代わりの決め方でも作れなければ、初めの誤りを返す
+    run(&blends).map(|h| (h, notes)).map_err(|_| err)
 }
 
 /// 円の辺 `e` の、平面でない側の面が、平面と垂直にまっすぐ延びる円筒か。球を中心で切った縁なども
