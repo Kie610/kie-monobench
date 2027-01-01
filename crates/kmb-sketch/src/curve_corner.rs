@@ -317,6 +317,7 @@ impl Sketch {
             self.replace_curve_keeping(arm.id, new, keep);
             return Some(new);
         }
+        self.hand_over_projection(arm.id);
         self.span_lengths(arm.id);
         for e in &mut self.entities {
             if e.id() != arm.id {
@@ -336,6 +337,7 @@ impl Sketch {
         // 弧長の寸法は、縮めた円弧には合わない
         self.constraints
             .retain(|c| !matches!(c.kind, K::ArcLength { arc, .. } if arc == arm.id));
+        self.tie_to_guide(arm.id, arm.end, to);
         Some(arm.id)
     }
 
@@ -374,7 +376,7 @@ impl Sketch {
                 self.entity(*curve),
                 Some(Entity::Spline { .. } | Entity::Conic { .. })
             ) {
-                self.attach(first, *curve);
+                self.hold_old_corner(*curve, first);
             }
         }
     }

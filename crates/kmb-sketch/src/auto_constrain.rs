@@ -313,8 +313,15 @@ fn candidates(s: &Sketch, sol: &Solution, o: &AutoOptions) -> Vec<(AutoGroup, K)
                 .zip(at(q))
                 .is_some_and(|(a, b)| len(sub(a, b)) <= o.gap)
     };
-    // 4. 接する(同じ点を端に持つ線分と円弧、円弧と円弧)。一致でつながるだけの別の点では、
-    //    ソルバは接するを距離の式で書き、接する所で微分が 0 になって余分に見えるので作らない
+    // 4. 接する(端を分け合う線分と円弧、円弧と円弧)。一致でつながる別の点では、線と円・円と円の
+    //    接するは距離の式になり、接する所で微分が 0 になって余分に見えるので、つなぎ目の向きをそろえる
+    //    曲線どうしの接するにする
+    let joint = |e1: &[EntityId; 2], e2: &[EntityId; 2]| {
+        let pairs = || e1.iter().flat_map(|p| e2.iter().map(move |q| (*p, *q)));
+        pairs()
+            .find(|(p, q)| p == q)
+            .or_else(|| pairs().find(|(p, q)| meet(*p, *q)))
+    };
     let arcs: Vec<(EntityId, EntityId, [EntityId; 2])> = s
         .entities
         .iter()
@@ -335,11 +342,9 @@ fn candidates(s: &Sketch, sol: &Solution, o: &AutoOptions) -> Vec<(AutoGroup, K)
                 continue;
             }
             let Some(cp) = at(center) else { continue };
-            let touch = [a, b]
-                .into_iter()
-                .flat_map(|p| ends.into_iter().map(move |q| (p, q)))
-                .find(|(p, q)| p == q);
-            let Some((p, _)) = touch else { continue };
+            let Some((p, q)) = joint(&[a, b], &ends) else {
+                continue;
+            };
             let (Some(d), Some(pp)) = (dir(a, b), at(p)) else {
                 continue;
             };
@@ -347,7 +352,12 @@ fn candidates(s: &Sketch, sol: &Solution, o: &AutoOptions) -> Vec<(AutoGroup, K)
             let r = sub(pp, cp);
             let cos = ((d[0] * r[0] + d[1] * r[1]) / (len(d) * len(r)).max(1e-12)).abs();
             if cos <= sin_tol {
-                out.push((AutoGroup::Tangent, K::Tangent { line: l, circle: c }));
+                let kind = if p == q {
+                    K::Tangent { line: l, circle: c }
+                } else {
+                    K::TangentCurve { a: l, b: c }
+                };
+                out.push((AutoGroup::Tangent, kind));
             }
         }
     }
@@ -356,17 +366,18 @@ fn candidates(s: &Sketch, sol: &Solution, o: &AutoOptions) -> Vec<(AutoGroup, K)
             if (!target(c1) && !target(c2)) || group(m1) == group(m2) {
                 continue;
             }
-            let touch = e1
-                .into_iter()
-                .flat_map(|p| e2.into_iter().map(move |q| (p, q)))
-                .find(|(p, q)| p == q);
-            let (Some((p, _)), Some(a), Some(b)) = (touch, at(m1), at(m2)) else {
+            let (Some((p, q)), Some(a), Some(b)) = (joint(&e1, &e2), at(m1), at(m2)) else {
                 continue;
             };
             let Some(pp) = at(p) else { continue };
             // 接する所で、2 つの中心と接点が一直線に並ぶ
             if sin_between(sub(pp, a), sub(pp, b)) <= sin_tol {
-                out.push((AutoGroup::Tangent, K::TangentCircles { a: c1, b: c2 }));
+                let kind = if p == q {
+                    K::TangentCircles { a: c1, b: c2 }
+                } else {
+                    K::TangentCurve { a: c1, b: c2 }
+                };
+                out.push((AutoGroup::Tangent, kind));
             }
         }
     }

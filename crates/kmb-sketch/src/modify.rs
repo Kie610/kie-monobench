@@ -634,12 +634,7 @@ impl Sketch {
         self.set_construction(c1, true);
         self.set_construction(c2, true);
         for line in [l1, l2] {
-            if self.entity(line).is_some() {
-                self.add_constraint(K::PointOnLine {
-                    point: corner,
-                    line,
-                });
-            }
+            self.hold_old_corner(line, corner);
         }
         let mut dims = vec![];
         match chamfer {

@@ -413,3 +413,91 @@ fn exploded_letters_have_the_same_regions_as_the_text() {
         }
     }
 }
+
+/// 点 `p` を輪が回る数(右回りは負)。
+fn winding(rings: &[Vec<[f64; 2]>], p: [f64; 2]) -> i32 {
+    let mut n = 0;
+    for r in rings {
+        for (i, a) in r.iter().enumerate() {
+            let b = r[(i + 1) % r.len()];
+            let side = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+            if a[1] <= p[1] && b[1] > p[1] && side > 0.0 {
+                n += 1;
+            } else if a[1] > p[1] && b[1] <= p[1] && side < 0.0 {
+                n -= 1;
+            }
+        }
+    }
+    n
+}
+
+/// 字の輪が囲む所は、どの字でも・どの大きさでも・字が重なっても塗られ、穴と字の外は塗られない。
+/// 格子の点で、輪の回る数と領域を比べる。
+#[test]
+fn every_letter_is_filled_where_its_rings_wind() {
+    let polygon = |segs: &mut dyn Iterator<Item = (&Segment, bool)>| {
+        let mut out = vec![];
+        for (s, back) in segs {
+            let mut pts = s.polyline(256);
+            pts.push(s.end_point());
+            if back {
+                pts.reverse();
+            }
+            pts.pop();
+            out.extend(pts);
+        }
+        out
+    };
+    let mut cases = vec![];
+    for (bytes, text) in [(jp(), "自作回の名入れ口AOgo8"), (cff(), "AOgo8")] {
+        let f = font(&bytes, text);
+        for height in [1.0, 10.0, 200.0] {
+            cases.extend(
+                text.chars()
+                    .map(|c| (c.to_string(), f.clone(), height, 0.0)),
+            );
+            // 詰めて隣の字と重ねた文
+            cases.push((text.to_string(), f.clone(), height, -0.35 * height));
+        }
+    }
+    for (text, f, height, spacing) in cases {
+        let mut style = Style::new(Font::Sans, height);
+        style.spacing = spacing;
+        let rings = lay_out_with(&text, &style, Some(&f), [0.0, 0.0]).rings;
+        let drawn: Vec<Vec<[f64; 2]>> = rings
+            .iter()
+            .map(|r| polygon(&mut r.iter().map(|(s, back)| (s, *back))))
+            .collect();
+        let filled: Vec<Vec<[f64; 2]>> = glyph::regions(rings, None)
+            .iter()
+            .flat_map(|r| std::iter::once(&r.outer).chain(&r.holes))
+            .map(|l| polygon(&mut l.edges.iter().map(|e| (&e.segment, e.reversed))))
+            .collect();
+        let all = || drawn.iter().flatten();
+        let lo = [0, 1].map(|i| all().map(|p| p[i]).fold(f64::MAX, f64::min));
+        let hi = [0, 1].map(|i| all().map(|p| p[i]).fold(f64::MIN, f64::max));
+        let n = 80;
+        // 縁のすぐ近くは、重なる輪をまとめる時に曲線を折れ線にした分だけ違ってよい
+        let near_edge = |p: [f64; 2]| {
+            drawn.iter().any(|r| {
+                r.iter().enumerate().any(|(i, a)| {
+                    let b = r[(i + 1) % r.len()];
+                    let d = [b[0] - a[0], b[1] - a[1]];
+                    let w = [p[0] - a[0], p[1] - a[1]];
+                    let dd = (d[0] * d[0] + d[1] * d[1]).max(1e-18);
+                    let t = ((w[0] * d[0] + w[1] * d[1]) / dd).clamp(0.0, 1.0);
+                    (w[0] - d[0] * t).hypot(w[1] - d[1] * t) < 2e-3 * height
+                })
+            })
+        };
+        for k in 0..n * n {
+            let p = [k % n, k / n];
+            let p = [0, 1].map(|i| lo[i] + (hi[i] - lo[i]) * (p[i] as f64 + 0.437) / n as f64);
+            let same = (winding(&drawn, p) != 0) == (winding(&filled, p) != 0);
+            assert!(
+                same || near_edge(p),
+                "{text} {height} mm: {p:?} の塗りが違う"
+            );
+        }
+    }
+}
