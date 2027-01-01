@@ -1,5 +1,5 @@
 //! 奥行きのある所の拾い方の試験: 重なって見える角は手前を選ぶ、薄い板の向こうの辺・角・測る点を
-//! 選ばない、見えている縁は斜めからも寄っても選べる。
+//! 選ばない、見えている縁は斜めからも寄っても選べる、断面で切り取った側の物を選ばない。
 
 use crate::tests::{on_truck, reg};
 use crate::{PickFilter, Shading, Workspace, view3d};
@@ -379,4 +379,259 @@ fn the_rim_of_a_boss_is_picked_even_when_zoomed_in() {
         }
     }
     assert!(wrong.is_empty(), "{} 件: {wrong:?}", wrong.len());
+}
+
+/// 断面で X が 12 mm より大きい側を切り取る。
+const CUT: f32 = 12.0;
+
+fn cut(ws: &mut Workspace) {
+    ws.cur.scene.section = Some(view3d::Section {
+        normal: [1.0, 0.0, 0.0],
+        offset: CUT,
+        by_body: true,
+        outside: false,
+    });
+}
+
+/// 30×20×10 の箱と、その奥の円柱 2 本(断面の面に軸が乗る物と、切り取る側の物)。
+fn box_and_posts() -> Workspace {
+    let mut b = DocBuilder::new();
+    block(&mut b, "箱", [0.0, 0.0, SIZE[0], SIZE[1]], SIZE[2]);
+    for (name, x) in [("またぐ円柱", 12.0), ("切り取る円柱", 50.0)] {
+        let mut s = SketchBuilder::new(SketchPlane::Xy);
+        let c = s.fixed_point(x, 40.0);
+        s.circle(c, "10 mm", 5.0);
+        let sketch = b.feature(kmb_sketch::SKETCH, &format!("{name}の輪郭"), s.build());
+        b.feature(
+            EXTRUDE,
+            name,
+            Extrude {
+                profile: Some(sketch),
+                distance: "10 mm".into(),
+                ..Default::default()
+            },
+        );
+    }
+    open(b, "箱と円柱")
+}
+
+/// 断面の試験で見る向き(斜め、真上の近く、切り口の正面)。
+const AROUND_THE_CUT: [(f32, f32); 4] = [(-60.0, 30.0), (-88.0, 80.0), (20.0, 85.0), (10.0, 5.0)];
+
+/// 断面の有無で、`look` の向きと表示の組ごとに `check(文言, 断面の前の答え, 後の答え)` を呼ぶ。
+fn compare_with_the_cut<T>(
+    ws: &mut Workspace,
+    points: &[[f64; 3]],
+    hit: impl Fn(&mut Workspace, Pos2) -> T,
+    mut check: impl FnMut(String, [f64; 3], T, T),
+) {
+    for perspective in [false, true] {
+        for (yaw, pitch) in AROUND_THE_CUT {
+            look(ws, yaw, pitch, perspective);
+            for shading in [Shading::ShadedEdges, Shading::Wireframe] {
+                ws.win.layout.shading = shading;
+                for p in points {
+                    let q = at(ws, *p);
+                    ws.cur.scene.section = None;
+                    let before = hit(ws, q);
+                    cut(ws);
+                    let after = hit(ws, q);
+                    let what = format!("{yaw}/{pitch} {perspective} {shading:?} {p:?}");
+                    check(what, *p, before, after);
+                }
+            }
+        }
+    }
+    ws.cur.scene.section = None;
+}
+
+fn same(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3)
+}
+
+#[test]
+fn corners_on_the_side_a_section_removes_are_not_picked() {
+    let mut ws = box_and_posts();
+    let mut points = corners(0, 0.0);
+    points.extend(corners(0, SIZE[0]));
+    let mut wrong = Vec::new();
+    compare_with_the_cut(
+        &mut ws,
+        &points,
+        |ws, q| {
+            let v = ws.vertex_hit(rect(), q)?;
+            ws.vertex_at(&v)
+        },
+        |what, p, before, after| {
+            if after.is_some_and(|at| at[0] > f64::from(CUT)) {
+                wrong.push(format!("{what}: 見えない角 {after:?}"));
+            }
+            // 残した側の角は、断面を出す前に選べたら、今も選べる
+            if p[0] == 0.0
+                && before.is_some_and(|b| same(b, p))
+                && !after.is_some_and(|a| same(a, p))
+            {
+                wrong.push(format!("{what}: 残した角が選べない {after:?}"));
+            }
+        },
+    );
+    assert!(wrong.is_empty(), "{} 件: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn edges_are_picked_only_on_the_side_a_section_keeps() {
+    let mut ws = box_and_posts();
+    // またぐ辺の、残した側・切った所・切り取った側(どの向きでも切った所から画面で離れて見える所)と、
+    // 両端の面の辺の真ん中
+    let mut points = Vec::new();
+    for [_, y, z] in corners(0, 0.0) {
+        points.extend([4.0, 12.0, 25.0].map(|x| [x, y, z]));
+    }
+    for x in [0.0, SIZE[0]] {
+        points.extend([
+            [x, 10.0, 0.0],
+            [x, 10.0, 10.0],
+            [x, 0.0, 5.0],
+            [x, 20.0, 5.0],
+        ]);
+    }
+    let mut wrong = Vec::new();
+    let mut measured_wrong = Vec::new();
+    let on = |ends: &[([f64; 3], [f64; 3])], p: [f64; 3]| {
+        ends.iter().any(|(a, b)| {
+            (0..3).all(|k| (a[k].min(b[k]) - 1e-3..=a[k].max(b[k]) + 1e-3).contains(&p[k]))
+        })
+    };
+    let removed =
+        |ends: &[([f64; 3], [f64; 3])]| ends.iter().all(|(a, b)| a[0].min(b[0]) > f64::from(CUT));
+    compare_with_the_cut(
+        &mut ws,
+        &points,
+        |ws, q| {
+            let e = ws.edge_hit(rect(), q)?;
+            Some(view3d::edge_ends(&ws.cur.edge_cache.1, &e))
+        },
+        |what, p, before, after| {
+            let hit = after.as_ref().is_some_and(|e| on(e, p));
+            if p[0] > f64::from(CUT) && (hit || after.as_ref().is_some_and(|e| removed(e))) {
+                wrong.push(format!("{what}: 見えない辺 {after:?}"));
+            }
+            if p[0] <= f64::from(CUT) && before.is_some_and(|e| on(&e, p)) && !hit {
+                wrong.push(format!("{what}: 残した辺が選べない {after:?}"));
+            }
+        },
+    );
+    compare_with_the_cut(
+        &mut ws,
+        &points,
+        |ws, q| {
+            let see_through = !ws.win.layout.shading.faces();
+            let t = view3d::measure_hit(&ws.cur.scene, &ws.cur.camera, rect(), q, see_through)?;
+            matches!(t, Target::Edge { .. }).then(|| {
+                let g = kmb_measure::resolve(&ws.cur.scene, &t).unwrap();
+                g.segs.iter().map(|s| (s[0], s[1])).collect::<Vec<_>>()
+            })
+        },
+        |what, p, before, after| {
+            let hit = after.as_ref().is_some_and(|e| on(e, p));
+            if p[0] > f64::from(CUT) && (hit || after.as_ref().is_some_and(|e| removed(e))) {
+                measured_wrong.push(format!("{what}: 見えない辺 {after:?}"));
+            }
+            if p[0] <= f64::from(CUT) && before.is_some_and(|e| on(&e, p)) && !hit {
+                measured_wrong.push(format!("{what}: 残した辺が測れない {after:?}"));
+            }
+        },
+    );
+    assert!(
+        wrong.is_empty() && measured_wrong.is_empty(),
+        "選ぶ {} 件・測る {} 件: {wrong:#?} {measured_wrong:#?}",
+        wrong.len(),
+        measured_wrong.len()
+    );
+}
+
+#[test]
+fn measuring_points_on_the_side_a_section_removes_are_not_picked() {
+    let mut ws = box_and_posts();
+    let mut points = corners(0, 0.0);
+    points.extend(corners(0, SIZE[0]));
+    for x in [12.0, 50.0] {
+        points.extend([[x, 40.0, 0.0], [x, 40.0, 10.0]]);
+    }
+    let mut wrong = Vec::new();
+    compare_with_the_cut(
+        &mut ws,
+        &points,
+        |ws, q| {
+            let see_through = !ws.win.layout.shading.faces();
+            let t = view3d::measure_hit(&ws.cur.scene, &ws.cur.camera, rect(), q, see_through)?;
+            match kmb_measure::resolve(&ws.cur.scene, &t)?.kind {
+                kmb_measure::Kind::Point(p) => Some(p),
+                _ => None,
+            }
+        },
+        |what, p, before, after| {
+            if after.is_some_and(|at| at[0] > f64::from(CUT) + 1e-3) {
+                wrong.push(format!("{what}: 見えない点 {after:?}"));
+            }
+            // 切る面にちょうど乗る円の中心は、残した側と同じに測れる
+            if p[0] <= f64::from(CUT)
+                && before.is_some_and(|b| same(b, p))
+                && !after.is_some_and(|a| same(a, p))
+            {
+                wrong.push(format!("{what}: 残した点が測れない {after:?}"));
+            }
+        },
+    );
+    assert!(wrong.is_empty(), "{} 件: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_box_selection_takes_only_what_a_section_keeps() {
+    let mut ws = plain_box();
+    look(&mut ws, -90.0, 90.0, false);
+    // 真上から見た、X が `x0`〜`x1` の帯
+    let strip = |ws: &Workspace, x0: f64, x1: f64| {
+        Rect::from_two_pos(at(ws, [x0, -5.0, 10.0]), at(ws, [x1, 25.0, 10.0]))
+    };
+    let (left, right) = (strip(&ws, -5.0, 14.0), strip(&ws, 14.0, 35.0));
+    let counts = |ws: &mut Workspace, area: Rect, crossing: bool| {
+        let ev = view3d::ViewEvents {
+            boxed: Some(area.into()),
+            crossing,
+            ..Default::default()
+        };
+        [PickFilter::VERTEX, PickFilter::EDGE, PickFilter::FACE].map(|f| {
+            ws.set_pick_filter(f);
+            ws.pick_events_with(&ev, rect(), egui::Modifiers::default());
+            match f {
+                PickFilter::VERTEX => ws.picked_vertices().len(),
+                PickFilter::EDGE => ws.picked_edges().len(),
+                _ => ws.picked_faces().len(),
+            }
+        })
+    };
+    for shading in [Shading::ShadedEdges, Shading::Wireframe] {
+        ws.win.layout.shading = shading;
+        // 面を塗る表示では、真上から見える上の面の角 2 つと辺 3 本。線だけなら下の面の分と縦の辺も入る
+        let kept = match shading {
+            Shading::Wireframe => [4, 8],
+            _ => [2, 3],
+        };
+        for crossing in [false, true] {
+            cut(&mut ws);
+            let what = format!("{shading:?} かかった物={crossing}");
+            // 残した側を全部囲めば、またぐ辺と面も「全部入った」
+            let got = counts(&mut ws, left, crossing);
+            assert_eq!(got[..2], kept, "{what}: 残した側(角・辺)");
+            // 真横を向いた側面は、丸めで見える向きに数えることがある
+            assert!(got[2] >= 1, "{what}: 残した側の面");
+            let got = counts(&mut ws, right, crossing);
+            assert_eq!(got, [0, 0, 0], "{what}: 切り取った側(角・辺・面)");
+            // 断面を消すと、切り取っていた側も選べる
+            ws.cur.scene.section = None;
+            let got = counts(&mut ws, right, crossing);
+            assert!(got[0] > 0 && got[1] > 0, "{what}: 断面なし {got:?}");
+        }
+    }
 }

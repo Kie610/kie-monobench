@@ -203,10 +203,12 @@ impl Workspace {
         let color = self.win.look.ws();
         let soft = crate::theme::mix(self.win.look.pal.panel, color, 0.6);
         let to = |p: [f64; 3]| self.cur.camera.project(p.map(|v| v as f32), rect).0;
+        // 断面で切り取った側の点と線は描かない
         let mark = |t: &Target, c: Color32, width: f32| match t {
             Target::Vertex { .. } | Target::Center { .. } => {
                 if let Some(measure::Kind::Point(p)) =
                     measure::resolve(&self.cur.scene, t).map(|g| g.kind)
+                    && !self.cur.scene.cut_away(p.map(|v| v as f32))
                 {
                     painter.circle_stroke(to(p), 5.0, egui::Stroke::new(width, c));
                     painter.circle_filled(to(p), 2.0, c);
@@ -216,7 +218,9 @@ impl Workspace {
                 if let Some(g) = measure::resolve(&self.cur.scene, t) {
                     for s in &g.segs {
                         let f32s = |p: [f64; 3]| p.map(|v| v as f32);
-                        if let Some((a, b)) = self.cur.camera.segment(f32s(s[0]), f32s(s[1]), rect)
+                        let kept = self.cur.scene.kept_segment(f32s(s[0]), f32s(s[1]));
+                        if let Some((a, b)) =
+                            kept.and_then(|(a, b)| self.cur.camera.segment(a, b, rect))
                         {
                             painter.line_segment([a, b], egui::Stroke::new(width, c));
                         }

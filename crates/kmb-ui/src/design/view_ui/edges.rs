@@ -86,7 +86,7 @@ impl Workspace {
     }
 
     /// 選んだ辺と、マウスの近くの辺を太く描く。選んだ辺にマウスが載っている時は、選んだ色のまま
-    /// もう一段太くする(薄い色を重ねると、選びが外れたように見える)。
+    /// もう一段太くする(薄い色を重ねると、選びが外れたように見える)。断面をまたぐ辺は残した所だけ。
     pub(super) fn draw_edges(&mut self, ui: &egui::Ui, rect: Rect, hover: Option<&Hit>) {
         let hover = match hover {
             Some(Hit::Edge(e)) => Some(e.clone()),
@@ -113,7 +113,8 @@ impl Workspace {
         for (e, width, c) in lines {
             for (a, b) in view3d::edge_ends(&self.cur.edge_cache.1, e) {
                 let f32s = |p: [f64; 3]| p.map(|v| v as f32);
-                if let Some((p, q)) = self.cur.camera.segment(f32s(a), f32s(b), rect) {
+                let kept = self.cur.scene.kept_segment(f32s(a), f32s(b));
+                if let Some((p, q)) = kept.and_then(|(a, b)| self.cur.camera.segment(a, b, rect)) {
                     painter.line_segment([p, q], egui::Stroke::new(width, c));
                 }
             }
