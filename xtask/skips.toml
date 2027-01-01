@@ -7,6 +7,15 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+cutting_into_a_hollow_box_counts_the_cavity_once = "truck の回(シェルを作れない)"
+equal_cylinders_crossing_at_their_centres_share_the_exact_volume = "truck の回(太さの同じ円柱の交わりを計算できない)"
+finishing_an_outer_edge_of_a_hollow_box_does_not_break_into_the_cavity = "truck の回(シェルを作れない)"
+finishing_the_rim_of_a_shelf_keeps_the_boss_on_it = "truck の回(辺の丸めを柱で削る形で作るので、ボスの足元に切れ目が入る)"
+moving_a_wall_past_its_cavity_does_not_crash = "truck の回(シェルを作れない)"
+moving_the_side_of_a_shelf_keeps_the_boss_on_it = "truck の回(面のオフセットを作れない)"
+swept_tubes_stay_hollow_and_rods_count_their_length_inside_a_box = "truck の回(スイープを作れない)"
+the_order_of_picking_does_not_change_the_shape = "truck の回(面のオフセットとシェルを作れない)"
+thickening_a_cylinder_face_inward_stops_at_its_axis = "truck の回( IGES の面を読めない)"
 overlapping_holes_open_at_any_spacing = "truck の回(重なる円弧の壁と円すいのブーリアンが安定しない)"
 a_countersink_of_a_scaled_body_is_cut_to_its_new_size = "truck の回(皿の段のブーリアンが安定しない)"
 extruding_to_a_face_that_ends_in_a_round_follows_the_round = "truck の回(丸めに対応していない)"
