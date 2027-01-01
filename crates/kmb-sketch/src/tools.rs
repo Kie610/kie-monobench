@@ -457,7 +457,8 @@ impl Sketch {
             circle: arc,
             value: value.to_string(),
         });
-        let used = self.entities.iter().any(|e| uses(e).contains(&corner))
+        let used = self.is_projected(corner)
+            || self.entities.iter().any(|e| uses(e).contains(&corner))
             || self
                 .constraints
                 .iter()
@@ -466,12 +467,7 @@ impl Sketch {
             // 式や寸法が角の点を指していれば、点を 2 本の線の延長の交わりに留め、
             // 角の位置が変わると丸めた輪郭も一緒に動くようにする
             for line in [l1, l2] {
-                if self.entity(line).is_some() {
-                    self.add_constraint(K::PointOnLine {
-                        point: corner,
-                        line,
-                    });
-                }
+                self.hold_old_corner(line, corner);
             }
         } else {
             self.entities.retain(|e| e.id() != corner);
@@ -599,9 +595,11 @@ impl Sketch {
             }
             return other;
         }
+        self.hand_over_projection(line);
         self.span_lengths(line);
         let to = self.add_point(at[0], at[1]);
         self.replace_line_end(line, corner, to);
+        self.tie_to_guide(line, corner, to);
         to
     }
 

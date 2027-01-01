@@ -50,6 +50,7 @@ mod pattern_expr;
 #[cfg(test)]
 mod pattern_expr_tests;
 mod profile;
+mod projected_corner;
 mod reference;
 mod section;
 mod silhouette;
@@ -748,6 +749,8 @@ mod silhouette_tests;
 mod symmetric_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod touching_circles_tests;
 
 #[cfg(test)]
 mod plane_arg_help_tests;
@@ -770,6 +773,8 @@ mod offset_source_cut_tests;
 mod overall_slot_tests;
 #[cfg(test)]
 mod removal_connection_tests;
+#[cfg(test)]
+mod reused_lines_tests;
 #[cfg(test)]
 mod semicircle_radius_tests;
 #[cfg(test)]

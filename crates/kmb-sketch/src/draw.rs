@@ -362,25 +362,15 @@ impl Sketch {
             return None;
         }
         let (p1, p2) = (add(c, scale(d1, d / n1)), add(c, scale(d2, d / n2)));
-        let t1 = self.add_point(p1[0], p1[1]);
-        let t2 = self.add_point(p2[0], p2[1]);
-        for (line, end) in [(l1, t1), (l2, t2)] {
-            self.span_lengths(line);
-            self.replace_line_end(line, corner, end);
-        }
+        let t1 = self.corner_side_end(l1, corner, o1, p1, false);
+        let t2 = self.corner_side_end(l2, corner, o2, p2, false);
         let cut = self.add_line(t1, t2);
         let c1 = self.add_line(corner, t1);
         let c2 = self.add_line(corner, t2);
         self.set_construction(c1, true);
         self.set_construction(c2, true);
-        self.add_constraint(K::PointOnLine {
-            point: corner,
-            line: l1,
-        });
-        self.add_constraint(K::PointOnLine {
-            point: corner,
-            line: l2,
-        });
+        self.hold_old_corner(l1, corner);
+        self.hold_old_corner(l2, corner);
         self.add_constraint(K::Length {
             line: c1,
             value: value.to_string(),

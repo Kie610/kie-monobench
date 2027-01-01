@@ -217,12 +217,22 @@ pub(crate) fn intersect(a: &Curve, b: &Curve) -> Vec<[f64; 2]> {
         (Curve::Arc(c1, r1, ..), Curve::Arc(c2, r2, ..)) => {
             let d = sub(c2, c1);
             let dl = len(d);
-            if dl < EPS || dl > r1 + r2 || dl < (r1 - r2).abs() {
+            // 外から接する時と、中で接する時の隙間(負なら離れている)
+            let gap = (r1 + r2 - dl).min(dl - (r1 - r2).abs());
+            if dl < EPS || gap < -EPS {
                 vec![]
             } else {
                 let x = (dl * dl + r1 * r1 - r2 * r2) / (2.0 * dl);
-                let h = (r1 * r1 - x * x).max(0.0).sqrt();
                 let u = scale(d, 1.0 / dl);
+                // 接点の許しは直線と円の組と同じ。丸めの分だけ離れた・重なった円も 1 点で触れる
+                if gap <= EPS {
+                    let on = add(c1, scale(u, r1.copysign(x)));
+                    return [on]
+                        .into_iter()
+                        .filter(|p| a.contains(*p) && b.contains(*p))
+                        .collect();
+                }
+                let h = (r1 * r1 - x * x).max(0.0).sqrt();
                 let m = add(c1, scale(u, x));
                 let n = [-u[1], u[0]];
                 vec![add(m, scale(n, h)), sub(m, scale(n, h))]
