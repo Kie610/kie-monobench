@@ -1584,6 +1584,9 @@ fn stagger_ranks(
     (0..edges.len()).map(|i| root(&mut rank, i)).collect()
 }
 
+/// 選んだ辺を、渡した大きさで作ってみる関数
+type Make<'a> = dyn Fn(&[Shape]) -> Result<kmb_core::ShapeHandle, kmb_core::KernelError> + 'a;
+
 /// 行 `row`(全部で `n` 行)の大きさが、両側の面の幅に収まらない時の誤り。その行の辺のうち、いちばん
 /// 小さくしないと収まらない辺を挙げる(ほかの辺の値を案内すると、その値にしてもまた断られる)。
 ///
@@ -1595,7 +1598,7 @@ fn too_large(
     limits: &[Option<f64>],
     (row, n): (usize, usize),
     round: &RowRound,
-    make: Option<&dyn Fn(&[Shape]) -> Result<kmb_core::ShapeHandle, kmb_core::KernelError>>,
+    make: Option<&Make>,
 ) -> EvalError {
     // 辺 `i` を収めるのに掛ける割合(収まっていれば 1)
     let scale = |i: usize| match limits[i] {
