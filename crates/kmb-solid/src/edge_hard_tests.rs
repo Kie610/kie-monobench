@@ -105,7 +105,7 @@ pub(super) fn edges_of(
 }
 
 /// 丸め(`round`)か面取りの、辺の片側の面を `u` だけ入った所での深さ(大きさ `r`、直角の辺)。
-fn depth(round: bool, r: f64, u: f64) -> f64 {
+pub(super) fn depth(round: bool, r: f64, u: f64) -> f64 {
     match (u < r, round) {
         (false, _) => 0.0,
         (true, true) => r - (r * r - (r - u).powi(2)).sqrt(),

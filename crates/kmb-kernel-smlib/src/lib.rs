@@ -2561,10 +2561,13 @@ impl Kernel for SmlibKernel {
             ));
         }
         if let Some(before) = before {
-            // 丸めで変わる体積は、辺ごとに 半径² × 辺の長さ より小さい(凸の辺で削るのは約 0.21 倍)
+            // 丸めで変わる体積は、辺ごとに 半径² × 辺の長さ より小さい(凸の辺で削るのは約 0.21 倍)。
+            // 面取りは、両面の法線の間の角 φ が大きいほど接する円が小さく、断面積は 半径² の
+            // sin φ・tan²(φ/2) / 2 倍になる(φ = 165° で約 7.5 倍)
             let room: f64 = blended
                 .iter()
-                .map(|(_, line, size)| {
+                .zip(blends)
+                .map(|((_, line, size), b)| {
                     let len: f64 = line
                         .windows(2)
                         .map(|w| {
@@ -2572,7 +2575,8 @@ impl Kernel for SmlibKernel {
                             k::dot(d, d).sqrt()
                         })
                         .sum();
-                    size * size * len.max(*size)
+                    let most = if b.flat { 8.0 } else { 1.0 };
+                    most * size * size * len.max(*size)
                 })
                 .sum();
             let after = brep.volume(VOLUME_ACCURACY).map_err(failed("体積の計算"))?;

@@ -2780,6 +2780,15 @@ int jc_blend_edges(JcBrep* brep, const JcBlend* blends, size_t count, const doub
                     const double dx = q.x - bl.start[0], dy = q.y - bl.start[1], dz = q.z - bl.start[2];
                     return dx * dx + dy * dy + dz * dz;
                 };
+                // 閉じた辺は両端が同じ点なので、start が継ぎ目から離れていれば、両端から少し入った点で比べる
+                // (継ぎ目の点なら曲線の向きのまま)
+                const double gap = sqrt(d2(a[0]));
+                if ((a[0] - z[0]).Length() < 1e-6 && gap > 1e-6)
+                {
+                    if (c->Evaluate(t0 + (t1 - t0) * 0.02, 0, TRUE, a) != SM_SUCCESS ||
+                        c->Evaluate(t1 - (t1 - t0) * 0.02, 0, TRUE, z) != SM_SUCCESS)
+                        throw Failure{"辺の途中の点を求められません"};
+                }
                 const bool flip = d2(z[0]) < d2(a[0]);
                 SmTArray<double> at, rs;
                 for (uint32_t k = 0; k < bl.count; ++k)

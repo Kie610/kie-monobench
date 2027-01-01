@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 mod arc;
 mod commands;
 mod corner;
+mod curved;
 mod ends;
 mod kept;
 mod limits;
@@ -27,7 +28,7 @@ mod shell;
 pub use commands::{EdgeCommands, register};
 use corner::{ball_corner, corners, patch_corner};
 pub use ends::EdgeEnds;
-use limits::{fit_value, limits};
+use limits::{fit_value, limits, wall_height};
 use shadow::{OUTLINE_TOL, reach, run_out, shadow};
 pub use shell::{SHELL, Shell, ShellDirection};
 
@@ -49,6 +50,8 @@ const OUTSIDE: f64 = 0.1;
 const INSET: f64 = 0.001;
 /// 面取りの柱の斜めの面を、両側の面の先へ延ばす割合(面の上の幅に対して)
 const OVERRUN: f64 = 0.05;
+/// 面の向こうの縁まで余りが無い時の、[`OVERRUN`] の代わりの延ばす量(mm)
+const OVERRUN_MIN: f64 = 0.001;
 /// 球の角の球を、丸めの円筒より大きくする量(mm)。ちょうど接するとブーリアンが失敗するため
 const BALL_GROW: f64 = 0.005;
 /// 三角の面の角の平面を、面取りの境の点から頂点の側へずらす量(mm)
@@ -957,7 +960,7 @@ fn scale2(a: [f64; 2], s: f64) -> [f64; 2] {
 }
 
 /// 角を削り取る柱(へこんだ辺では角を埋める柱)の断面。
-fn cutter(c: &Section, shape: Shape, offset: f64, name: &str) -> Profile {
+fn cutter(c: &Section, shape: Shape, offset: f64, overrun: f64, name: &str) -> Profile {
     let (na, nb) = (c.na, c.nb);
     let cos = na[0] * nb[0] + na[1] * nb[1];
     let bis = add2(na, nb);
@@ -1060,7 +1063,7 @@ fn cutter(c: &Section, shape: Shape, offset: f64, name: &str) -> Profile {
             let pa = scale2(inward(na, nb), wa);
             let pb = scale2(inward(nb, na), wb);
             // 面と交わるよう、面取りの線を両側へ少し延ばす
-            let t = OVERRUN;
+            let t = overrun;
             let ea = add2(pa, scale2(add2(pa, scale2(pb, -1.0)), t));
             let eb = add2(pb, scale2(add2(pb, scale2(pa, -1.0)), t));
             ProfileLoop {
@@ -1124,6 +1127,8 @@ fn apply(
     }
     // 両側で幅の違う面取りは、面の上の幅を保つ柱で削る。
     let uneven = rows.iter().any(|(_, s)| s.is_uneven());
+    // 辺の端のとがった角で大きさを制限しない([`limits`])。柱で削る作り方の前の文書は、前のまま制限する
+    let taper = method == Method::Blend;
     let method = if uneven { Method::Cut } else { method };
     let body = body_of(ctx, target)?;
     let kernel = ctx.kernel();
@@ -1211,12 +1216,27 @@ fn apply(
     let feet: &[EdgeInfo] = if uneven { &all } else { &[] };
     let mut limits = mesh
         .as_ref()
-        .map(|m| limits(m, &faces, &edges, &resolved, method == Method::Blend, feet))
+        .map(|m| limits(m, &faces, &edges, &resolved, taper, feet))
         .unwrap_or_else(|| vec![None; edges.len()]);
     // 円の内側の面(ボスの上面など)では、半径は円の半径に収まる
     for (l, e) in limits.iter_mut().zip(&edges) {
         if let Some(arc) = e.arc.filter(|a| a.inside) {
             *l = Some(l.map_or(arc.radius, |v| v.min(arc.radius)));
+        }
+    }
+    // 幅の違う面取りの柱は、円筒の面の向こうの縁を越えても削れてしまうので、面の高さまでに収める
+    if uneven {
+        for ((l, e), shape) in limits.iter_mut().zip(&edges).zip(&resolved) {
+            let (Some(arc), Some(m)) = (e.arc, &mesh) else {
+                continue;
+            };
+            let (flat, wall) = shape.with_size(1.0).widths(0.0);
+            let radius = arc.inside.then_some(arc.radius / flat);
+            let height = wall_height(m, e).map(|h| h / wall);
+            *l = [radius, height]
+                .into_iter()
+                .flatten()
+                .min_by(f64::total_cmp);
         }
     }
     let normal = |name: &str| -> Result<P3, EvalError> {
@@ -1228,52 +1248,9 @@ fn apply(
             .ok_or_else(|| EvalError::InvalidData(format!("面 {name} は平面ではありません")))
     };
     let tag = tag(ctx);
-    // 辺ごとの大きさ(収まらない辺は、`fit` なら下げる)
-    let mut shapes: Vec<Shape> = Vec::with_capacity(edges.len());
-    for (i, e) in edges.iter().enumerate() {
-        let (shape, row) = (resolved[i], picked[i].2);
-        // 行が 2 つ以上なら、誤りと注意の文の頭に行を書く
-        let head = if rows.len() > 1 {
-            format!("{}: ", kmb_core::row_name(row))
-        } else {
-            String::new()
-        };
-        let shape = match (shape.size(), limits[i]) {
-            (v, Some(max)) if v > max + 1e-9 => {
-                let what = if shape.is_round() { "半径" } else { "距離" };
-                let usable = fit_value(max);
-                if !fit || usable <= 0.0 {
-                    let hint = if usable > 0.0 {
-                        format!(
-                            "収まる最大は {} mm です(「収まらないエッジだけ下げる」を使うと、この辺だけ下げます)",
-                            mm(usable)
-                        )
-                    } else {
-                        "面の幅が狭すぎて収まりません".into()
-                    };
-                    return Err(EvalError::InvalidData(format!(
-                        "{head}面 {} と {} の間の辺に、{what} {} mm は大きすぎます。{hint}",
-                        e.faces[0],
-                        e.faces[1],
-                        mm(v)
-                    )));
-                }
-                warnings.push(format!(
-                    "{head}面 {} と {} の間の辺の{what}を {} mm から {} mm に下げました",
-                    e.faces[0],
-                    e.faces[1],
-                    mm(v),
-                    mm(usable)
-                ));
-                shape.with_size(usable)
-            }
-            _ => shape,
-        };
-        shapes.push(shape);
-    }
-    if method == Method::Blend {
-        // 辺ごとの半径の決め方。収まらずに下げた辺は、決め方の値も同じ比で下げる
-        let laws: Vec<(k::BlendLaw, f64, bool)> = picked
+    // 大きさ `shapes` の時の、辺ごとの半径の決め方。下げた辺は、決め方の値も同じ比で下げる
+    let laws_of = |shapes: &[Shape]| -> Vec<(k::BlendLaw, f64, bool)> {
+        picked
             .iter()
             .enumerate()
             .map(|(i, (e, shape, row))| {
@@ -1292,18 +1269,61 @@ fn apply(
                 };
                 (law, size, rr.g2)
             })
-            .collect();
-        match blend(
+            .collect()
+    };
+    // 選んだ辺を、カーネルの丸めで大きさ `shapes` にする
+    let make = |shapes: &[Shape]| {
+        blend(
             kernel,
             body,
             &edges,
-            &shapes,
-            &laws,
+            shapes,
+            &laws_of(shapes),
             weight,
             &faces,
             mesh.as_ref(),
             &tag,
-        ) {
+        )
+    };
+    // 辺ごとの大きさ(収まらない辺は、`fit` なら下げる)
+    let mut shapes: Vec<Shape> = Vec::with_capacity(edges.len());
+    for (i, e) in edges.iter().enumerate() {
+        let (shape, row) = (resolved[i], picked[i].2);
+        // 行が 2 つ以上なら、誤りと注意の文の頭に行を書く
+        let head = if rows.len() > 1 {
+            format!("{}: ", kmb_core::row_name(row))
+        } else {
+            String::new()
+        };
+        let shape = match (shape.size(), limits[i]) {
+            (v, Some(max)) if v > max + 1e-9 => {
+                let what = if shape.is_round() { "半径" } else { "距離" };
+                let usable = fit_value(max);
+                if !fit || usable <= 0.0 {
+                    return Err(too_large(
+                        &picked,
+                        &resolved,
+                        &limits,
+                        (row, rows.len()),
+                        &round_of(row),
+                        (method == Method::Blend).then_some(&make),
+                    ));
+                }
+                warnings.push(format!(
+                    "{head}面 {} と {} の間の辺の{what}を {} mm から {} mm に下げました",
+                    e.faces[0],
+                    e.faces[1],
+                    mm(v),
+                    mm(usable)
+                ));
+                shape.with_size(usable)
+            }
+            _ => shape,
+        };
+        shapes.push(shape);
+    }
+    if method == Method::Blend {
+        match make(&shapes) {
             Ok(h) => {
                 let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
                 kmb_core::add_warnings(&mut out, warnings);
@@ -1318,36 +1338,16 @@ fn apply(
             Err(kmb_core::KernelError::Unsupported(_)) => {}
             Err(err) => {
                 let what = if kind.is_round() { "半径" } else { "距離" };
-                let make = |s: f64| {
-                    let (shapes, laws): (Vec<Shape>, Vec<_>) = shapes
-                        .iter()
-                        .zip(&laws)
-                        .map(|(shape, (law, size, g2))| {
-                            (
-                                shape.with_size(shape.size() * s),
-                                (scaled(law, s), size * s, *g2),
-                            )
-                        })
-                        .unzip();
-                    blend(
-                        kernel,
-                        body,
-                        &edges,
-                        &shapes,
-                        &laws,
-                        weight,
-                        &faces,
-                        mesh.as_ref(),
-                        &tag,
-                    )
-                    .is_ok()
+                let scaled = |s: f64| -> Vec<Shape> {
+                    shapes.iter().map(|v| v.with_size(v.size() * s)).collect()
                 };
                 let sizes: Vec<f64> = shapes.iter().map(|s| s.size()).collect();
                 // 弦の長さ・途中で変わる半径は、欄の値と半径が違うので割合で案内する
-                let hint = match works_at(&sizes, special, make) {
+                let hint = match works_at(&sizes, special, |s| make(&scaled(s)).is_ok()) {
                     Works::Size(v) => format!("{what} {} mm なら作れます", mm(v)),
                     Works::Percent(p) => format!("大きさをどれも {p} % に下げると作れます"),
                     Works::Unknown => {
+                        let laws = laws_of(&shapes);
                         let one = |i: usize| {
                             let r = i..i + 1;
                             blend(
@@ -1387,6 +1387,12 @@ fn apply(
     for (i, e) in edges.iter().enumerate() {
         let shape = shapes[i];
         let size = shape.size();
+        // 幅の違う面取りの柱は、面の向こうの縁を越えて延ばさない(溝の深さちょうどの面取りが、溝の底に
+        // 食い込んだり、縁の上へはみ出したりする)。余りが無くても OVERRUN_MIN は延ばす
+        let overrun = match limits[i] {
+            Some(max) if uneven => (max / size - 1.0).clamp(OVERRUN_MIN / size, OVERRUN),
+            _ => OVERRUN,
+        };
         let op = if e.convex {
             BooleanOp::Subtract
         } else {
@@ -1408,14 +1414,23 @@ fn apply(
                 let stagger = offset * rank[i] as f64;
                 let shape = shape.with_size(size + stagger);
                 let name = format!("{prefix}{}", i + 1);
-                let tool =
-                    match arc::arc_tool(kernel, e, shape, offset, &name, ext, clips, size, &tag) {
-                        Ok(t) => t,
-                        Err(err) => {
-                            last = Some(err);
-                            continue;
-                        }
-                    };
+                let tool = match arc::arc_tool(
+                    kernel,
+                    e,
+                    shape,
+                    [offset, overrun],
+                    &name,
+                    ext,
+                    clips,
+                    size,
+                    &tag,
+                ) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        last = Some(err);
+                        continue;
+                    }
+                };
                 match checked_boolean(kernel, op, cur, tool) {
                     Ok(h) => {
                         last = None;
@@ -1472,7 +1487,7 @@ fn apply(
             // 辺ごとに大きさをわずかに変え、隣の辺の柱と同じ点で交わらないようにする
             let stagger = offset * rank[i] as f64;
             let shape = shape.with_size(size + stagger);
-            let profile = cutter(&c, shape, offset, &format!("{prefix}{}", i + 1));
+            let profile = cutter(&c, shape, offset, overrun, &format!("{prefix}{}", i + 1));
             let mut tool = kernel
                 .extrude(&profile, start, end, &tag)
                 .map_err(kernel_err)?;
@@ -1569,14 +1584,86 @@ fn stagger_ranks(
     (0..edges.len()).map(|i| root(&mut rank, i)).collect()
 }
 
-/// 途中で変わる半径を `s` 倍した決め方。
-fn scaled(law: &k::BlendLaw, s: f64) -> k::BlendLaw {
-    match law {
-        k::BlendLaw::Variable { start, radii } => k::BlendLaw::Variable {
-            start: *start,
-            radii: radii.iter().map(|&(at, r)| (at, r * s)).collect(),
-        },
-        l => l.clone(),
+/// 行 `row`(全部で `n` 行)の大きさが、両側の面の幅に収まらない時の誤り。その行の辺のうち、いちばん
+/// 小さくしないと収まらない辺を挙げる(ほかの辺の値を案内すると、その値にしてもまた断られる)。
+///
+/// 面の幅は辺から直角に測るので、面がすぼむ所では、幅に収まる値でも作れないことがある。`make` が
+/// あれば案内する値で作ってみて、作れなければ作れる大きさを探す。作れると確かめられなかった値は案内しない。
+fn too_large(
+    picked: &[(EdgeInfo, Shape, usize)],
+    resolved: &[Shape],
+    limits: &[Option<f64>],
+    (row, n): (usize, usize),
+    round: &RowRound,
+    make: Option<&dyn Fn(&[Shape]) -> Result<kmb_core::ShapeHandle, kmb_core::KernelError>>,
+) -> EvalError {
+    // 辺 `i` を収めるのに掛ける割合(収まっていれば 1)
+    let scale = |i: usize| match limits[i] {
+        Some(max) if resolved[i].size() > max + 1e-9 => {
+            fit_value(max).max(0.0) / resolved[i].size()
+        }
+        _ => 1.0,
+    };
+    let worst = (0..picked.len())
+        .filter(|&i| picked[i].2 == row)
+        .min_by(|&i, &j| scale(i).total_cmp(&scale(j)))
+        .expect("行には辺がある");
+    let (e, field, _) = &picked[worst];
+    let what = match (&round.law, field.is_round()) {
+        (RowLaw::Chord, _) => "弦の長さ",
+        (_, true) => "半径",
+        _ => "距離",
+    };
+    // 欄に入れる大きさ(2 つの距離は、比を保って両方を書く)
+    let say = |s: Shape| match s {
+        Shape::Two { d, d2, .. } => format!("{} mm と {} mm", mm(d), mm(d2)),
+        s => format!("{} mm", mm(s.size())),
+    };
+    let head = if n > 1 {
+        format!("{}: ", kmb_core::row_name(row))
+    } else {
+        String::new()
+    };
+    let error = |hint: String| {
+        EvalError::InvalidData(format!(
+            "{head}面 {} と {} の間の辺に、{what} {} は大きすぎます。{hint}",
+            e.faces[0],
+            e.faces[1],
+            say(*field)
+        ))
+    };
+    let cents = (field.size() * scale(worst) * 100.0 + 1e-6).floor();
+    if cents < 1.0 {
+        return error("面の幅が狭すぎて収まりません".into());
+    }
+    // 行の欄の大きさを `c`/100 mm にした時の、全部の辺の形(ほかの行の収まらない辺は、収まる大きさにする)
+    let at = |c: f64| -> Vec<Shape> {
+        (0..picked.len())
+            .map(|i| {
+                let s = if picked[i].2 == row {
+                    c / 100.0 / picked[i].1.size()
+                } else {
+                    scale(i).max(1e-6)
+                };
+                resolved[i].with_size(resolved[i].size() * s)
+            })
+            .collect()
+    };
+    let fits = format!(
+        "収まる最大は {} です(「収まらないエッジだけ下げる」を使うと、この辺だけ下げます)",
+        say(field.with_size(cents / 100.0))
+    );
+    let Some(make) = make else {
+        return error(fits);
+    };
+    match make(&at(cents)) {
+        // カーネルの丸めが無ければ、柱で削る形で作る(ここでは確かめられない)
+        Ok(_) | Err(kmb_core::KernelError::Unsupported(_)) => return error(fits),
+        Err(_) => {}
+    }
+    match works_at(&[cents / 100.0], false, |s| make(&at(cents * s)).is_ok()) {
+        Works::Size(v) => error(format!("{what} {} なら作れます", say(field.with_size(v)))),
+        _ => error("大きさを下げても作れませんでした".into()),
     }
 }
 
@@ -1670,7 +1757,7 @@ fn same_point(p: P3, q: P3) -> bool {
 
 /// カーネルの丸めで、辺 `edges` をそれぞれの大きさ `shapes` で丸める(面取りする)。
 /// 面取りの距離は面の上の幅なので、両側の面に接する円の半径 d / tan(φ/2)(φ は両面の法線の
-/// 間の角。直角なら d)にして渡す。平面でない面の辺は、面取りの面の幅([`curved_chord`])で渡す。
+/// 間の角。直角なら d)にして渡す。平面でない面の辺は [`curved::chamfer`]。
 /// 丸める前の網 `mesh` があれば、辺から離れた形が残っているかも確かめる([`kept`])。
 #[allow(clippy::too_many_arguments)]
 fn blend(
@@ -1722,10 +1809,10 @@ fn blend(
                             let cos = k::dot(na, nb);
                             ((1.0 + cos) / (1.0 - cos)).sqrt()
                         }
-                        _ => match curved_chord(kernel, body, e, &line) {
-                            Some(c) => {
-                                flat_law = k::BlendLaw::Chord;
-                                c
+                        _ => match curved::chamfer(kernel, body, e, &line, d) {
+                            Some((law, per)) => {
+                                flat_law = law;
+                                per
                             }
                             None => 1.0,
                         },
@@ -1774,31 +1861,6 @@ fn beside_cylinder(
         }),
         Err(_) => true,
     }
-}
-
-/// 平面でない面(球・円錐など)の辺 `e` の、面取りの距離 1 あたりの、面取りの面の幅(両側の面に接する
-/// 所の間の距離)2·cos(φ/2)。両面の法線の間の角 φ は辺の上の点 `line` で測り、平均を取る(φ は、球を平面や
-/// 同じ軸の円筒で切った縁では一定)。接する円の半径で渡すと、面が曲がっている分だけ面の上の幅が距離から
-/// ずれるので、幅の方をそろえる。面の向きを求められないカーネルと、角の無い辺では `None`。
-fn curved_chord(
-    kernel: &dyn kmb_core::Kernel,
-    body: kmb_core::ShapeHandle,
-    e: &EdgeInfo,
-    line: &[P3],
-) -> Option<f64> {
-    let normals = |face: &str| -> Option<Vec<P3>> {
-        let jets = kernel.face_jets(body, face, line).ok()?;
-        jets.iter().map(k::SurfaceJet::normal).collect()
-    };
-    let (a, b) = (normals(&e.faces[0])?, normals(&e.faces[1])?);
-    // なめらかにつながる所(φ が 0)は角が無く、数えない
-    let chords: Vec<f64> = a
-        .iter()
-        .zip(&b)
-        .filter(|(a, b)| k::Seam::from_normals(**a, **b) == k::Seam::Corner)
-        .map(|(a, b)| (2.0 * (1.0 + k::dot(*a, *b))).max(0.0).sqrt())
-        .collect();
-    (!chords.is_empty()).then(|| chords.iter().sum::<f64>() / chords.len() as f64)
 }
 
 /// 行 `row`(全部で `n` 行)の誤りの文に、行を書き足す(1 行だけなら書き足さない)。
