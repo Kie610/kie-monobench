@@ -4,11 +4,12 @@
 //! 指し、名前の組だけでは別の辺を取ってしまう。辺を選んだ時に両端で会う面(溝の壁など)を行に覚え
 //! ([`remember`])、計算の時に覚えた面と合う辺を探す([`find`])。覚えていない辺は名前の組だけで探す。
 
+use kmb_cad::pieces::{self, whole};
 use kmb_core::kernel::P3;
 use kmb_core::{EdgeInfo, FeatureId, Kernel, Ref, ShapeHandle};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::renamed::{meets, whole};
+use crate::renamed::meets;
 use crate::{EdgeRow, Seen};
 
 /// 選んだ辺 1 本の、両端で会う面。
@@ -131,6 +132,7 @@ pub(crate) fn unsure([a, b]: [&str; 2], at: &[Vec<String>; 2]) -> String {
 
 /// 機能のデータの行に、選んだ辺の端の面を書く。覚えるのは切れ端の辺だけで、既に覚えている辺は
 /// 書き換えず、行から外した辺の物は消す。今の形で 1 本に決まらない辺は覚えない(名前の組だけで探す)。
+/// まわりの辺をまとめて丸める面は、まわりの面を書く([`pieces::remember_in`])。
 pub(crate) fn remember<R: EdgeRow + DeserializeOwned>(
     data: &mut serde_json::Value,
     kernel: &dyn Kernel,
@@ -142,6 +144,7 @@ pub(crate) fn remember<R: EdgeRow + DeserializeOwned>(
     };
     let mut all: Option<Vec<EdgeInfo>> = None;
     for v in rows {
+        pieces::remember_in(v, "edges", kernel, &|_| target.and_then(body));
         let Ok(row) = serde_json::from_value::<R>(v.clone()) else {
             continue;
         };

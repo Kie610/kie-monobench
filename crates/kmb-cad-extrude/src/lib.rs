@@ -50,6 +50,10 @@ pub struct Extrude {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub faces: Vec<kmb_core::Ref>,
+    /// `faces` の面が分かれた面の切れ端の時、選んだ時のまわりの面([`kmb_cad::FaceAround`])。文書へ
+    /// 入れる時に書く。項目の無い面は名前だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub around: Vec<kmb_cad::FaceAround>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<String>,
     pub distance: String,
@@ -161,6 +165,7 @@ impl Default for Extrude {
             profile: None,
             source: Source::Sketch,
             faces: Vec::new(),
+            around: Vec::new(),
             regions: Vec::new(),
             distance: "10 mm".into(),
             direction: Direction::Normal,
@@ -1266,9 +1271,27 @@ impl Feature for Extrude {
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         self.check_source()?;
+        let mut warnings: Vec<String> = Vec::new();
+        let faces = kmb_cad::pieces::refs_now(
+            ctx.kernel(),
+            &|f| body_of(ctx, f),
+            &self.faces,
+            &self.around,
+            &mut warnings,
+        )?;
+        if faces != self.faces {
+            // 番号が変わった切れ端は、今の名前で選んだ物として計算する
+            let now = Extrude {
+                faces,
+                around: Vec::new(),
+                ..self.clone()
+            };
+            let mut out = now.evaluate(ctx)?;
+            kmb_core::add_warnings(&mut out, warnings);
+            return Ok(out);
+        }
         let plans = self.tool_plans(ctx)?;
         let taper = self.taper(ctx)?;
-        let mut warnings: Vec<String> = Vec::new();
         let mut built = Vec::new();
         for plan in plans {
             built.push(self.build(ctx, plan, taper, &mut warnings)?);
@@ -1480,7 +1503,8 @@ pub fn register(reg: &mut Registry) {
                 [op.marks("op_manual"), target]
             })
             .create_defaults(serde_json::json!({"even_wall": true}))
-            .upgrade(upgrade),
+            .upgrade(upgrade)
+            .remember(kmb_cad::pieces::remember),
         |d| Ok(Box::new(parse::<Extrude>(d)?)),
     );
 }

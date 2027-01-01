@@ -484,6 +484,7 @@ fn patterned_cuts_and_shells_preview_what_they_remove() {
             thickness: "2 mm".into(),
             direction: ShellDirection::Inside,
             tangent_chain: false,
+            around: vec![],
         },
     );
     let mut doc = b.finish("シェル");

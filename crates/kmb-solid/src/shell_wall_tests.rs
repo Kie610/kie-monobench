@@ -108,6 +108,7 @@ pub(super) fn shell_of(faces: Vec<Ref>, t: f64) -> serde_json::Value {
         thickness: format!("{t} mm"),
         direction: ShellDirection::Inside,
         tangent_chain: false,
+        around: vec![],
     })
     .unwrap()
 }

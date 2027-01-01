@@ -5,7 +5,7 @@
 //! 削って空ける所(内側へ厚みを付ければ内側の面と開ける面で囲まれた所、外側なら元の形)を
 //! `tool_preview` の切り取りとして出す。直している間、画面が赤い半透明で描くので、開ける面の
 //! 選び間違いに OK の前に気付ける。
-use kmb_cad::*;
+use kmb_cad::{pieces, *};
 use kmb_core::{
     EvalCtx, EvalError, Feature, FeatureId, Field, InputRef, Outputs, Ref, RefKind, Registry, Value,
 };
@@ -39,6 +39,10 @@ pub struct Shell {
     /// 既定は入。この欄の無い古い文書は切)
     #[serde(default)]
     pub tangent_chain: bool,
+    /// `faces` の面が分かれた面の切れ端の時、選んだ時のまわりの面([`FaceAround`])。文書へ入れる時に
+    /// 書く。項目の無い面は名前だけで探す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub around: Vec<FaceAround>,
 }
 
 impl Shell {
@@ -105,8 +109,11 @@ impl Feature for Shell {
                 "厚みは 0 より大きくしてください".into(),
             ));
         }
-        let mut open = self.open_faces()?;
         let body = body_of(ctx, self.body()?)?;
+        let mut notes = Vec::new();
+        let names = self.open_faces()?;
+        let mut open = pieces::faces_now(ctx.kernel(), body, &names, &self.around, &mut notes)
+            .map_err(EvalError::InvalidData)?;
         let src = ctx.kernel().mesh(body, PREVIEW_TOLERANCE).ok();
         if let Some(m) = src.as_ref().filter(|_| !open.is_empty()) {
             if self.tangent_chain {
@@ -148,6 +155,7 @@ impl Feature for Shell {
                 kmb_core::Payload::to_value(&p),
             );
         }
+        kmb_core::add_warnings(&mut out, notes);
         Ok(out)
     }
 
@@ -294,7 +302,8 @@ pub fn register(reg: &mut Registry) {
                 "方向",
                 &[("inside", "内側"), ("outside", "外側")],
             ))
-            .template(serde_json::json!({"thickness": "1 mm", "direction": "inside", "tangent_chain": true})),
+            .template(serde_json::json!({"thickness": "1 mm", "direction": "inside", "tangent_chain": true}))
+            .remember(pieces::remember),
         |d| Ok(Box::new(parse::<Shell>(d)?)),
     );
 }
