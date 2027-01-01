@@ -13,19 +13,23 @@ use kmb_sketch::SketchPlane;
 use serde_json::json;
 use std::f64::consts::PI;
 
-type On = Option<(FeatureId, Operation)>;
+pub(super) type On = Option<(FeatureId, Operation)>;
 
 /// 1 つの立体の、選んだ辺へフィレットと面取りを付ける。
-struct Part {
-    k: TestKernel,
+pub(super) struct Part {
+    pub(super) k: TestKernel,
     doc: Document,
-    id: FeatureId,
-    volume: f64,
+    pub(super) id: FeatureId,
+    pub(super) volume: f64,
     faces: usize,
+    /// 最後に作れた形
+    last: Option<ShapeHandle>,
+    /// 最後に作れた形の注意
+    pub(super) notes: Vec<String>,
 }
 
 impl Part {
-    fn new(build: impl Fn(&mut DocBuilder) -> FeatureId) -> Part {
+    pub(super) fn new(build: impl Fn(&mut DocBuilder) -> FeatureId) -> Part {
         let k = TestKernel::new();
         let mut b = DocBuilder::new();
         let id = build(&mut b);
@@ -38,15 +42,34 @@ impl Part {
             id,
             volume,
             faces,
+            last: None,
+            notes: Vec::new(),
         }
     }
 
     /// `pick` で選んだ `n` 本の辺を、大きさ `r` で丸める(`round`)か面取りした時の、体積の変わった量と
     /// 増えた面の数。作れなければ理由。
-    fn run(
+    pub(super) fn run(
         &mut self,
         round: bool,
         r: f64,
+        n: usize,
+        pick: impl Fn(&EdgeInfo) -> bool,
+    ) -> Result<(f64, usize), String> {
+        let (kind, key) = if round {
+            (FILLET, "radius")
+        } else {
+            (CHAMFER, "distance")
+        };
+        self.run_as(kind, &json!({key: format!("{r} mm")}), json!({}), n, pick)
+    }
+
+    /// [`Part::run`] の、機能 `kind` の行の欄 `row` と機能の欄 `data` を決めて付ける形。
+    pub(super) fn run_as(
+        &mut self,
+        kind: &str,
+        row: &serde_json::Value,
+        mut data: serde_json::Value,
         n: usize,
         pick: impl Fn(&EdgeInfo) -> bool,
     ) -> Result<(f64, usize), String> {
@@ -60,29 +83,32 @@ impl Part {
             .map(|e| json!({"kind": "edge", "feature": self.id.0, "faces": e.faces}))
             .collect();
         assert_eq!(edges.len(), n, "選んだ辺の数");
-        let (kind, key) = if round {
-            (FILLET, "radius")
-        } else {
-            (CHAMFER, "distance")
-        };
-        let f = insert(
-            &mut self.doc,
-            kind,
-            json!({
-                "target": self.id.0,
-                "rows": [{"edges": edges, key: format!("{r} mm")}],
-                "chain": false,
-                "method": "blend",
-            }),
-        );
+        let mut row = row.clone();
+        row["edges"] = json!(edges);
+        data["target"] = json!(self.id.0);
+        data["rows"] = json!([row]);
+        data["chain"] = json!(false);
+        data["method"] = json!("blend");
+        let f = insert(&mut self.doc, kind, data);
+        let report = self.doc.recompute(&registry(), &*self.k);
+        if let Some(FeatureStatus::Ok { outputs, .. }) = report.feature(f) {
+            self.notes = kmb_core::warnings_of(outputs).to_vec();
+        }
         let made = shape(&mut self.doc, f, &self.k);
         // 次の大きさは、丸める前の立体に付ける
         assert!(self.doc.undo());
         let h = made?;
+        self.last = Some(h);
         Ok((
             self.k.mass(h).unwrap().volume - self.volume,
             self.k.faces(h).unwrap().len() - self.faces,
         ))
+    }
+
+    /// 最後に作れた形の、まっすぐでも円でもない縁の点の並び。
+    pub(super) fn curves(&self) -> Vec<Vec<[f64; 3]>> {
+        let edges = self.k.curve_edges(self.last.expect("作れた形")).unwrap();
+        edges.iter().map(|e| e.polyline(64)).collect()
     }
 
     /// できた形の体積の変わる量が `want` から `tol` 以内で、面が `more` 枚増えること。
@@ -108,7 +134,11 @@ impl Part {
     }
 }
 
-fn shape(doc: &mut Document, id: FeatureId, k: &TestKernel) -> Result<ShapeHandle, String> {
+pub(super) fn shape(
+    doc: &mut Document,
+    id: FeatureId,
+    k: &TestKernel,
+) -> Result<ShapeHandle, String> {
     match doc.recompute(&registry(), &**k).feature(id).unwrap() {
         FeatureStatus::Ok { outputs, .. } => match outputs["body"] {
             Value::Shape(h) => Ok(h),
@@ -120,7 +150,12 @@ fn shape(doc: &mut Document, id: FeatureId, k: &TestKernel) -> Result<ShapeHandl
 }
 
 /// 平面 `plane` の多角形 `points` を、平面の両側へ 15 mm ずつ押し出す。
-fn slab(b: &mut DocBuilder, plane: SketchPlane, on: On, points: &[[f64; 2]]) -> FeatureId {
+pub(super) fn slab(
+    b: &mut DocBuilder,
+    plane: SketchPlane,
+    on: On,
+    points: &[[f64; 2]],
+) -> FeatureId {
     let mut s = SketchBuilder::new(plane);
     let ids: Vec<_> = points.iter().map(|p| s.fixed_point(p[0], p[1])).collect();
     for i in 0..ids.len() {
@@ -171,15 +206,20 @@ fn at(e: &EdgeInfo, i: usize, v: f64) -> bool {
     (e.a[i] - v).abs() < 1e-6 && (e.b[i] - v).abs() < 1e-6
 }
 
+/// 辺の両端の座標 `i` が `v`、座標 `j` が `w` か。
+pub(super) fn both(e: &EdgeInfo, i: usize, v: f64, j: usize, w: f64) -> bool {
+    at(e, i, v) && at(e, j, w)
+}
+
 /// 辺のどちらかの端が点 `p` か。
-fn touches(e: &EdgeInfo, p: [f64; 3]) -> bool {
+pub(super) fn touches(e: &EdgeInfo, p: [f64; 3]) -> bool {
     [e.a, e.b]
         .iter()
         .any(|q| (0..3).all(|i| (q[i] - p[i]).abs() < 1e-6))
 }
 
 /// 直角の辺 1 mm あたりに削る(足す)断面積。
-fn section(round: bool, r: f64) -> f64 {
+pub(super) fn section(round: bool, r: f64) -> f64 {
     if round {
         (1.0 - PI / 4.0) * r * r
     } else {

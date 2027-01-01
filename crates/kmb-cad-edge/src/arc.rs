@@ -439,6 +439,7 @@ fn apply_curve_clip(
 
 /// 円の辺の柱。断面を円の上の点に置き、軸まわりに辺の長さと両端の延長(`ext`)ぶん回す。
 ///
+/// `overrun` は、面取りの斜めの面を両側の面の先へ延ばす割合([`cutter`])。
 /// 切る端(`clips`)の延長は別の柱にして、それだけを切ってから本体に足す。
 /// 円は曲がって戻るので、端の切る面の向こうに同じ円の反対の端が入ることがあり、
 /// 柱全体を切ると反対の端の丸めまで消すため(幅の狭い前方後円墳で起きた)。
@@ -447,7 +448,7 @@ pub(crate) fn arc_tool(
     kernel: &dyn Kernel,
     e: &EdgeInfo,
     shape: Shape,
-    offset: f64,
+    [offset, overrun]: [f64; 2],
     name: &str,
     ext: [f64; 2],
     clips: &[Option<Clip>; 2],
@@ -457,7 +458,8 @@ pub(crate) fn arc_tool(
     let arc = e.arc.expect("円の辺");
     let tau = std::f64::consts::TAU;
     // `a` から辺の向きへ `from` だけ進んだ所から、`angle` 回した柱
-    let span = |from: f64, angle: f64| span(kernel, e, shape, offset, name, from, angle, tag);
+    let span =
+        |from: f64, angle: f64| span(kernel, e, shape, [offset, overrun], name, from, angle, tag);
     if near(e.a, e.b) {
         return span(0.0, tau);
     }
@@ -489,7 +491,7 @@ fn span(
     kernel: &dyn Kernel,
     e: &EdgeInfo,
     shape: Shape,
-    offset: f64,
+    [offset, overrun]: [f64; 2],
     name: &str,
     from: f64,
     angle: f64,
@@ -521,6 +523,6 @@ fn span(
         nb: [k::dot(nb, plane.x_axis), k::dot(nb, plane.y_axis)],
         convex: e.convex,
     };
-    let profile: Profile = cutter(&c, shape, offset, name);
+    let profile: Profile = cutter(&c, shape, offset, overrun, name);
     kernel.revolve(&profile, arc.center, k::scale(na, dir), angle, tag)
 }

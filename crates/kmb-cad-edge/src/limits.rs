@@ -58,6 +58,50 @@ pub(super) fn limits(
         .collect()
 }
 
+/// 円の辺 `e` から、円筒の面 `e.faces[1]` の上を軸の向きに進んで、向こうの縁に当たるまでの距離の最小
+/// (穴の深さ・ボスの高さ)。面が網になければ `None`。
+pub(super) fn wall_height(mesh: &k::Mesh, e: &EdgeInfo) -> Option<f64> {
+    use std::collections::HashMap;
+    let arc = e.arc?;
+    let fi = mesh.face_names.iter().position(|f| *f == e.faces[1])? as u32;
+    let key = |p: P3| p.map(|v| (v * 1e4).round() as i64);
+    // 面の縁: 1 つの三角形にしか使われない辺
+    let mut count: HashMap<[[i64; 3]; 2], (P3, P3, u32)> = HashMap::new();
+    for (t, _) in mesh
+        .triangles
+        .iter()
+        .zip(&mesh.triangle_faces)
+        .filter(|(_, f)| **f == fi)
+    {
+        let c = t.map(|i| mesh.positions[i as usize].map(f64::from));
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+            let mut id = [key(a), key(b)];
+            id.sort_unstable();
+            count.entry(id).or_insert((a, b, 0)).2 += 1;
+        }
+    }
+    let height = |p: P3| k::dot(k::sub(p, arc.center), arc.axis).abs();
+    // 辺の範囲の中か(縦の縁は、辺の端にあるので数えない)
+    let whole = same_point(e.a, e.b);
+    let within = |p: P3| {
+        let v = k::sub(p, arc.center);
+        let r0 = k::sub(e.a, arc.center);
+        let across = k::cross(arc.axis, r0);
+        let at = (k::dot(v, across).atan2(k::dot(v, r0)) * arc.sweep.signum())
+            .rem_euclid(std::f64::consts::TAU);
+        let s = at / arc.sweep.abs();
+        whole || (0.001..0.999).contains(&s)
+    };
+    count
+        .into_values()
+        .filter(|&(a, b, n)| {
+            n == 1 && height(a).max(height(b)) > 1e-3 && within(k::scale(k::add(a, b), 0.5))
+        })
+        .map(|(a, b, _)| height(a).min(height(b)))
+        .filter(|h| *h > 1e-3)
+        .min_by(f64::total_cmp)
+}
+
 /// 面の上の座標(辺 `e` に沿った位置と、辺から離れる向きの距離)への写し方。面の外向きの法線は `n`、
 /// 辺の向こうの面の法線は `other`。
 fn on_face(e: &EdgeInfo, n: P3, other: P3) -> (P3, P3) {
