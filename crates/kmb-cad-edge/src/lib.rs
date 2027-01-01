@@ -19,6 +19,7 @@ mod arc;
 mod commands;
 mod corner;
 mod ends;
+mod kept;
 mod limits;
 mod renamed;
 mod shadow;
@@ -46,6 +47,8 @@ const OUTSIDE: f64 = 0.1;
 /// へこんだ辺が外の面で終わるとき、柱をその面より手前で止める量(mm)。
 /// 柱の端が外の面と同じ平面になるとブーリアンが失敗するため。
 const INSET: f64 = 0.001;
+/// 面取りの柱の斜めの面を、両側の面の先へ延ばす割合(面の上の幅に対して)
+const OVERRUN: f64 = 0.05;
 /// 球の角の球を、丸めの円筒より大きくする量(mm)。ちょうど接するとブーリアンが失敗するため
 const BALL_GROW: f64 = 0.005;
 /// 三角の面の角の平面を、面取りの境の点から頂点の側へずらす量(mm)
@@ -1057,7 +1060,7 @@ fn cutter(c: &Section, shape: Shape, offset: f64, name: &str) -> Profile {
             let pa = scale2(inward(na, nb), wa);
             let pb = scale2(inward(nb, na), wb);
             // 面と交わるよう、面取りの線を両側へ少し延ばす
-            let t = 0.05;
+            let t = OVERRUN;
             let ea = add2(pa, scale2(add2(pa, scale2(pb, -1.0)), t));
             let eb = add2(pb, scale2(add2(pb, scale2(pa, -1.0)), t));
             ProfileLoop {
@@ -1204,9 +1207,11 @@ fn apply(
                 .map_err(|err| in_row(err, *row, rows.len()))
         })
         .collect::<Result<_, _>>()?;
+    // 幅の違う面取りの柱は、面の上に載った出っ張りの足元にも切り込むので、その手前までに収める
+    let feet: &[EdgeInfo] = if uneven { &all } else { &[] };
     let mut limits = mesh
         .as_ref()
-        .map(|m| limits(m, &faces, &edges, &resolved, method == Method::Blend))
+        .map(|m| limits(m, &faces, &edges, &resolved, method == Method::Blend, feet))
         .unwrap_or_else(|| vec![None; edges.len()]);
     // 円の内側の面(ボスの上面など)では、半径は円の半径に収まる
     for (l, e) in limits.iter_mut().zip(&edges) {
@@ -1288,7 +1293,17 @@ fn apply(
                 (law, size, rr.g2)
             })
             .collect();
-        match blend(kernel, body, &edges, &shapes, &laws, weight, &faces, &tag) {
+        match blend(
+            kernel,
+            body,
+            &edges,
+            &shapes,
+            &laws,
+            weight,
+            &faces,
+            mesh.as_ref(),
+            &tag,
+        ) {
             Ok(h) => {
                 let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
                 kmb_core::add_warnings(&mut out, warnings);
@@ -1314,7 +1329,18 @@ fn apply(
                             )
                         })
                         .unzip();
-                    blend(kernel, body, &edges, &shapes, &laws, weight, &faces, &tag).is_ok()
+                    blend(
+                        kernel,
+                        body,
+                        &edges,
+                        &shapes,
+                        &laws,
+                        weight,
+                        &faces,
+                        mesh.as_ref(),
+                        &tag,
+                    )
+                    .is_ok()
                 };
                 let sizes: Vec<f64> = shapes.iter().map(|s| s.size()).collect();
                 // 弦の長さ・途中で変わる半径は、欄の値と半径が違うので割合で案内する
@@ -1332,6 +1358,7 @@ fn apply(
                                 &laws[r],
                                 weight,
                                 &faces,
+                                mesh.as_ref(),
                                 &tag,
                             )
                             .is_ok()
@@ -1644,6 +1671,7 @@ fn same_point(p: P3, q: P3) -> bool {
 /// カーネルの丸めで、辺 `edges` をそれぞれの大きさ `shapes` で丸める(面取りする)。
 /// 面取りの距離は面の上の幅なので、両側の面に接する円の半径 d / tan(φ/2)(φ は両面の法線の
 /// 間の角。直角なら d)にして渡す。平面でない面の辺は、面取りの面の幅([`curved_chord`])で渡す。
+/// 丸める前の網 `mesh` があれば、辺から離れた形が残っているかも確かめる([`kept`])。
 #[allow(clippy::too_many_arguments)]
 fn blend(
     kernel: &dyn kmb_core::Kernel,
@@ -1653,6 +1681,7 @@ fn blend(
     laws: &[(k::BlendLaw, f64, bool)],
     weight: f64,
     faces: &[FaceInfo],
+    mesh: Option<&k::Mesh>,
     tag: &str,
 ) -> Result<kmb_core::ShapeHandle, kmb_core::KernelError> {
     let normal = |name: &str| {
@@ -1718,7 +1747,11 @@ fn blend(
             b
         })
         .collect();
-    kernel.blend_edges(body, &blends, tag)
+    let h = kernel.blend_edges(body, &blends, tag)?;
+    if let Some(mesh) = mesh {
+        kept::check(kernel, body, mesh, faces, edges, shapes, h)?;
+    }
+    Ok(h)
 }
 
 /// 円の辺 `e` の、平面でない側の面が、平面と垂直にまっすぐ延びる円筒か。球を中心で切った縁なども

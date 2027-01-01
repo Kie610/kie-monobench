@@ -83,6 +83,10 @@ impl Feature for OffsetFaces {
             })?;
         log::info!("面 {names:?} を {d} mm オフセットした");
         let mut out: Outputs = [("body".to_string(), Value::Shape(h))].into();
+        if d < 0.0 {
+            let apart = kmb_cad::came_apart(ctx.kernel(), body, h);
+            kmb_core::add_warning_messages(&mut out, apart.into_iter().collect());
+        }
         // パターン・ミラーが、写した位置の同じ形の面を探し直して同じ距離だけ動かせるように
         // (平らな面か円筒の面だけ。ほかの面を含む時は写せる機能にしない)
         let faces: Result<Vec<_>, _> = names

@@ -91,6 +91,14 @@ fn each_face(
     Ok(b)
 }
 
+/// 面を動かした形 `after` の出力。形が離れた塊に分かれていれば、注意を添える。
+fn moved(kernel: &dyn kmb_core::Kernel, before: ShapeHandle, after: ShapeHandle) -> Outputs {
+    let mut out: Outputs = [("body".to_string(), Value::Shape(after))].into();
+    let apart = kmb_cad::came_apart(kernel, before, after);
+    kmb_core::add_warning_messages(&mut out, apart.into_iter().collect());
+    out
+}
+
 fn three_deg() -> String {
     "3 deg".into()
 }
@@ -184,7 +192,7 @@ impl Feature for Draft {
             face_cell::replace(kernel, b, name, &Half::new(q, qn, "new"), tag)
         })?;
         log::info!("面 {names:?} に {:.3} 度の勾配を付けた", a.to_degrees());
-        Ok([("body".to_string(), Value::Shape(h))].into())
+        Ok(moved(kernel, body, h))
     }
 
     fn rename_param(&self, old: &str, new: &str) -> Result<Option<serde_json::Value>, EvalError> {
@@ -253,7 +261,7 @@ impl Feature for ReplaceFace {
             face_cell::replace(kernel, b, name, &Half::new(tp, qn, "new"), tag)
         })?;
         log::info!("面 {names:?} を面 {tname} の平面に置き換えた");
-        Ok([("body".to_string(), Value::Shape(h))].into())
+        Ok(moved(kernel, body, h))
     }
 }
 

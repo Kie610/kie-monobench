@@ -813,6 +813,15 @@ fn path3(p: &PlanarPath) -> Vec<Edge3> {
     p.edges.iter().map(|e| edge3(&p.plane, e)).collect()
 }
 
+/// 経路の終わりが始まりに戻るか(端の面の無い掃引になる)。
+pub fn is_closed(path: &PlanarPath) -> bool {
+    let edges = path3(path);
+    match (edges.first(), edges.last()) {
+        (Some(a), Some(b)) => dist(b.geo.at(1.0), a.geo.at(0.0)) < 1e-6,
+        _ => false,
+    }
+}
+
 /// 区間の並び(開いた線)の、長さの割合 `r`(0〜1)の所。
 fn path_at(edges: &[Edge3], lens: &[f64], r: f64) -> P3 {
     let total: f64 = lens.iter().sum();
