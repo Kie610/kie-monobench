@@ -151,7 +151,7 @@ fn find<'a>(all: &'a [EdgeInfo], chosen: &FaceAround) -> Found<'a> {
 }
 
 /// ボディの辺全部(まっすぐ・円・ほかの曲線)。求められない種類は無いものとする。
-fn edges_of(kernel: &dyn Kernel, body: ShapeHandle) -> Vec<EdgeInfo> {
+pub fn edges_of(kernel: &dyn Kernel, body: ShapeHandle) -> Vec<EdgeInfo> {
     [
         kernel.edges(body),
         kernel.arc_edges(body),

@@ -6,7 +6,7 @@
 
 use kmb_cad::pieces::{self, whole};
 use kmb_core::kernel::P3;
-use kmb_core::{EdgeInfo, FeatureId, Kernel, Ref, ShapeHandle};
+use kmb_core::{EdgeInfo, FeatureId, Kernel, Ref};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::renamed::meets;
@@ -165,7 +165,7 @@ pub(crate) fn remember<R: EdgeRow + DeserializeOwned>(
             }
             let all = all.get_or_insert_with(|| {
                 let shape = target.and_then(body);
-                shape.map_or_else(Vec::new, |h| edges_of(kernel, h))
+                shape.map_or_else(Vec::new, |h| pieces::edges_of(kernel, h))
             });
             ends.extend(ends_now(all, names));
         }
@@ -197,18 +197,6 @@ fn ends_now(all: &[EdgeInfo], names: [&str; 2]) -> Option<EdgeEnds> {
     let at = ends_of(all, e);
     let settled = matches!(find(all, names, &at, &|_| false), Found::Same(_));
     settled.then_some(EdgeEnds { faces, at })
-}
-
-/// ボディの辺全部(まっすぐ・円・ほかの曲線)。求められない種類は無いものとする。
-fn edges_of(kernel: &dyn Kernel, body: ShapeHandle) -> Vec<EdgeInfo> {
-    [
-        kernel.edges(body),
-        kernel.arc_edges(body),
-        kernel.curve_edges(body),
-    ]
-    .into_iter()
-    .flat_map(|r| r.unwrap_or_default())
-    .collect()
 }
 
 #[cfg(test)]
