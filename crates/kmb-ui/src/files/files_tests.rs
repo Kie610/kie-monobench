@@ -156,6 +156,12 @@ fn a_document_is_opened_from_the_start_screen_and_autosaved_until_saved() {
         "保存したら写しを消す"
     );
     assert!(kmb_session::backup_path(&file).exists(), "直前の版を残す");
+    // 壊れた設計の上へ保存すると、控えを残したことを知らせる
+    std::fs::write(&file, "{").unwrap();
+    ws.save_checked("", true);
+    ws.wait_saving();
+    let message = ws.win.message.clone().unwrap();
+    assert!(message.contains(".bak は替えずに残しました"), "{message}");
     std::fs::remove_dir_all(&d).ok();
 }
 

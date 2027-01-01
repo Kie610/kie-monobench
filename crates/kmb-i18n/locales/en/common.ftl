@@ -32,3 +32,4 @@ common-recovery-count = Autosaved copies: { $count }
 common-recovery-confirm = Discard { $count } copies. This cannot be undone
 common-recovery-remains = The copy still exists after deletion. Check applications using it and the folder permissions
 common-recovery-discard-error = Could not discard “{ $name }”: { $reason }
+common-save-kept-backup = Saved to { $path }. The previous file was damaged, so the earlier backup { $backup } was kept as it was

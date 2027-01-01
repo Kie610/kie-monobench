@@ -804,6 +804,7 @@ impl Workspace {
             return;
         };
         let changed = done.changed_elsewhere();
+        let kept_backup = done.kept_backup();
         let path = done.path.clone();
         match self.cur.work.finish_save(done) {
             Ok(saved) => {
@@ -829,6 +830,17 @@ impl Workspace {
                     ),
                     None => format!("{} に保存しました", saved.display()),
                 });
+                if kept_backup {
+                    let path = saved.display().to_string();
+                    let backup = kmb_session::backup_path(&saved);
+                    let backup = backup.file_name().unwrap_or_default().to_string_lossy();
+                    let args = [
+                        ("path", path.into()),
+                        ("backup", backup.into_owned().into()),
+                    ];
+                    let text = self.win.t_with("common-save-kept-backup", &args);
+                    self.win.warn(text);
+                }
             }
             // 書き終える前にほかで書き換えられた: 置き換えずに、同じ札を出す
             Err(_) if changed => self.ask_elsewhere(&path),

@@ -35,6 +35,14 @@ fn a_session_edits_the_part_and_rebuilds_the_program() {
         "{saved}"
     );
     assert_eq!(std::fs::read(root.join("part.nc")).unwrap(), gcode);
+    // 壊れた設計の上へ保存すると、正常な控えを残したことを伝える
+    s.save(None, false).unwrap();
+    std::fs::write(root.join("part.nc.kmb"), "{").unwrap();
+    let saved = s.save(None, true).unwrap();
+    assert!(
+        saved["note"].as_str().unwrap().contains("part.nc.kmb.bak"),
+        "{saved}"
+    );
     assert!(
         s.save(Some("part.json"), false).is_err(),
         "既にあるファイルは上書きしない"
