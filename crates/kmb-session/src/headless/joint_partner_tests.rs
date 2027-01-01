@@ -90,3 +90,46 @@ fn removing_one_placed_part_also_removes_its_joint_and_undo_brings_both_back() {
     assert!(data.feature(copy).is_some() && data.feature(joint).is_some());
     assert_eq!(work.report().error_count(), 0);
 }
+
+/// ジョイントで動かす出現の面に描いて一緒に動かしたスケッチは、消してもジョイントを消さず、消す前の
+/// 確かめにも出さない。出現はジョイントで動いた先に残る。スケッチより前へジョイントを移すのは止める。
+#[test]
+fn removing_a_sketch_moved_with_a_part_keeps_the_joint_and_the_place() {
+    let (mut work, _, _, copy, joint) = two_placed();
+    let sketch = work
+        .add_feature(
+            "cad.sketch@1",
+            Some("面のスケッチ"),
+            json!({"entities": [{"type":"point","id":1,"x":1.0,"y":1.0}], "constraints": []}),
+        )
+        .unwrap();
+    let mut data = work.doc().data().feature(joint).unwrap().data.clone();
+    data["angle"] = json!("90 deg");
+    data["attached"] = json!([{"feature": sketch.0, "slots": ["points", "profile"]}]);
+    let index = work.doc().data().features.len() - 1;
+    let ops = vec![
+        Op::MoveFeature {
+            id: joint,
+            to: index,
+        },
+        Op::SetFeatureData { id: joint, data },
+    ];
+    work.apply(Transaction::new("一緒に動かす", ops)).unwrap();
+    assert_eq!(work.report().error_count(), 0);
+    let moved = |work: &Headless| match work.report().feature(joint) {
+        Some(kmb_core::FeatureStatus::Ok { outputs, .. }) => outputs["transform"].clone(),
+        other => panic!("{other:?}"),
+    };
+    let (at, reg) = (moved(&work), &work.modules.registry);
+    let data = work.doc().data();
+    assert!(crate::edit::dependents(data, reg, &[sketch]).is_empty());
+    assert!(crate::edit::users(data, reg, &[sketch]).is_empty());
+    assert!(crate::edit::move_conflict(data, reg, joint, index - 1).is_some());
+    assert!(crate::edit::move_conflict(data, reg, sketch, index).is_some());
+    let (tx, all) = work.remove_tx(&[sketch]);
+    assert_eq!(all, vec![sketch], "ジョイントは消えない");
+    work.apply(tx).unwrap();
+    assert_eq!(work.report().error_count(), 0);
+    assert_eq!(moved(&work), at, "動きは同じ");
+    assert!(work.doc().data().feature(copy).is_some());
+}

@@ -493,6 +493,71 @@ fn withheld_outputs_stop_the_features_that_read_them() {
     }
 }
 
+/// `{"source": id}` の `value` を読む。無ければ -1 を `value` に出す
+struct OptionalFeature(FeatureId);
+impl Feature for OptionalFeature {
+    fn inputs(&self) -> Result<Vec<InputRef>, EvalError> {
+        DoubleFeature(self.0).inputs()
+    }
+    fn optional_inputs(&self) -> Vec<InputRef> {
+        self.inputs().unwrap_or_default()
+    }
+    fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
+        let v = ctx.output(self.0, "value").cloned();
+        let v = v.unwrap_or(Value::Scalar(Quantity::scalar(-1.0)));
+        Ok([("value".to_string(), v)].into())
+    }
+}
+fn optional_factory(d: &serde_json::Value) -> Result<Box<dyn Feature>, EvalError> {
+    let id = d["source"].as_u64().unwrap_or_default();
+    Ok(Box::new(OptionalFeature(FeatureId(id))))
+}
+
+/// 無くてもよい入力は、元を抑制しても・元が計算できなくても・消しても無いまま計算し、戻れば読み直す。
+/// 元が後ろにある時と、使わせない印が付いた時は、ほかの入力と同じく誤りにする。同時に計算する種類も同じ。
+#[test]
+fn an_optional_input_may_be_missing_but_not_withheld_or_later() {
+    for concurrent in [false, true] {
+        let mut reg = registry();
+        reg.register("test.withholding@1", withholding_factory);
+        reg.register("test.optional@1", optional_factory);
+        if concurrent {
+            reg.mark("test.optional@1", CONCURRENT);
+        }
+        let mut doc = Document::new();
+        add_param(&mut doc, "n", "1");
+        let a = add_feature(&mut doc, "test.withholding@1", json!({"expr": "n"}));
+        let b = add_feature(&mut doc, "test.optional@1", json!({"source": a.0}));
+        let set = |id, suppressed| Op::SetSuppressed { id, suppressed };
+        let expr = |v: &str| Op::SetFeatureData {
+            id: a,
+            data: json!({"expr": v}),
+        };
+        for (op, want) in [
+            (set(a, false), Some(1.0)),
+            (set(a, true), Some(-1.0)),
+            (set(a, false), Some(1.0)),
+            (expr("無い名前"), Some(-1.0)),
+            (expr("-5"), None),
+            (expr("2"), Some(2.0)),
+            (Op::MoveFeature { id: b, to: 0 }, None),
+            (Op::MoveFeature { id: b, to: 1 }, Some(2.0)),
+            (Op::RemoveFeature { id: a }, Some(-1.0)),
+        ] {
+            let what = format!("{op:?}(同時 {concurrent})");
+            doc.apply(Transaction::new("変える", vec![op])).unwrap();
+            let r = doc.recompute(&reg, &NullKernel);
+            match want {
+                Some(v) => assert_eq!(scalar(&r, b), Quantity::scalar(v), "{what}"),
+                None => assert!(
+                    matches!(r.feature(b), Some(FeatureStatus::Error { .. })),
+                    "{what}"
+                ),
+            }
+        }
+    }
+}
+
 #[test]
 fn references_to_later_features_are_rejected() {
     let reg = registry();

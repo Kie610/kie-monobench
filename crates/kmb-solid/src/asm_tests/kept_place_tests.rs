@@ -15,13 +15,13 @@ fn apply(t: &mut Bench, ops: Vec<Op>) {
 }
 
 /// 計算し直し、誤りの機能が無いことを確かめる(抑制した機能はあってよい)。
-fn recompute(t: &mut Bench) {
+pub(super) fn recompute(t: &mut Bench) {
     t.report = t.doc.recompute(&t.reg, &*t.k);
     assert_eq!(t.report.error_count(), 0, "{:?}", t.report.features);
 }
 
 /// ボディ `root` のすぐ外側の部品を値で動かす(抑制した機能のある文書でも使える)。
-fn shift(t: &mut Bench, root: FeatureId, mut by: serde_json::Value) {
+pub(super) fn shift(t: &mut Bench, root: FeatureId, mut by: serde_json::Value) {
     by["bodies"] = json!([root.0]);
     let cx = Context {
         args: &by,
@@ -34,7 +34,7 @@ fn shift(t: &mut Bench, root: FeatureId, mut by: serde_json::Value) {
     recompute(t);
 }
 
-fn suppress(t: &mut Bench, id: FeatureId, suppressed: bool) {
+pub(super) fn suppress(t: &mut Bench, id: FeatureId, suppressed: bool) {
     apply(t, vec![Op::SetSuppressed { id, suppressed }]);
 }
 

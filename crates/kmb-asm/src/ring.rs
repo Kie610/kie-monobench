@@ -26,7 +26,7 @@
 use crate::closing::{self, Gap, Ring, closing_axes};
 use crate::joint::{
     AXES_SLOT, DriveBy, Frame, JointAxes, JointKind, KINDS, apply_dir, attached_inputs,
-    follows_pose, moved_value, mul, perpendicular, rigid_inverse,
+    follows_pose, move_attached, mul, perpendicular, rigid_inverse,
 };
 use crate::part::{Attached, Part, attached_to, heir_before};
 use crate::{JOINT, Joint, rigid};
@@ -333,6 +333,11 @@ impl Feature for ClosingJoint {
         Ok(v)
     }
 
+    fn optional_inputs(&self) -> Vec<InputRef> {
+        let riders = self.riders.iter();
+        riders.flat_map(|r| attached_inputs(&r.attached)).collect()
+    }
+
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
         // 輪のジョイントの (動くか, 輪で決まるか, 連動するか)
         let info = |j: FeatureId| {
@@ -377,13 +382,7 @@ impl Feature for ClosingJoint {
                     .transform(body_of(ctx, r.body)?, &m, "")
                     .map_err(kernel_err)?;
                 out.insert(moved_slot(r.body), Value::Shape(h));
-                for a in &r.attached {
-                    for slot in &a.slots {
-                        if let Some(v) = moved_value(ctx.output(a.feature, slot)?, &m) {
-                            out.insert(moved_output_slot(a.feature, slot), v);
-                        }
-                    }
-                }
+                move_attached(ctx, &r.attached, &m, &mut out)?;
             }
             if !moves.iter().any(|x| x.with == r.with) {
                 moves.push(RingMove {

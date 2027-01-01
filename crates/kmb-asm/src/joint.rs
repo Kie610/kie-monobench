@@ -436,13 +436,7 @@ pub(crate) fn moved_outputs(
             let h = ctx.kernel().transform(src, m, "").map_err(kernel_err)?;
             out.insert(moved_slot(*b), Value::Shape(h));
         }
-        for a in attached {
-            for slot in &a.slots {
-                if let Some(v) = moved_value(ctx.output(a.feature, slot)?, m) {
-                    out.insert(moved_output_slot(a.feature, slot), v);
-                }
-            }
-        }
+        move_attached(ctx, attached, m, out)?;
     }
     out.insert(
         "transform".into(),
@@ -454,7 +448,34 @@ pub(crate) fn moved_outputs(
     Ok(())
 }
 
-/// 一緒に動かす作業物とスケッチの出力を読む入力。
+/// 一緒に動かす作業物とスケッチ `attached` の出力を `m` で動かした値を `out` に入れる。抑制・削除した物と、
+/// 計算できなかった物(誤りはその機能に出る)は、動かす値が無いので飛ばす([`Feature::optional_inputs`])。
+pub(crate) fn move_attached(
+    ctx: &EvalCtx<'_>,
+    attached: &[crate::part::Attached],
+    m: &Matrix4,
+    out: &mut Outputs,
+) -> Result<(), EvalError> {
+    for a in attached {
+        for slot in &a.slots {
+            let v = match ctx.output(a.feature, slot) {
+                Ok(v) => v,
+                Err(e @ EvalError::Undeclared(_)) => return Err(e),
+                Err(_) => {
+                    log::debug!("{} の {slot} は無いので、一緒に動かさない", a.feature);
+                    continue;
+                }
+            };
+            if let Some(v) = moved_value(v, m) {
+                out.insert(moved_output_slot(a.feature, slot), v);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 一緒に動かす作業物とスケッチの出力を読む入力。動かす機能は [`Feature::optional_inputs`] にも出す
+/// (要らなくなったスケッチを止めても消しても、部品は動かした先に残る)。
 pub(crate) fn attached_inputs(
     attached: &[crate::part::Attached],
 ) -> impl Iterator<Item = InputRef> + '_ {
@@ -1300,6 +1321,17 @@ impl Feature for Joint {
             }
         }
         Ok(v)
+    }
+
+    fn optional_inputs(&self) -> Vec<InputRef> {
+        // 原点の手がかりにした作業物は、無ければ動かす軸が決まらない
+        let anchored: Vec<InputRef> = self
+            .anchors()
+            .map(|a| output(a.feature, a.slot()))
+            .collect();
+        attached_inputs(&self.attached)
+            .filter(|i| !anchored.contains(i))
+            .collect()
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
