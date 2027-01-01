@@ -239,10 +239,20 @@ pub fn hatch_color(cap: Color32) -> Color32 {
     shade(cap, 0.6)
 }
 
+/// 断面の平面からこの距離(mm)までは、平面の上と見て残す(座標の丸めで、平面にちょうど乗る点や辺が
+/// 切り取った側に入らないように)。
+const ON_SECTION: f32 = 1e-3;
+
 impl Section {
+    /// 点 `p` が残す範囲から切り取る側へ出ている距離(mm。0 以下なら残す側)。切り取った側かどうかは、
+    /// 描く・拾う・範囲で選ぶのどれもこれで決める。
+    pub fn beyond(&self, p: [f32; 3]) -> f32 {
+        dot(p, self.normal) - self.offset - ON_SECTION
+    }
+
     /// 点 `p` が切り取って見えない側にあるか。
     pub fn removes(&self, p: [f32; 3]) -> bool {
-        dot(p, self.normal) > self.offset
+        self.beyond(p) > 0.0
     }
 
     pub(super) fn hash_into(&self, h: &mut impl std::hash::Hasher) {
@@ -254,6 +264,16 @@ impl Section {
 }
 
 impl Scene {
+    /// 点 `p` が断面で切り取った側にあって見えないか(断面を出していなければ偽)。
+    pub fn cut_away(&self, p: [f32; 3]) -> bool {
+        self.section.is_some_and(|s| s.removes(p))
+    }
+
+    /// 線分 `a`〜`b` の、断面で切り取らずに残した所(断面を出していなければ全部)。
+    pub fn kept_segment(&self, a: [f32; 3], b: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+        clip_section_segment(self.section, a, b)
+    }
+
     /// ボディが前と同じなら作り直さない。
     pub fn update(&mut self, kernel: &dyn Kernel, bodies: &[(FeatureId, ShapeHandle)]) -> bool {
         if !self.needs(bodies) {

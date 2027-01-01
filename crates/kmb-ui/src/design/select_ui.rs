@@ -218,8 +218,8 @@ impl Workspace {
             }
             for v in list {
                 let at = v.at.map(|c| c as f32);
-                let distance = self.cur.camera.project(at, rect).0.distance(pos);
-                if distance < VERTEX_PX {
+                let (scene, cam) = (&self.cur.scene, &self.cur.camera);
+                if let Some(distance) = view3d::near_point(scene, cam, rect, pos, at, VERTEX_PX) {
                     near.push(view3d::Near {
                         distance,
                         at,
@@ -304,7 +304,7 @@ impl Workspace {
         }
     }
 
-    /// 選んだ頂点と、マウスの近くの頂点を点で描く。
+    /// 選んだ頂点と、マウスの近くの頂点を点で描く。断面で切り取った側の頂点は描かない。
     pub(crate) fn draw_vertices(&mut self, ui: &egui::Ui, rect: Rect, hover: Option<&Hit>) {
         let hover = match hover {
             Some(Hit::Vertex(v)) => Some(v.clone()),
@@ -324,8 +324,10 @@ impl Workspace {
             .chain(hover.map(|v| (v, 4.0, soft)))
             .collect();
         for (v, r, c) in list {
-            if let Some(at) = self.vertex_at(&v) {
-                let (p, _) = self.cur.camera.project(at.map(|x| x as f32), rect);
+            if let Some(at) = self.vertex_at(&v).map(|p| p.map(|x| x as f32))
+                && !self.cur.scene.cut_away(at)
+            {
+                let (p, _) = self.cur.camera.project(at, rect);
                 painter.circle(p, r, c, egui::Stroke::new(1.0, self.win.look.pal.panel));
             }
         }

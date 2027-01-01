@@ -320,17 +320,13 @@ impl Workspace {
                     }
                     for vertex in vertices {
                         let at = vertex.at.map(|v| v as f32);
-                        let (point, depth) = self.cur.camera.project(at, rect);
+                        let (scene, cam) = (&self.cur.scene, &self.cur.camera);
+                        let (_, depth) = cam.project(at, rect);
                         let behind = self.cur.camera.eye_position(rect).is_some_and(|eye| {
                             (0..3).map(|i| (at[i] - eye[i]) * dir[i]).sum::<f32>() <= 0.0
                         });
-                        if point.distance(pos) < crate::select_ui::VERTEX_PX
-                            && !behind
-                            && !self
-                                .cur
-                                .scene
-                                .section
-                                .is_some_and(|section| section.removes(at))
+                        let reach = crate::select_ui::VERTEX_PX;
+                        if !behind && view3d::near_point(scene, cam, rect, pos, at, reach).is_some()
                         {
                             hits.push((
                                 depth,
@@ -504,7 +500,7 @@ fn candidate_edge_depth(
         };
         if scene
             .section
-            .is_some_and(|s| !clip(&|p| dot(p, s.normal.map(f64::from)) - f64::from(s.offset)))
+            .is_some_and(|s| !clip(&|p| f64::from(s.beyond(p.map(|c| c as f32)))))
         {
             continue;
         }

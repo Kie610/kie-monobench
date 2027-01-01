@@ -187,7 +187,7 @@ pub(super) fn clip_section_with(
     let Some(sec) = sec else {
         return vec![tri];
     };
-    let d = |p: [f32; 3]| dot(p, sec.normal) - sec.offset;
+    let d = |p: [f32; 3]| sec.beyond(p);
     if tri.iter().all(|v| d(v.0) <= 0.0) {
         return vec![tri];
     }
@@ -220,10 +220,7 @@ pub(super) fn clip_section_segment(
     let Some(sec) = sec else {
         return Some((a, b));
     };
-    let (da, db) = (
-        dot(a, sec.normal) - sec.offset,
-        dot(b, sec.normal) - sec.offset,
-    );
+    let (da, db) = (sec.beyond(a), sec.beyond(b));
     let at = |t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
     match (da <= 0.0, db <= 0.0) {
         (true, true) => Some((a, b)),
@@ -263,6 +260,20 @@ pub struct Near<T> {
     /// `at` が本当の形からずれている量の上限(mm。折れ線で近似した辺だけ 0 でない)
     pub slack: f32,
     pub item: T,
+}
+
+/// 空間の点 `at` が画面の点 `pos` から `reach`(点)より近ければ、その距離。断面で切り取った側の点は
+/// 候補にしない。頂点と測る点の候補は、どれもここで集める。
+pub fn near_point(
+    scene: &Scene,
+    cam: &Camera,
+    rect: Rect,
+    pos: Pos2,
+    at: [f32; 3],
+    reach: f32,
+) -> Option<f32> {
+    let distance = cam.project(at, rect).0.distance(pos);
+    (distance < reach && !scene.cut_away(at)).then_some(distance)
 }
 
 /// 候補 `near` から選ぶ 1 つ。手前の面に隠れた物は除き(`see_through` なら除かない)、マウスに
@@ -362,15 +373,17 @@ pub(super) fn covered(
             .any(hits))
 }
 
-/// 線分 `p`〜`q` の、画面の点 `pos` にいちばん近い所(画面の距離と空間の点)。画面で点にしか見えない
-/// 線分(真上から見た縦の辺)は、手前の端。
+/// 線分 `p`〜`q` の断面で残した所の、画面の点 `pos` にいちばん近い所(画面の距離と空間の点)。画面で
+/// 点にしか見えない線分(真上から見た縦の辺)は、手前の端。
 fn nearest_on_segment(
+    scene: &Scene,
     cam: &Camera,
     rect: Rect,
     pos: Pos2,
     p: [f32; 3],
     q: [f32; 3],
 ) -> Option<(f32, [f32; 3])> {
+    let (p, q) = scene.kept_segment(p, q)?;
     let (p, q) = cam.clip_segment(p, q, rect)?;
     let (a, da) = cam.project(p, rect);
     let (b, db) = cam.project(q, rect);
@@ -452,8 +465,7 @@ pub(super) fn edge_near(
             let line = edge_polyline(e);
             for (i, w) in line.windows(2).enumerate() {
                 let Some((distance, at)) =
-                    clip_section_segment(scene.section, f32s(w[0]), f32s(w[1]))
-                        .and_then(|(p, q)| nearest_on_segment(cam, rect, pos, p, q))
+                    nearest_on_segment(scene, cam, rect, pos, f32s(w[0]), f32s(w[1]))
                 else {
                     continue;
                 };
@@ -508,7 +520,8 @@ fn box_on_screen(cam: &Camera, rect: Rect, c: [f32; 3], r: f32) -> Option<Rect> 
 pub(super) const POINT_PX: f32 = 9.0;
 
 /// 測る道具で、画面上の点 `pos` にある物(頂点・円の中心・辺・面の順に近いものを先に)。
-/// 頂点と辺は網の稜線から取るので、STEP の形でも拾える。手前の面に隠れた物は拾わない。
+/// 頂点と辺は網の稜線から取るので、STEP の形でも拾える。手前の面に隠れた物と、断面で切り取った側の
+/// 物は拾わない(円の中心は、円が少しでも残っていて中心も残した側にある時だけ)。
 pub fn measure_hit(
     scene: &Scene,
     cam: &Camera,
@@ -539,8 +552,11 @@ pub(super) fn measure_near(
                 let pts: Vec<[f64; 3]> = line.iter().map(|p| f64s(*p)).collect();
                 if let Some(c) = fit_circle(&pts) {
                     let at = c.center.map(|v| v as f32);
-                    let d = cam.project(at, rect).0.distance(pos);
-                    if d < POINT_PX {
+                    if let Some(d) = near_point(scene, cam, rect, pos, at, POINT_PX)
+                        && line
+                            .windows(2)
+                            .any(|w| scene.kept_segment(w[0], w[1]).is_some())
+                    {
                         points.push(Near {
                             distance: d,
                             at,
@@ -557,8 +573,7 @@ pub(super) fn measure_near(
                 }
             }
             for at in ends {
-                let d = cam.project(at, rect).0.distance(pos);
-                if d < POINT_PX {
+                if let Some(d) = near_point(scene, cam, rect, pos, at, POINT_PX) {
                     points.push(Near {
                         distance: d,
                         at,
@@ -580,7 +595,7 @@ pub(super) fn measure_near(
     for b in &scene.bodies {
         for (i, line) in b.mesh.edges.iter().enumerate() {
             for w in line.windows(2) {
-                if let Some((distance, at)) = nearest_on_segment(cam, rect, pos, w[0], w[1])
+                if let Some((distance, at)) = nearest_on_segment(scene, cam, rect, pos, w[0], w[1])
                     && distance < EDGE_PX
                 {
                     lines.push(Near {
@@ -650,20 +665,19 @@ pub(super) fn face_coverage(
             {
                 continue;
             }
-            // 断面で切り取った三角形は数えない
-            if scene
-                .section
-                .is_some_and(|sec| (0..3).all(|i| sec.removes(w(i))))
-            {
+            // 断面で切り取った所は数えない(残した所だけで、かかったか・全部入ったかを見る)
+            let kept: Vec<[(Pos2, f32); 3]> =
+                clip_section_with(scene.section, [0, 1, 2].map(|i| (w(i), 0.0)))
+                    .into_iter()
+                    .map(|tri| tri.map(|v| cam.project(v.0, rect)))
+                    .filter(|v| !near.is_some_and(|zmax| v.iter().any(|q| q.1 > zmax)))
+                    .collect();
+            if kept.is_empty() {
                 continue;
             }
-            let v = [0, 1, 2].map(|i| cam.project(w(i), rect));
-            if near.is_some_and(|zmax| v.iter().any(|q| q.1 > zmax)) {
-                continue;
-            }
-            let q = v.map(|q| q.0);
-            let touches = area.triangle_touches(q);
-            let outside = !area.contains_all(&q);
+            let on_screen = || kept.iter().map(|v| v.map(|q| q.0));
+            let touches = on_screen().any(|q| area.triangle_touches(q));
+            let outside = on_screen().any(|q| !area.contains_all(&q));
             let p = Pick {
                 feature: b.feature,
                 face: m.face_names[*face as usize].clone(),
@@ -697,7 +711,7 @@ const AREA_AROUND: f32 = SAME_PX;
 const EDGE_SAMPLES: usize = 16;
 
 /// 辺 `e` を範囲で選ぶか。`crossing` なら範囲にかかった辺、そうでなければ全部入った辺。
-/// `see_through` でなければ、範囲の中に見えている所の無い辺は選ばない。
+/// `see_through` でなければ、範囲の中に見えている所の無い辺は選ばない。断面をまたぐ辺は、残した所だけで見る。
 pub fn edge_in(
     scene: &Scene,
     cam: &Camera,
@@ -707,20 +721,24 @@ pub fn edge_in(
     crossing: bool,
     see_through: bool,
 ) -> bool {
-    let line = edge_polyline(e);
-    let on_screen: Vec<Pos2> = line
+    let kept = kept_lines(scene, edge_polyline(e));
+    let on_screen: Vec<Vec<Pos2>> = kept
         .iter()
-        .map(|p| cam.project(p.map(|c| c as f32), rect).0)
+        .map(|line| {
+            line.iter()
+                .map(|p| cam.project(p.map(|c| c as f32), rect).0)
+                .collect()
+        })
         .collect();
     let taken = if crossing {
-        area.polyline_touches(&on_screen)
+        on_screen.iter().any(|l| area.polyline_touches(l))
     } else {
-        area.contains_all(&on_screen)
+        !on_screen.is_empty() && on_screen.iter().all(|l| area.contains_all(l))
     };
     if !taken || see_through {
         return taken;
     }
-    let samples = along(&line, EDGE_SAMPLES);
+    let samples: Vec<_> = kept.iter().flat_map(|l| along(l, EDGE_SAMPLES)).collect();
     let inside: Vec<_> = samples
         .iter()
         .filter(|(p, _)| area.contains(cam.project(*p, rect).0))
@@ -732,6 +750,27 @@ pub fn edge_in(
     } else {
         inside.into_iter().any(seen)
     }
+}
+
+/// 折れ線 `line` の、断面で切り取らずに残した所(つながった折れ線ごと。断面が無ければ元のまま)。
+fn kept_lines(scene: &Scene, line: Vec<[f64; 3]>) -> Vec<Vec<[f64; 3]>> {
+    if scene.section.is_none() {
+        return vec![line];
+    }
+    let mut out: Vec<Vec<[f64; 3]>> = Vec::new();
+    for w in line.windows(2) {
+        let (a, b) = (w[0].map(|c| c as f32), w[1].map(|c| c as f32));
+        let Some((p, q)) = scene.kept_segment(a, b) else {
+            continue;
+        };
+        let (from, to) = (p.map(f64::from), q.map(f64::from));
+        match out.last_mut() {
+            // 前の区間の終わりから続く
+            Some(l) if l.last() == Some(&from) => l.push(to),
+            _ => out.push(vec![from, to]),
+        }
+    }
+    out
 }
 
 /// 折れ線を等しい長さに分ける `n` 個の点と、そこでの弦と弧の隙間。両端は入れない(隠れた辺も、
@@ -759,7 +798,8 @@ fn along(line: &[[f64; 3]], n: usize) -> Vec<([f32; 3], f32)> {
     out
 }
 
-/// 点 `p`(頂点)を範囲で選ぶか。`see_through` でなければ、手前の面に隠れた点は選ばない。
+/// 点 `p`(頂点)を範囲で選ぶか。断面で切り取った側の点は選ばない。`see_through` でなければ、手前の面に
+/// 隠れた点も選ばない。
 pub fn point_in(
     scene: &Scene,
     cam: &Camera,
@@ -769,6 +809,7 @@ pub fn point_in(
     see_through: bool,
 ) -> bool {
     area.contains(cam.project(p, rect).0)
+        && !scene.cut_away(p)
         && (see_through || !covered(scene, cam, rect, p, 0.0, AREA_AROUND))
 }
 
