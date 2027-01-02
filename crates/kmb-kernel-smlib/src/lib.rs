@@ -2047,10 +2047,10 @@ impl Kernel for SmlibKernel {
         let before = self.volume(shape)?;
         // 選んだ面だけを残して残りを開けたシェルが、面と動かした先の間の板になる(SMLib に面を 1 つ
         // だけ動かす関数は無い)。外へなら板を足し、内へなら板を引く
-        let slab = {
+        let (slab, slab_volume, sides, settled) = {
             let _g = ffi::lock()?;
             let mut s = self.lock();
-            let (slab, slab_faces, src_faces, src_names) = {
+            let (slab, slab_volume, settled, slab_faces, src_faces, src_names) = {
                 let src = s.get(shape)?;
                 let keep = faces
                     .iter()
@@ -2088,11 +2088,11 @@ impl Kernel for SmlibKernel {
                         && v > 1e-9
                         && !takes_in(&src.brep, &slab, &keep, &apart, distance.abs())?
                     {
-                        found = Some(slab);
+                        found = Some((slab, v, flags & 2 != 0));
                         break;
                     }
                 }
-                let Some(slab) = found else {
+                let Some((slab, v, settled)) = found else {
                     return Err(KernelError::Failed(
                         "面を動かした形を作れません(動かす量が大きすぎるか、まわりの面と重なります)"
                             .into(),
@@ -2100,10 +2100,19 @@ impl Kernel for SmlibKernel {
                 };
                 let f = slab.faces(0).map_err(failed("面の列挙"))?;
                 let sf = src.brep.faces(0).map_err(failed("面の列挙"))?;
-                (slab, f, sf, src.names.clone())
+                (slab, v, settled, f, sf, src.names.clone())
             };
+            // 板の縁の面: 動かさない面の続き(ポケットの壁など)
+            let sides: Vec<usize> = (0..slab_faces.len())
+                .filter(|&i| {
+                    usize::try_from(slab_faces[i].tag)
+                        .ok()
+                        .and_then(|t| s.tag_names.get(t))
+                        .is_some_and(|n| src_names.contains(n) && !faces.contains(n))
+                })
+                .collect();
             let names = offset_slab_names(&s, &slab_faces, &src_faces, &src_names, faces, tag);
-            s.put(slab, names)?
+            (s.put(slab, names)?, slab_volume, sides, settled)
         };
         let op = if distance > 0.0 {
             BooleanOp::Union
@@ -2113,7 +2122,7 @@ impl Kernel for SmlibKernel {
         let r = self.boolean(op, shape, slab);
         let _g = ffi::lock()?;
         let mut s = self.lock();
-        s.shapes.remove(&slab.0);
+        let slab = s.shapes.remove(&slab.0).expect("今置いた").brep;
         let h = r.map_err(|e| KernelError::Failed(format!("面を動かした形の足し引き: {e}")))?;
         // 内へ動かした面どうしが向かい合う壁にちょうど届くと、板が元の形を丸ごと覆い、引いた後に
         // 厚み 0 の殻(体積がほぼ 0)が残る。立体の無い形を返さずに断る
@@ -2124,34 +2133,61 @@ impl Kernel for SmlibKernel {
             .mass(VOLUME_ACCURACY)
             .map_err(failed("体積"))?
             .volume;
-        // 内へ動かす時、残った形の面は、どれも動かした面の元の位置から距離の分だけ離れている。近い
-        // 面が残ったら、動かした面が向かい合う面を越えて入れ替わった形(壁の裏返った形)なので断る
+        // 内へ動かす時、動かした先の面は、動かした面の元の位置から距離の分だけ離れている。近い面が
+        // 残ったら、向かい合う面を越えて入れ替わった形(壁の裏返った形)なので断る。動かさない面と
+        // その続き(ポケットの壁、面に載ったボスの側面)は近くに残ってよい。その時は、引いた板が元の
+        // 形の中に収まっていることを体積で確かめる(はみ出していれば、向かい合う面を突き抜けている)。
+        // 自己交差を扱わない指定で作った板(`settled` でない)は、延ばした壁どうしが重なったまま閉じた
+        // 立体として返ることがあり、体積でも見分けられないので認めない
         let mut crossed = None;
+        let mut beside = false;
         if distance < 0.0 {
             let src = s.get(shape)?;
             let keep: Vec<usize> = faces
                 .iter()
                 .filter_map(|n| src.names.iter().position(|m| m == n))
                 .collect();
+            let unmoved = |p: P3| -> Result<bool, KernelError> {
+                let on = |b: &ffi::Brep, i: usize| {
+                    let gap = b.face_distance(i, p).map_err(failed("面までの距離"))?;
+                    Ok::<_, KernelError>(gap < 1e-6)
+                };
+                for i in (0..src.names.len()).filter(|i| !keep.contains(i)) {
+                    if on(&src.brep, i)? {
+                        return Ok(true);
+                    }
+                }
+                for &i in &sides {
+                    if on(&slab, i)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
             for f in s
                 .get(h)?
                 .brep
                 .faces(ffi::FACE_INNER_POINT)
                 .map_err(failed("面の列挙"))?
             {
+                let mut near = false;
                 for &i in &keep {
                     let gap = src
                         .brep
                         .face_distance(i, f.point)
                         .map_err(failed("面までの距離"))?;
-                    if gap < distance.abs() * (1.0 - 1e-3) - 1e-7 {
-                        crossed.get_or_insert(f.point);
-                    }
+                    near |= gap < distance.abs() * (1.0 - 1e-3) - 1e-7;
+                }
+                if near && settled && unmoved(f.point)? {
+                    beside = true;
+                } else if near {
+                    crossed.get_or_insert(f.point);
                 }
             }
         }
+        let sticks_out = beside && (before - after - slab_volume).abs() > before.abs() * 1e-6;
         let thin = !manifold || solids < 1 || !after.is_finite() || after <= before.abs() * 1e-6;
-        if crossed.is_some() || thin {
+        if crossed.is_some() || sticks_out || thin {
             s.shapes.remove(&h.0);
             let at = crossed
                 .map(|p| format!("({:.3}, {:.3}, {:.3}) mm の近くで", p[0], p[1], p[2]))
