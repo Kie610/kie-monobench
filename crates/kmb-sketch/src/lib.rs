@@ -736,6 +736,8 @@ mod offset_corner_tests;
 #[cfg(test)]
 mod projected_drive_tests;
 #[cfg(test)]
+mod projected_extend_tests;
+#[cfg(test)]
 mod projected_outline_tests;
 #[cfg(test)]
 mod region_split_tests;
