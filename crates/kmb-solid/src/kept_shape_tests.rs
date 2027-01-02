@@ -39,21 +39,25 @@ impl Table {
         assert!(self.0.is_empty(), "\n{}", self.0.join("\n"));
     }
 
-    /// 体積と塊の数が合うか、厚さが合わない理由で止まる。
-    fn body_or_too_thick(
-        &mut self,
-        name: &str,
-        want: f64,
-        lumps: usize,
-        got: Result<Made, String>,
-    ) {
-        if !got.as_ref().is_err_and(|e| e.contains("厚み")) {
-            self.body(name, want, lumps, got);
-        }
-    }
-
     fn body(&mut self, name: &str, want: f64, lumps: usize, got: Result<Made, String>) {
         let ok = matches!(&got, Ok(m) if near(m.volume, want) && m.lumps == lumps);
+        self.note(ok, format!("{name}: 期待 {want} 結果 {got:?}"));
+    }
+
+    /// 体積 `solid` の立体から `void` を空けたシェル。壁の体積は外と内の面の積分の差なので、環境で変わる
+    /// 量は、壁ではなく外と内の大きさで決まる。`tight` なら、厚さが合わない理由で止まってもよい。
+    fn shell(
+        &mut self,
+        name: &str,
+        [solid, void]: [f64; 2],
+        (lumps, tight): (usize, bool),
+        got: Result<Made, String>,
+    ) {
+        let want = solid - void;
+        let ok = match &got {
+            Ok(m) => (m.volume - want).abs() < slack(solid + void) && m.lumps == lumps,
+            Err(e) => tight && e.contains("厚み"),
+        };
         self.note(ok, format!("{name}: 期待 {want} 結果 {got:?}"));
     }
 
@@ -116,7 +120,12 @@ fn told(message: &str, r: f64) -> Option<f64> {
 
 /// 体積が合うか。曲がった面のある立体の体積は、全体の 1e-6 ほど環境で変わる。
 fn near(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-3 + 3e-6 * b.abs()
+    (a - b).abs() < slack(b)
+}
+
+/// 体積 `v` を測る時に許す差。
+fn slack(v: f64) -> f64 {
+    1e-3 + 3e-6 * v.abs()
 }
 
 /// 形の辺(まっすぐ・円・曲線)。
@@ -870,11 +879,7 @@ fn a_shell_keeps_the_asked_wall_round_a_hole() {
                 }
                 let name = format!("{name} x={x} 開口 {side}");
                 let lumps = if open.is_empty() || apart { 2 } else { 1 };
-                if x == 20.0 {
-                    t.body(&name, solid - void, lumps, got);
-                } else {
-                    t.body_or_too_thick(&name, solid - void, lumps, got);
-                }
+                t.shell(&name, [solid, void], (lumps, x != 20.0), got);
             }
         }
     }
@@ -899,11 +904,11 @@ fn a_shell_keeps_the_asked_wall_round_a_hole() {
             cylinder(b, Some((dome, Operation::Cut)), [0.0; 2], r, -5.0, 40.0)
         };
         let part = |big: f64, r: f64| 2.0 * PI / 3.0 * (big * big - r * r).powf(1.5);
-        let want = part(20.0, r) - part(18.0, r + 2.0);
-        t.body(
+        let volumes = [part(20.0, r), part(18.0, r + 2.0)];
+        t.shell(
             &format!("半球 分けた {split} 穴 {r}"),
-            want,
-            1,
+            volumes,
+            (1, false),
             shelled(build, &[BOTTOM], 2.0),
         );
     }
@@ -942,10 +947,10 @@ fn a_shell_keeps_the_asked_wall_round_a_hole() {
             &[BOTTOM],
             2.0,
         );
-        t.body_or_too_thick(
+        t.shell(
             &format!("くぼみの角の穴 半径 {r} ずれ {shift}"),
-            solid - void,
-            1,
+            [solid, void],
+            (1, true),
             got,
         );
     }
