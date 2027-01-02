@@ -66,9 +66,6 @@ impl SmlibKernel {
             .map_err(failed("辺の長さ"))
     }
 
-    /// 面のいちばん近い点 `q` と、そこでの外向きの法線 `n` から、`p - q` が `n` と同じ向きなら外。
-    /// いちばん近い点が辺や頂点(いくつもの面が同じ距離)なら、`p - q` の向きにいちばんそろう法線の
-    /// 面で決める(出っ張った角の外の点は、どちらかの面の法線と鋭い角をなす)。
     pub(super) fn classify_at(
         &self,
         shape: ShapeHandle,
@@ -81,36 +78,42 @@ impl SmlibKernel {
         }
         let _g = ffi::lock()?;
         let s = self.lock();
-        let sh = s.get(shape)?;
-        let near = nearest_faces(sh, p)?;
-        let least = near.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
-        if !least.is_finite() {
-            return Err(KernelError::Failed("面がありません".into()));
+        side_of(s.get(shape)?, p, tolerance)
+    }
+}
+
+/// 面のいちばん近い点 `q` と、そこでの外向きの法線 `n` から、`p - q` が `n` と同じ向きなら外。
+/// いちばん近い点が辺や頂点(いくつもの面が同じ距離)なら、`p - q` の向きにいちばんそろう法線の
+/// 面で決める(出っ張った角の外の点は、どちらかの面の法線と鋭い角をなす)。
+pub(super) fn side_of(sh: &Shape, p: P3, tolerance: f64) -> Result<PointSide, KernelError> {
+    let near = nearest_faces(sh, p)?;
+    let least = near.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    if !least.is_finite() {
+        return Err(KernelError::Failed("面がありません".into()));
+    }
+    if least <= tolerance {
+        return Ok(PointSide::Boundary);
+    }
+    let mut best: Option<f64> = None;
+    for (d, i, q) in &near {
+        if *d > least * (1.0 + 1e-6) + 1e-9 {
+            continue;
         }
-        if least <= tolerance {
-            return Ok(PointSide::Boundary);
+        let Ok(n) = sh.brep.face_normal(*i, *q) else {
+            continue;
+        };
+        let v = k::scale(k::sub(p, *q), 1.0 / d);
+        let c = k::dot(v, n) / k::dot(n, n).sqrt();
+        if best.is_none_or(|b| c.abs() > b.abs()) {
+            best = Some(c);
         }
-        let mut best: Option<f64> = None;
-        for (d, i, q) in &near {
-            if *d > least * (1.0 + 1e-6) + 1e-9 {
-                continue;
-            }
-            let Ok(n) = sh.brep.face_normal(*i, *q) else {
-                continue;
-            };
-            let v = k::scale(k::sub(p, *q), 1.0 / d);
-            let c = k::dot(v, n) / k::dot(n, n).sqrt();
-            if best.is_none_or(|b| c.abs() > b.abs()) {
-                best = Some(c);
-            }
-        }
-        match best {
-            Some(c) if c > 0.0 => Ok(PointSide::Outside),
-            Some(_) => Ok(PointSide::Inside),
-            None => Err(KernelError::Failed(
-                "面の向きを求められず、点の内外を決められません".into(),
-            )),
-        }
+    }
+    match best {
+        Some(c) if c > 0.0 => Ok(PointSide::Outside),
+        Some(_) => Ok(PointSide::Inside),
+        None => Err(KernelError::Failed(
+            "面の向きを求められず、点の内外を決められません".into(),
+        )),
     }
 }
 

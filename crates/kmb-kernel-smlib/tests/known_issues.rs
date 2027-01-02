@@ -886,16 +886,8 @@ fn shell_a_box_with_rounded_edges() {
     assert!(got.iter().all(|g| *g == got[0]), "回ごとに違う: {got:?}");
 }
 
-/// 円板の片方の縁を丸めて、反対側を開けて内へシェルにする。
-/// 今のカーネルではまだ起きる。
+/// 円板の片方の縁を丸めて、反対側を開けて、丸めより厚い壁で内へシェルにする。丸めの内側は角になる。
 #[test]
-fn shell_a_disc_with_one_rounded_rim_still_occurs() {
-    still_occurs(
-        "shell_a_disc_with_one_rounded_rim",
-        shell_a_disc_with_one_rounded_rim,
-    );
-}
-
 fn shell_a_disc_with_one_rounded_rim() {
     let k = SmlibKernel::new();
     let disc = cylinder(&k, [0.0, 0.0], 15.0, 0.0, 5.0, "f1");
@@ -907,12 +899,13 @@ fn shell_a_disc_with_one_rounded_rim() {
         )
         .unwrap();
     let v0 = solid(&k, rounded, 0);
-    for t in [1.6, 2.0] {
+    for t in [1.6f64, 2.0] {
         let out = k
             .shell(rounded, &["f1:start".into()], t, "s")
             .unwrap_or_else(|e| panic!("{t}: {e}"));
         let v = solid(&k, out, 0);
-        assert!(v > 0.0 && v < v0, "{t}: {v}");
+        let want = v0 - PI * (15.0 - t).powi(2) * (5.0 - t);
+        assert!(close(v, want, 1e-5), "{t}: {v} 理論 {want}");
     }
 }
 

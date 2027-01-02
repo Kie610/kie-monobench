@@ -151,6 +151,7 @@ mod worm_gear_tests;
 mod wrap_tests;
 
 #[cfg(test)]
+mod dome_cup_tests;
 mod duplicate_profile_tests;
 #[cfg(test)]
 mod region_pick_tests;

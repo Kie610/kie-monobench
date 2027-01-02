@@ -1,7 +1,8 @@
 //! 台・丸めのある箱・ドームのシェルの壁が打った厚さどおりになるか、理由つきで止まること。
 //! 黙って違う形を返さず、形状カーネルごと落ちないことも確かめる。
 
-use super::edge_hard_tests::{block, cylinder};
+use super::edge_hard_tests::{block, cylinder, integral};
+use super::kept_shape_tests::segment;
 use super::shell_wall_tests::{faces_of, insert, outcome, plane_face, shell_of};
 use super::tests::{TestKernel, close};
 use super::*;
@@ -16,13 +17,14 @@ const T: f64 = 2.0;
 
 /// 立体を厚さ 2 のシェルにする。`open` なら下の面(z = 0)を開け、でなければボディを選んで中に閉じた
 /// 空洞を作る。`void(z)` は、高さ `z` から上の空所の体積(下を開けると 0 から、閉じると 2 から)。
-/// `refusable` でない形は、必ず計算どおりにできること。
+/// `loose` でない形は、必ず計算どおりにできること。`loose` なら、止まるか、空所のへこんだ角が丸くなって
+/// 空所がその体積だけ広がってもよい。
 fn check(
     name: &str,
     k: &TestKernel,
     build: &dyn Fn(&mut DocBuilder) -> FeatureId,
     open: bool,
-    refusable: bool,
+    loose: Option<f64>,
     void: &dyn Fn(f64) -> f64,
 ) {
     let mut b = DocBuilder::new();
@@ -41,9 +43,12 @@ fn check(
     let sh = insert(&mut doc, SHELL, shell_of(vec![pick], T));
     let want = before - void(if open { 0.0 } else { T });
     match outcome(&mut doc, sh, k) {
-        Ok(v) => assert!(close(v, want, 5e-3), "{name} open={open}: {v} vs {want}"),
+        Ok(v) => {
+            let ok = close(v, want, 5e-3) || loose.is_some_and(|more| close(v, want - more, 1e-4));
+            assert!(ok, "{name} open={open}: {v} vs {want} ゆるめ {loose:?}");
+        }
         Err(m) => assert!(
-            refusable && m.contains("シェルを作れません"),
+            loose.is_some() && m.contains("シェルを作れません"),
             "{name} open={open}: {m}"
         ),
     }
@@ -86,7 +91,7 @@ fn shell_of_a_box_with_a_block_boss_keeps_the_wall() {
                     })
                 },
                 open,
-                false,
+                None,
                 &|z| 256.0 * (8.0 - z) + (w - 2.0 * T).max(0.0) * (d - 2.0 * T).max(0.0) * h,
             );
         }
@@ -113,20 +118,26 @@ fn shell_of_a_box_with_a_thin_boss_does_not_crash() {
                 })
             },
             true,
-            false,
+            None,
             &|z| 256.0 * (8.0 - z),
         );
     }
 }
 
 /// 箱の上に、丸い台(高さ 5)を載せる。上の面の縁に触れる台(半径 4、中心が前の縁から 4)は、中の空所が
-/// 箱の空所の壁に 1 本の線で触れるので、計算どおりか止まる。縁から離れた台は計算どおりにできる。
+/// 箱の空所の壁に 1 本の線で触れるので、計算どおりか止まる。できる時、台の根元の内側は厚さ 2 の丸めに
+/// なる。縁から離れた台は計算どおりにできる。
 #[test]
 fn shell_of_a_box_with_a_round_boss_at_the_rim_is_exact_or_refused() {
     let k = TestKernel::new();
     if k.is_truck() {
         kmb_contract::skip!("truck はシェルに対応していない");
     }
+    // 台の根元の丸みの体積。箱の壁の内側(台の中心から 2)より外は数えない
+    let foot = integral(T, |d| {
+        let r = 4.0 - (T * T - d * d).sqrt();
+        PI * (r * r - (4.0 - T).powi(2)) - segment(r, 2.0)
+    });
     for y in [4.0, 4.1, 5.0] {
         for open in [true, false] {
             check(
@@ -134,7 +145,7 @@ fn shell_of_a_box_with_a_round_boss_at_the_rim_is_exact_or_refused() {
                 &k,
                 &|b| on_box(b, |b, on| cylinder(b, on, [10.0, y], 4.0, 10.0, 5.0)),
                 open,
-                y == 4.0,
+                (y == 4.0).then_some(foot),
                 &|z| 256.0 * (8.0 - z) + PI * (4.0 - T).powi(2) * 5.0,
             );
         }
@@ -177,7 +188,7 @@ fn shell_of_a_rounded_box_keeps_the_wall() {
                         )
                     },
                     open,
-                    false,
+                    None,
                     &|z| {
                         let ri = (r - T).max(0.0);
                         if upper {
@@ -220,7 +231,7 @@ fn shell_of_a_box_rounded_all_around_keeps_the_wall() {
                     )
                 },
                 open,
-                false,
+                None,
                 &|z| 256.0 * (8.0 - z),
             );
         }
@@ -271,7 +282,7 @@ fn shell_of_a_dome_keeps_the_wall() {
                     )
                 },
                 open,
-                !open && h == 1.0,
+                (!open && h == 1.0).then_some(0.0),
                 &|z| {
                     // 半球の中心より z − h だけ上から先の、半径 8 の球の体積
                     let up = (z - h).max(0.0);

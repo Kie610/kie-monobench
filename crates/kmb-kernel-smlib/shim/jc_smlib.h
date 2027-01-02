@@ -136,13 +136,11 @@ int jc_boolean(JcBrep* target, JcBrep* tool, int32_t op);
 /* 行優先の 4x4 行列(列ベクトルにかける約束、平行移動は 4 列目)をかける(その場で)。 */
 int jc_transform(JcBrep* brep, const double m[16]);
 
-/* シェル: brep は変えずに、*out へ殻を作る。open は取り除く面(jc_faces の添字)、offset は
- * 厚み(SMLib の向き。負で内側)。 */
 // 形 brep の平らな面 faces(同じ平面)の縁をそのまま、面の外向きの法線へ from〜to だけ押し出した立体
 // (面を選んで押し出す時、縁が直線と円弧でない面の道具。縁の曲線を写すので、もとの形の辺とずれない)
 int jc_extrude_faces(const JcBrep* brep, const size_t* faces, size_t count, double from, double to, JcBrep** out);
-int jc_shell(const JcBrep* brep, const size_t* open, size_t open_count, double offset, JcBrep** out);
-/* jc_shell の SMLib の指定を選べる版。flags: 1 = 凸の辺を延ばして交わらせる、2 = 自己交差を扱う */
+/* シェル: brep は変えずに、*out へ殻を作る。open は取り除く面(jc_faces の添字)、offset は
+ * 厚み(SMLib の向き。負で内側)。flags: 1 = 凸の辺を延ばして交わらせる、2 = 自己交差を扱う */
 int jc_shell_with(const JcBrep* brep, const size_t* open, size_t open_count, double offset, int32_t flags,
                   JcBrep** out);
 

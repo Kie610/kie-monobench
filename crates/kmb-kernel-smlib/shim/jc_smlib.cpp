@@ -1758,11 +1758,6 @@ static bool has_self_crossing_ring(const SmBrep* brep)
     return false;
 }
 
-int jc_shell(const JcBrep* brep, const size_t* open, size_t open_count, double offset, JcBrep** out)
-{
-    return jc_shell_with(brep, open, open_count, offset, 3, out);
-}
-
 // 点 b が、点 a と c を結ぶ線分の上(離れ tol 以内)にあるか
 static bool lies_between(const SmPoint3d& a, const SmPoint3d& b, const SmPoint3d& c, double tol)
 {

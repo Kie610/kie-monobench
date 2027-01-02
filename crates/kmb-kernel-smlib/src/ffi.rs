@@ -329,13 +329,6 @@ unsafe extern "C" {
         to: f64,
         out: *mut *mut JcBrep,
     ) -> i32;
-    fn jc_shell(
-        brep: *const JcBrep,
-        open: *const usize,
-        open_count: usize,
-        offset: f64,
-        out: *mut *mut JcBrep,
-    ) -> i32;
     fn jc_delete_fillet_faces(
         brep: *const JcBrep,
         faces: *const usize,
@@ -784,20 +777,12 @@ impl Brep {
         status(unsafe { jc_transform(self.0, flat.as_ptr()) })
     }
 
-    /// シェル(`self` は変えない)。`open` は取り除く面の添字、`offset` は SMLib の向きの厚み。
     /// 平らな面 `faces`(添字、同じ平面)の縁をそのまま、面の外向きの法線へ `from`〜`to` だけ押し出す。
     pub fn extrude_faces(&self, faces: &[usize], from: f64, to: f64) -> Result<Brep, String> {
         let mut out = std::ptr::null_mut();
         // SAFETY: self.0 は生きている形状、faces は faces.len() 個の添字
         let code =
             unsafe { jc_extrude_faces(self.0, faces.as_ptr(), faces.len(), from, to, &mut out) };
-        take(code, out)
-    }
-
-    pub fn shell(&self, open: &[usize], offset: f64) -> Result<Brep, String> {
-        let mut out = std::ptr::null_mut();
-        // SAFETY: self.0 は生きている形状、open は open.len() 個の添字
-        let code = unsafe { jc_shell(self.0, open.as_ptr(), open.len(), offset, &mut out) };
         take(code, out)
     }
 
@@ -818,7 +803,8 @@ impl Brep {
         take(code, out)
     }
 
-    /// [`Brep::shell`] の SMLib の指定(`flags`: 1 = 凸の辺を延ばす、2 = 自己交差を扱う、4 = 面の縁を閉じて立体にする、8 = 両側)を選べる版。
+    /// シェル(`self` は変えない)。`open` は取り除く面の添字、`offset` は SMLib の向きの厚み、`flags` は SMLib の
+    /// 指定(1 = 凸の辺を延ばす、2 = 自己交差を扱う、4 = 面の縁を閉じて立体にする、8 = 両側)。
     pub fn shell_with(&self, open: &[usize], offset: f64, flags: i32) -> Result<Brep, String> {
         let mut out = std::ptr::null_mut();
         // SAFETY: self.0 は生きている形状、open は open.len() 個の添字

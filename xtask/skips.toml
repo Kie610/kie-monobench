@@ -7,6 +7,15 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+a_dome_on_a_plate_beside_a_hole_or_a_notch_takes_a_shell = "truck の回(シェルを作れない)"
+a_dome_on_a_post_beside_a_hole_or_a_notch_takes_a_shell = "truck の回(シェルを作れない)"
+a_dome_cut_by_a_plane_takes_a_shell = "truck の回(シェルを作れない)"
+a_round_cup_with_a_cross_hole_takes_a_thick_shell = "truck の回(シェルを作れない)"
+a_turned_wall_beside_a_groove_takes_a_shell = "truck の回(シェルを作れない)"
+deleting_the_round_at_the_foot_of_a_bent_sweep_is_exact_or_refused = "truck の回(スイープを作れない)"
+two_slots_with_almost_the_same_floor_are_cut_exactly = "truck の回(ほぼ同じ平面の面のブーリアンが安定しない)"
+a_box_tilted_by_a_hair_is_joined_and_cut_exactly = "truck の回(ほぼ同じ平面の面のブーリアンが安定しない)"
+a_round_wall_is_refused_as_the_end_and_going_past_it_works = "truck の回(薄い壁を穴の壁まで足せない)"
 cutting_a_pin_almost_the_size_of_its_hole_leaves_the_exact_volume = "truck の回(太さの近い円柱のブーリアンが安定しない)"
 a_tapped_box_takes_a_thick_shell = "truck の回(シェルを作れない)"
 a_shell_of_rods_meeting_at_a_narrow_angle_is_exact_or_refused = "truck の回(シェルを作れない)"

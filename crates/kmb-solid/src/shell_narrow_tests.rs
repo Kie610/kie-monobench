@@ -195,7 +195,8 @@ fn shell_of_a_plate_with_a_cone_boss_as_tall_as_the_wall_is_sane_or_refused() {
 /// 厚い台(20×10)の上に幅 `w`・高さ 10 のリブが立つ T の形(奥行 20)で、リブの上の 2 つの辺を
 /// 半径 1 で丸める。手前の端の面を開けて厚さ 2 のシェルにすると、丸めを内へ 2 ずらした面は消える
 /// (支えの丸めより壁が厚い)。リブの幅が壁 2 枚より広い(4.4)時は 0.4 の隙間が開き、隙間の上の角は
-/// 角のまま。狭い(3)時はリブが詰まる。どちらも体積は計算どおりか、理由つきで止まる。
+/// 角のまま。台とリブの入り隅の内側は、角か、厚さ 2 の丸め。狭い(3)時はリブが詰まる。どちらも体積は
+/// 計算どおりか、理由つきで止まる。
 #[test]
 fn shell_of_a_rib_whose_fillets_lose_their_support_is_exact_or_refused() {
     let k = TestKernel::new();
@@ -247,7 +248,11 @@ fn shell_of_a_rib_whose_fillets_lose_their_support_is_exact_or_refused() {
         let slot = (w - 2.0 * t).max(0.0) * 10.0 * 18.0;
         let want = full - base_void - slot;
         match outcome(&mut doc, sh, &k) {
-            Ok(v) => assert!(close(v, want, 1e-4), "w={w}: 体積 {v} vs {want}"),
+            Ok(v) => {
+                let round = (w > 2.0 * t).then(|| want - 2.0 * (1.0 - PI / 4.0) * t * t * 18.0);
+                let ok = close(v, want, 1e-4) || round.is_some_and(|r| close(v, r, 1e-4));
+                assert!(ok, "w={w}: 体積 {v} vs {want} か {round:?}");
+            }
             Err(m) => assert!(m.contains("シェルを作れません"), "w={w}: {m}"),
         }
     }

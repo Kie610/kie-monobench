@@ -223,7 +223,7 @@ fn revolve(b: &mut DocBuilder, on: On, profile: FeatureId) -> FeatureId {
 }
 
 /// 半径 `r` の円の、中心から `d` 離れた弦で切った小さい側の面積。
-fn segment(r: f64, d: f64) -> f64 {
+pub(super) fn segment(r: f64, d: f64) -> f64 {
     if d >= r {
         0.0
     } else {
@@ -912,7 +912,8 @@ fn a_shell_keeps_the_asked_wall_round_a_hole() {
             shelled(build, &[BOTTOM], 2.0),
         );
     }
-    // くぼみの角に重なる穴。壁どうしが、穴の角でつながる
+    // くぼみの角に重なる穴。壁どうしが、穴の角でつながる。空所のへこんだ角は、くぼみと穴から壁の厚さだけ
+    // 離れた丸みになる
     for (r, shift) in [(4.0, 0.0), (3.0, -1.0)] {
         // 半径 `r` の円のうち、中心から -a より右かつ上の面積
         let inside = |r: f64, a: f64| {
@@ -928,9 +929,27 @@ fn a_shell_keeps_the_asked_wall_round_a_hole() {
         let p = 10.0 + shift;
         let disc = PI * r * r;
         let solid = 32_000.0 - 400.0 * 8.0 - disc * 20.0 + inside(r, shift) * 8.0;
+        // 空所の幅の中で、くぼみを `w` だけ丸くふくらませた形と、壁を足した穴を合わせた面積
+        let blocked = |w: f64| {
+            integral(36.0, |u| {
+                let x = u + 2.0;
+                let dx = (10.0 - x).max(x - 30.0).max(0.0);
+                let half = ((r + 2.0) * (r + 2.0) - (x - p) * (x - p)).max(0.0).sqrt();
+                if dx >= w {
+                    return 2.0 * half;
+                }
+                let dy = (w * w - dx * dx).sqrt();
+                let both = (30.0 + dy).min(p + half) - (10.0 - dy).max(p - half);
+                2.0 * half + 20.0 + 2.0 * dy - both.max(0.0)
+            })
+        };
         let big = PI * (r + 2.0) * (r + 2.0);
-        let void = 36.0 * 36.0 * 18.0 - 24.0 * 24.0 * 8.0 - big * 18.0
-            + inside(r + 2.0, 2.0 + shift) * 8.0;
+        // くぼみの底の下 2 mm から底までは、底の縁のまわりの丸みの分だけ広がる
+        let under: f64 = (0..200)
+            .map(|i| (f64::from(i) + 0.5) / 200.0 * PI / 2.0)
+            .map(|turn| blocked(2.0 * turn.cos()) * 2.0 * turn.cos() * PI / 400.0)
+            .sum();
+        let void = 36.0 * 36.0 * 18.0 - big * 10.0 - under - blocked(2.0) * 6.0;
         let got = shelled(
             &|b| {
                 let c = block(b, None, [0.0; 2], [40.0; 2], 0.0, 20.0);
