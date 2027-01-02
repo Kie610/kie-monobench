@@ -48,7 +48,7 @@ impl Part {
     }
 
     /// `pick` で選んだ `n` 本の辺を、大きさ `r` で丸める(`round`)か面取りした時の、体積の変わった量と
-    /// 増えた面の数。作れなければ理由。
+    /// 増えた面の数(減れば 0)。作れなければ理由。
     pub(super) fn run(
         &mut self,
         round: bool,
@@ -73,16 +73,7 @@ impl Part {
         n: usize,
         pick: impl Fn(&EdgeInfo) -> bool,
     ) -> Result<(f64, usize), String> {
-        let h = shape(&mut self.doc, self.id, &self.k).unwrap();
-        let mut all = self.k.edges(h).unwrap();
-        all.extend(self.k.arc_edges(h).unwrap());
-        all.extend(self.k.curve_edges(h).unwrap());
-        let edges: Vec<_> = all
-            .iter()
-            .filter(|e| pick(e))
-            .map(|e| json!({"kind": "edge", "feature": self.id.0, "faces": e.faces}))
-            .collect();
-        assert_eq!(edges.len(), n, "選んだ辺の数");
+        let edges = self.refs(n, pick);
         let mut row = row.clone();
         row["edges"] = json!(edges);
         data["target"] = json!(self.id.0);
@@ -101,8 +92,53 @@ impl Part {
         self.last = Some(h);
         Ok((
             self.k.mass(h).unwrap().volume - self.volume,
-            self.k.faces(h).unwrap().len() - self.faces,
+            self.k.faces(h).unwrap().len().saturating_sub(self.faces),
         ))
+    }
+
+    /// `pick` で選んだ `n` 本の辺の仕上げを付けたまま残し、次からはその形の辺を選ぶ。
+    pub(super) fn keep(
+        mut self,
+        round: bool,
+        r: f64,
+        n: usize,
+        pick: impl Fn(&EdgeInfo) -> bool,
+    ) -> Part {
+        let (kind, key) = if round {
+            (FILLET, "radius")
+        } else {
+            (CHAMFER, "distance")
+        };
+        let edges = self.refs(n, pick);
+        self.id = insert(
+            &mut self.doc,
+            kind,
+            json!({
+                "target": self.id.0,
+                "rows": [{"edges": edges, key: format!("{r} mm")}],
+                "chain": false,
+                "method": "blend",
+            }),
+        );
+        let h = shape(&mut self.doc, self.id, &self.k).unwrap();
+        self.volume = self.k.mass(h).unwrap().volume;
+        self.faces = self.k.faces(h).unwrap().len();
+        self
+    }
+
+    /// `pick` で選んだ `n` 本の辺の参照。
+    fn refs(&mut self, n: usize, pick: impl Fn(&EdgeInfo) -> bool) -> Vec<serde_json::Value> {
+        let h = shape(&mut self.doc, self.id, &self.k).unwrap();
+        let mut all = self.k.edges(h).unwrap();
+        all.extend(self.k.arc_edges(h).unwrap());
+        all.extend(self.k.curve_edges(h).unwrap());
+        let edges: Vec<_> = all
+            .iter()
+            .filter(|e| pick(e))
+            .map(|e| json!({"kind": "edge", "feature": self.id.0, "faces": e.faces}))
+            .collect();
+        assert_eq!(edges.len(), n, "選んだ辺の数");
+        edges
     }
 
     /// 最後に作れた形の、まっすぐでも円でもない縁の点の並び。
