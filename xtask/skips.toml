@@ -12,6 +12,7 @@ equal_cylinders_crossing_at_their_centres_share_the_exact_volume = "truck の回
 finishing_an_outer_edge_of_a_hollow_box_does_not_break_into_the_cavity = "truck の回(シェルを作れない)"
 finishing_the_rim_of_a_shelf_keeps_the_boss_on_it = "truck の回(辺の丸めを柱で削る形で作るので、ボスの足元に切れ目が入る)"
 moving_a_wall_past_its_cavity_does_not_crash = "truck の回(シェルを作れない)"
+lowering_a_pocket_floor_or_the_face_under_a_boss_goes_as_deep_as_the_plate_allows = "truck の回(面のオフセットを作れない)"
 moving_the_side_of_a_shelf_keeps_the_boss_on_it = "truck の回(面のオフセットを作れない)"
 swept_tubes_stay_hollow_and_rods_count_their_length_inside_a_box = "truck の回(スイープを作れない)"
 the_order_of_picking_does_not_change_the_shape = "truck の回(面のオフセットとシェルを作れない)"
