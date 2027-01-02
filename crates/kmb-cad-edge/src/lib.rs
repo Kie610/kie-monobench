@@ -1343,10 +1343,13 @@ fn apply(
                     shapes.iter().map(|v| v.with_size(v.size() * s)).collect()
                 };
                 let sizes: Vec<f64> = shapes.iter().map(|s| s.size()).collect();
+                let short = short_edge(&edges, &sizes).map_or(String::new(), |s| format!("。{s}"));
                 // 弦の長さ・途中で変わる半径は、欄の値と半径が違うので割合で案内する
                 let hint = match works_at(&sizes, special, |s| make(&scaled(s)).is_ok()) {
-                    Works::Size(v) => format!("{what} {} mm なら作れます", mm(v)),
-                    Works::Percent(p) => format!("大きさをどれも {p} % に下げると作れます"),
+                    Works::Size(v) => format!("{what} {} mm なら作れます{short}", mm(v)),
+                    Works::Percent(p) => {
+                        format!("大きさをどれも {p} % に下げると作れます{short}")
+                    }
                     Works::Unknown => {
                         let laws = laws_of(&shapes);
                         let one = |i: usize| {
@@ -1364,7 +1367,7 @@ fn apply(
                             )
                             .is_ok()
                         };
-                        unmakeable(&edges, one)
+                        unmakeable(&edges, &sizes, one)
                     }
                 };
                 return Err(EvalError::Kernel(format!(
@@ -1715,9 +1718,34 @@ fn works_at(sizes: &[f64], percent: bool, make: impl Fn(f64) -> bool) -> Works {
     }
 }
 
-/// 大きさを下げても作れない時の案内。`one(i)` は `i` 番目の辺だけなら(元の大きさで)作れるか。1 本だけでも
+/// 選んだ辺に、付ける大きさ `sizes` より短い辺が混じっていることの説明。仕上げは短い辺を越えて隣の辺へ
+/// つながれないので、短い辺があると作れないか、作れる大きさがその長さくらいまで下がる。
+fn short_edge(edges: &[EdgeInfo], sizes: &[f64]) -> Option<String> {
+    let length = |e: &EdgeInfo| -> f64 {
+        e.polyline(64)
+            .windows(2)
+            .map(|w| {
+                let d = k::sub(w[1], w[0]);
+                k::dot(d, d).sqrt()
+            })
+            .sum()
+    };
+    let (len, e) = edges
+        .iter()
+        .zip(sizes)
+        .map(|(e, size)| (length(e), size, e))
+        .filter(|(len, size, _)| len < size)
+        .map(|(len, _, e)| (len, e))
+        .min_by(|x, y| x.0.total_cmp(&y.0))?;
+    Some(format!(
+        "選んだ辺に、長さ {len:.3} mm の短い辺(面 {} と {} の間)が混じっています",
+        e.faces[0], e.faces[1]
+    ))
+}
+
+/// 大きさを下げても作れない時の案内。大きさ `sizes` より短い辺が混じっていればそれを示す。`one(i)` は `i` 番目の辺だけなら(元の大きさで)作れるか。1 本だけでも
 /// 作れない辺があればその辺を、無ければ選んだ辺が集まる角を示す。確かめるのは [`TRIES`] 本まで。
-fn unmakeable(edges: &[EdgeInfo], one: impl Fn(usize) -> bool) -> String {
+fn unmakeable(edges: &[EdgeInfo], sizes: &[f64], one: impl Fn(usize) -> bool) -> String {
     let base = "大きさを下げても作れませんでした";
     let bad: Vec<String> = edges
         .iter()
@@ -1726,6 +1754,11 @@ fn unmakeable(edges: &[EdgeInfo], one: impl Fn(usize) -> bool) -> String {
         .filter(|(i, _)| edges.len() == 1 || !one(*i))
         .map(|(_, e)| format!("面 {} と {} の間の辺", e.faces[0], e.faces[1]))
         .collect();
+    if let Some(note) = short_edge(edges, sizes) {
+        return format!(
+            "{base}。{note}。スケッチの短い線を消すか長くするか、その前後の辺を選ばないでください"
+        );
+    }
     if !bad.is_empty() {
         return format!(
             "{base}。原因は{}です。辺の端に 4 本以上の辺が集まるか、辺が穴の縁などに 1 点で触れていれば、少しずらしてください",
@@ -1766,7 +1799,7 @@ type Made = (kmb_core::ShapeHandle, Vec<String>);
 /// 面取りの距離は面の上の幅なので、両側の面に接する円の半径 d / tan(φ/2)(φ は両面の法線の
 /// 間の角。直角なら d)にして渡す。平面でない面の辺は [`curved::chamfer`]。半径を辺に沿って変える面取りを
 /// カーネルが作れない時は、面取りの面の幅を一定にして作り、幅が場所で変わることを注意で知らせる。
-/// 丸める前の網 `mesh` があれば、辺から離れた形が残っているかも確かめる([`kept`])。
+/// 体積の変わり方と、丸める前の網 `mesh` があれば、辺から離れた形が残っているかも確かめる([`kept`])。
 #[allow(clippy::too_many_arguments)]
 fn blend(
     kernel: &dyn kmb_core::Kernel,
@@ -1842,6 +1875,13 @@ fn blend(
     }
     let run = |blends: &[kmb_core::EdgeBlend]| {
         let h = kernel.blend_edges(body, blends, tag)?;
+        // 途中で変わる半径は、いちばん大きい半径を知っているカーネルの側で確かめている
+        if !laws
+            .iter()
+            .any(|(law, ..)| matches!(law, k::BlendLaw::Variable { .. }))
+        {
+            kept::volume(kernel, body, faces, edges, shapes, h)?;
+        }
         if let Some(mesh) = mesh {
             kept::check(kernel, body, mesh, faces, edges, shapes, h)?;
         }
@@ -2134,4 +2174,51 @@ impl Feature for Chamfer {
 /// この crate の名乗り(登録する種類と操作)。組み立て(kmb-bundle)が 1 回だけ並べる。
 pub fn module() -> kmb_core::Module {
     kmb_core::Module::new("kmb-cad-edge", register).with_extension(EdgeCommands)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// まっすぐな縁 `n` 本。最後の 1 本は長さ `last`。
+    fn edges(n: usize, last: f64) -> Vec<EdgeInfo> {
+        (0..n)
+            .map(|i| EdgeInfo {
+                faces: ["top".into(), format!("side{i}")],
+                a: [0.0, i as f64, 0.0],
+                b: [if i + 1 == n { last } else { 20.0 }, i as f64, 0.0],
+                convex: true,
+                seam: Default::default(),
+                arc: None,
+                curve: vec![],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn refusal_tries_only_a_few_sizes_and_edges() {
+        let count = Cell::new(0);
+        let make = |ok: bool| {
+            count.set(count.get() + 1);
+            ok
+        };
+        for size in [0.02, 2.0, 1000.0] {
+            for limit in [0.0, 0.3, 0.999] {
+                count.set(0);
+                works_at(&[size], false, |s| make(s < limit));
+                assert!(count.get() <= TRIES, "{size} {limit}: {}", count.get());
+            }
+        }
+        count.set(0);
+        unmakeable(&edges(200, 20.0), &[2.0; 200], |_| make(false));
+        assert!(count.get() <= TRIES, "{}", count.get());
+    }
+
+    #[test]
+    fn refusal_points_at_an_edge_shorter_than_the_size() {
+        let hint = |last: f64| unmakeable(&edges(3, last), &[2.0; 3], |_| false);
+        assert!(hint(0.0025).contains("長さ 0.003 mm の短い辺(面 top と side2 の間)"));
+        assert!(!hint(2.5).contains("短い辺"), "{}", hint(2.5));
+    }
 }

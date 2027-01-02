@@ -2571,7 +2571,7 @@ impl Kernel for SmlibKernel {
         };
         // 途中で変わる半径は、SMLib が閉じた 1 つの立体のまま反対側の小片だけを返すことがある
         // (60×40×8 の板の辺を半径 1 mm・途中 0.5 mm で丸めると、体積 27 mm³ の棒になった)。
-        // 体積の変わり方で確かめる(一定の半径では起きていないので、計算の時間を足さない)
+        // 体積の変わり方で確かめる
         let variable = blends
             .iter()
             .any(|b| matches!(b.law, k::BlendLaw::Variable { .. }));

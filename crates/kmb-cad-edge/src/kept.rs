@@ -2,7 +2,8 @@
 //!
 //! カーネルは選んだ辺の両側の面だけを切り詰める。丸めの幅の中に別の形があると、閉じた立体のまま
 //! 違う形を返すことがある: 面の上に載った出っ張りが丸ごと消える、薄い壁の向こうの空洞の面と
-//! 丸めの面が交わったまま残る(中身の体積が合わない)。どちらも形の検査では分からないので、ここで見る。
+//! 丸めの面が交わったまま残る(中身の体積が合わない)。辺の端の処理を誤ると、角を大きく切り落とした形も
+//! 返す([`volume`])。どれも形の検査では分からないので、ここで見る。
 
 use super::*;
 use kmb_cad::pieces::whole;
@@ -195,6 +196,57 @@ pub(super) fn check(
     Ok(())
 }
 
+/// 辺 `edges`(大きさ `shapes`)を丸めた形 `after` の体積の変わり方が、選んだ辺の仕上げで変わりうる量
+/// ([`room`])に収まっているか。
+pub(super) fn volume(
+    kernel: &dyn kmb_core::Kernel,
+    body: kmb_core::ShapeHandle,
+    faces: &[FaceInfo],
+    edges: &[EdgeInfo],
+    shapes: &[Shape],
+    after: kmb_core::ShapeHandle,
+) -> Result<(), kmb_core::KernelError> {
+    let (v0, v1) = (kernel.volume(body)?, kernel.volume(after)?);
+    let normal = |name: &String| {
+        let f = faces.iter().find(|f| &f.name == name)?;
+        f.planar.map(|p| p.normal)
+    };
+    let room: f64 = edges
+        .iter()
+        .zip(shapes)
+        .map(|(e, s)| {
+            let cos = normal(&e.faces[0])
+                .zip(normal(&e.faces[1]))
+                .map(|(a, b)| k::dot(a, b));
+            room(&e.polyline(64), *s, cos)
+        })
+        .sum();
+    if (v1 - v0).abs() > room + 1e-6 * v0.abs().max(1.0) {
+        return Err(kmb_core::KernelError::Failed(format!(
+            "仕上げた後の体積が {v0:.1} mm³ から {v1:.1} mm³ に変わり、選んだ辺の仕上げで変わる量を超えます"
+        )));
+    }
+    Ok(())
+}
+
+/// 折れ線 `line` の辺の仕上げで変わりうる体積の上限(mm³)。断面は、辺と両側の面の幅の端を結ぶ三角形に
+/// 収まるので、平らな面の間では 幅² / 2 より小さい。その 2 倍に、端の先へ延びる分(両端で幅 1 つずつ)を
+/// 足す。`cos` は両面の法線の内積で、平らでない面は `None`(角度が場所で変わるので、165° の折れまで
+/// 入る 8 倍にする)。
+fn room(line: &[P3], shape: Shape, cos: Option<f64>) -> f64 {
+    let (wa, wb) = shape.widths(cos.unwrap_or(0.0));
+    let w = wa.max(wb);
+    let len: f64 = line
+        .windows(2)
+        .map(|p| {
+            let d = k::sub(p[1], p[0]);
+            k::dot(d, d).sqrt()
+        })
+        .sum();
+    let most = if cos.is_some() { 1.0 } else { 8.0 };
+    most * w * w * (len + 2.0 * w)
+}
+
 /// 点 `p` にいちばん近い選んだ辺。
 fn nearest<'a>(edges: &'a [EdgeInfo], lines: &[Vec<P3>], p: P3) -> Option<&'a EdgeInfo> {
     edges
@@ -270,4 +322,31 @@ fn within(
         };
         height.is_none_or(|h| if e.convex { h < BEYOND } else { h > -BEYOND })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_covers_every_section_but_not_a_lost_corner() {
+        let line = [[0.0; 3], [10.0, 0.0, 0.0]];
+        // 両面の法線の間の角 φ の辺の、断面の面積
+        for deg in [5.0_f64, 30.0, 90.0, 150.0, 175.0] {
+            let phi = deg.to_radians();
+            let t = (phi / 2.0).tan();
+            for (shape, area) in [
+                (Shape::Round(2.0), 4.0 * (t - phi / 2.0)),
+                (Shape::Flat(2.0), 2.0 * phi.sin()),
+            ] {
+                let most = room(&line, shape, Some(phi.cos()));
+                assert!(area * 10.0 < most, "{deg}° {area} {most}");
+                if deg <= 165.0 {
+                    assert!(area * 10.0 < room(&line, shape, None), "{deg}° {area}");
+                }
+            }
+        }
+        // 幅 0.5 mm の面取りで 160 mm³ は変わらない
+        assert!(room(&line, Shape::Flat(0.5), None) < 160.0);
+    }
 }

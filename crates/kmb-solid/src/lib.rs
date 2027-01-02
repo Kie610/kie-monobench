@@ -84,6 +84,7 @@ mod default_target_tests;
 mod dimension_reference_tests;
 mod edge_corner_tests;
 mod edge_hard_tests;
+mod edge_narrow_tests;
 mod edge_slant_tests;
 mod edge_tests;
 mod extrude_hard_tests;
