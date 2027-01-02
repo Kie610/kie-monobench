@@ -1,5 +1,6 @@
 //! 頼んだ形と違う物を、何も言わずに返さないこと。確かめること:
 //! - 棚の上のボス: 棚の縁のフィレットと面取り、棚の側面のオフセットと勾配で、ボスが消えない
+//! - ポケットの底・ボスの載った面のオフセット: 厚みの残る範囲で作れ、突き抜ける量は止まる
 //! - 中空の箱: 外の辺と外の面を壁の厚さを越えて削ると、空所の分まで体積が合うか止まる
 //! - 中空の輪郭の閉じたスイープ、箱を何度も通るスイープ、太さの同じ円柱の足し引き、円筒の面の厚み付け
 //! - 辺・面・道具を選ぶ順を変えても同じ形になる
@@ -284,6 +285,131 @@ fn moving_the_side_of_a_shelf_keeps_the_boss_on_it() {
                 // 薄い板を作れない形は、面のオフセットだけが止まる
                 Err(e) => assert!(name == "オフセット" && from < 3.0, "{name}: {e}"),
             }
+        }
+    }
+}
+
+/// 板の上に、裾へ 45° で広がる高さ 3 のボスを足す。板の上の面での断面は、`x` から 10×10。
+fn wide_boss(b: &mut DocBuilder, body: FeatureId, x: f64) -> FeatureId {
+    let profile = lines(b, SketchPlane::Xy, 0.0, &rect([x, 10.0], 10.0, 10.0), true);
+    b.feature(
+        EXTRUDE,
+        "ボス",
+        Extrude {
+            profile: Some(profile),
+            distance: "3 mm".into(),
+            start: Start::Offset,
+            start_offset: Some("10 mm".into()),
+            taper: Some("45 deg".into()),
+            operation: Operation::Join,
+            target: Some(body),
+            ..Default::default()
+        },
+    )
+}
+
+/// ポケットの底と、ボスの載った面を下げる。板の厚みが残る間は、ポケットの壁とボスの側面がそのまま
+/// 延びた形になり(面積 × 動かした量だけ減る)、裏の面を突き抜ける量では理由を出して止まる。
+#[test]
+fn lowering_a_pocket_floor_or_the_face_under_a_boss_goes_as_deep_as_the_plate_allows() {
+    if is_truck() {
+        kmb_contract::skip!("truck は面のオフセットを作れない");
+    }
+    type Build = fn(&mut DocBuilder) -> FeatureId;
+    let floor: Plane = ([0.0, 0.0, 1.0], [0.0, 0.0, 7.0]);
+    fn pocket(b: &mut DocBuilder) -> FeatureId {
+        let on = Some((plate(b), Operation::Cut));
+        block(b, on, [10.0, 10.0], [30.0, 20.0], 7.0, 3.0)
+    }
+    let round_pocket: Build = |b| {
+        let on = Some((plate(b), Operation::Cut));
+        cylinder(b, on, [20.0, 15.0], 5.0, 7.0, 3.0)
+    };
+    // 裏に深さ 3 の段があり、ポケットの底の半分は残りが 4
+    let recess: Build = |b| {
+        let on = Some((pocket(b), Operation::Cut));
+        block(b, on, [20.0, 5.0], [35.0, 25.0], 0.0, 3.0)
+    };
+    let boss: Build = |b| {
+        let on = Some((plate(b), Operation::Join));
+        block(b, on, [10.0, 10.0], [18.0, 20.0], 10.0, 8.0)
+    };
+    // 裾の間は 2 mm。1 mm より深く下げると裾が重なる
+    let wide_bosses: Build = |b| {
+        let p = plate(b);
+        let p = wide_boss(b, p, 5.0);
+        wide_boss(b, p, 17.0)
+    };
+    let round = PI * 25.0;
+    // (名前, 形, 下げる面, 元の体積, 下げる面の面積, 作れる量, 止まる量)
+    type Case = (
+        &'static str,
+        Build,
+        Plane,
+        f64,
+        f64,
+        &'static [f64],
+        &'static [f64],
+    );
+    let cases: [Case; 4] = [
+        (
+            "ポケット",
+            pocket,
+            floor,
+            11_400.0,
+            200.0,
+            &[2.0, 6.0],
+            &[9.0],
+        ),
+        (
+            "丸いポケット",
+            round_pocket,
+            floor,
+            PLATE - 3.0 * round,
+            round,
+            &[5.0],
+            &[9.0],
+        ),
+        (
+            "裏に段のあるポケット",
+            recess,
+            floor,
+            10_500.0,
+            200.0,
+            &[3.0],
+            &[5.0],
+        ),
+        ("ボス", boss, TOP, 12_640.0, 1120.0, &[4.0, 9.0], &[12.0]),
+    ];
+    for (name, build, at, v, area, fits, past) in cases {
+        for (d, fits) in fits
+            .iter()
+            .map(|d| (*d, true))
+            .chain(past.iter().map(|d| (*d, false)))
+        {
+            let mut m = Model::new(build);
+            let face = [m.face(at)];
+            match m.offset(&face, -d).made() {
+                Ok(m) => assert!(
+                    fits && near(m.volume, v - area * d) && m.lumps == 1,
+                    "{name} {d}: {m:?} 期待 {}",
+                    v - area * d
+                ),
+                Err(e) => assert!(!fits && e.contains("動かす量"), "{name} {d}: {e}"),
+            }
+        }
+    }
+    // 裾が重なる量では、重なりを 2 度数えた形を返さずに止まる
+    for (d, fits) in [(0.5, true), (2.0, false)] {
+        let mut m = Model::new(wide_bosses);
+        let face = [m.face(TOP)];
+        // 深さ `t` での断面積を、角錐台の式で足し上げる
+        let section = |t: f64| (10.0 + 2.0 * t).powi(2);
+        let boss = (3.0 + d) / 6.0 * (section(-3.0) + 4.0 * section((d - 3.0) / 2.0) + section(d));
+        let want = PLATE - 1200.0 * d + 2.0 * boss;
+        match m.offset(&face, -d).made() {
+            Ok(m) => assert!(fits && near(m.volume, want), "裾 {d}: {m:?} 期待 {want}"),
+            Err(e) => assert!(!fits && e.contains("動かす量"), "裾 {d}: {e}"),
         }
     }
 }
