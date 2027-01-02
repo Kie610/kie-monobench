@@ -884,15 +884,7 @@ fn revolve_to_face(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let a = selected_revolve(cx).ok_or("回転を選んでいません")?;
     let (pick, given) = kmb_cad::stop_at::stop_pick(cx)
         .ok_or("回転を止める平らな面か頂点をクリックしてください")?;
-    let at = |f: FeatureId| cx.data.index_of(f).unwrap_or(usize::MAX);
-    let has = |f: FeatureId| {
-        matches!(cx.output(f, "body"), Some(kmb_core::Value::Shape(b))
-            if kmb_cad::stop_at::has(cx.kernel.as_ref(), *b, &pick))
-    };
-    let feature = [given, a.revolve.target]
-        .into_iter()
-        .flatten()
-        .find(|f| at(*f) < at(a.id) && has(*f))
+    let feature = kmb_cad::stop_at::before(cx, a.id, &pick, given, a.revolve.target)
         .ok_or("この回転より後で出来た面や、曲がった面は選べません。回転より前からある平らな面か頂点を選んでください")?;
     let (face, vertex) = pick.parts();
     let mut r = a.revolve.clone();

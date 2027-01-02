@@ -141,21 +141,19 @@ impl PlaneRef {
                     .or_else(|| cx.picked.map(|p| p.face.clone()))
                     .ok_or(format!("{what}にする平らな面をクリックしてください"))?;
                 let given = cx.arg("feature").and_then(|v| v.as_u64()).map(FeatureId);
-                let at = |f: FeatureId| cx.data.index_of(f).unwrap_or(usize::MAX);
-                let before: Vec<FeatureId> = cx.data.features
-                    [..at(owner).min(cx.data.features.len())]
-                    .iter()
-                    .rev()
-                    .map(|f| f.id)
-                    .collect();
-                let feature = [given, cx.picked.map(|p| p.feature)]
-                    .into_iter()
-                    .flatten()
-                    .chain(before)
-                    .find(|f| at(*f) < at(owner) && has_planar_face(cx, *f, &face))
-                    .ok_or(format!(
-                        "この機能より前からある平らな面を{what}に選んでください"
-                    ))?;
+                let has = |f: FeatureId| has_planar_face(cx, f, &face);
+                let feature = match given.or(cx.picked.map(|p| p.feature)) {
+                    Some(f) => crate::same_body_before(cx, f, owner, has),
+                    // 面の名前だけの指定は、いちばん後ろの物
+                    None => {
+                        let end = cx.data.index_of(owner).unwrap_or(cx.data.features.len());
+                        let before = cx.data.features[..end].iter().rev();
+                        before.map(|f| f.id).find(|f| has(*f))
+                    }
+                }
+                .ok_or(format!(
+                    "この機能より前からある平らな面を{what}に選んでください"
+                ))?;
                 PlaneRef::Face {
                     feature: Some(feature),
                     face: Some(face),

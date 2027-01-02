@@ -77,6 +77,7 @@ smlib = ["dep:kmb-kernel-smlib"]
 
 [dev-dependencies]
 kmb-contract.workspace = true
+kmb-look.workspace = true
 kmb-session.workspace = true
 serde_json.workspace = true
 

@@ -2027,15 +2027,7 @@ fn datum_arg(cx: &Context<'_>) -> Option<u64> {
 fn body_stop(cx: &Context<'_>, id: FeatureId, e: &Extrude) -> Result<ToFace, kmb_core::Problem> {
     let (pick, given) = kmb_cad::stop_at::stop_pick(cx)
         .ok_or("対象の平らな面か頂点か作業平面をクリックしてください")?;
-    let at = |f: FeatureId| cx.data.index_of(f).unwrap_or(usize::MAX);
-    let has = |f: FeatureId| {
-        matches!(cx.output(f, "body"), Some(kmb_core::Value::Shape(b))
-            if kmb_cad::stop_at::has(cx.kernel.as_ref(), *b, &pick))
-    };
-    let feature = [given, e.target]
-        .into_iter()
-        .flatten()
-        .find(|f| at(*f) < at(id) && has(*f))
+    let feature = kmb_cad::stop_at::before(cx, id, &pick, given, e.target)
         .ok_or("この押し出しより後で出来た面は選べません。押し出しより前からある平らな面か頂点を選んでください")?;
     let (face, vertex) = pick.parts();
     Ok(ToFace {

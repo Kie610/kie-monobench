@@ -176,15 +176,24 @@ fn moved_to(base: Plane, at: P3) -> Plane {
 
 /// 面 `face` の平らな面の情報と、見つけた面の名前と知らせ(無い・平らでなければ誤りの文)。分かれた面の
 /// 切れ端を指していて、面が 1 枚に戻っていれば戻った面を使い、知らせを付ける([`kmb_core::rejoined_face`])。
+/// 1 枚の面を指していて、面が切れ端に分かれていれば、切れ端を全部返す(どれも同じ平面にある)。
 fn planar(
     kernel: &dyn Kernel,
     shape: ShapeHandle,
     face: &str,
-) -> Result<(kmb_core::kernel::PlanarFace, String, Option<String>), String> {
+) -> Result<(kmb_core::kernel::PlanarFace, Vec<String>, Option<String>), String> {
     let faces = kernel.faces(shape).map_err(|e| e.to_string())?;
     let (f, note) = match faces.iter().find(|f| f.name == face) {
         Some(f) => (f, None),
         None => {
+            let pieces: Vec<_> = faces
+                .iter()
+                .filter(|f| kmb_core::rejoined_face(&f.name, [face]).is_some())
+                .collect();
+            if let Some(p) = pieces.first().and_then(|f| f.planar) {
+                let names = pieces.iter().map(|f| f.name.clone()).collect();
+                return Ok((p, names, None));
+            }
             let whole = kmb_core::rejoined_face(face, faces.iter().map(|f| f.name.as_str()))
                 .ok_or_else(|| format!("面 {face} が見つかりません(参照が切れています)"))?;
             let f = faces.iter().find(|f| f.name == whole).expect("見つけた面");
@@ -194,7 +203,7 @@ fn planar(
     let p = f
         .planar
         .ok_or_else(|| format!("面 {face} は平らではありません"))?;
-    Ok((p, f.name.clone(), note))
+    Ok((p, vec![f.name.clone()], note))
 }
 
 /// 名前が分かれた面の切れ端(末尾が `#数`。[`kmb_core::kernel::dedupe_names`])か。
@@ -203,14 +212,33 @@ fn is_piece(face: &str) -> bool {
         .is_some_and(|(_, k)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// 角か円 `now` が、まわりの面が切れ端に分かれる前の `before` と同じ面の組か。
+fn came_from(now: &FaceOrigin, before: &FaceOrigin) -> bool {
+    let (now, before): (&[String], &[String]) = match (now, before) {
+        (FaceOrigin::Vertex { faces: a }, FaceOrigin::Vertex { faces: b }) => (a, b),
+        (FaceOrigin::Center { faces: a }, FaceOrigin::Center { faces: b }) => (a, b),
+        _ => return false,
+    };
+    split_from(now, before)
+}
+
+/// 面の組 `now` が、面が切れ端に分かれる前の組 `before` か(分かれていない面は同じ名前のまま)。
+pub(crate) fn split_from(now: &[String], before: &[String]) -> bool {
+    now.len() == before.len()
+        && before.iter().all(|b| {
+            now.iter()
+                .any(|n| n == b || kmb_core::rejoined_face(n, [b.as_str()]).is_some())
+        })
+}
+
 /// 新しく面にスケッチを作る時の原点(面の左下の角。角が無ければ円の中心、それも無ければ世界の
 /// 原点を写した点)。
 pub fn default_origin(kernel: &dyn Kernel, shape: ShapeHandle, face: &str) -> FaceOrigin {
-    let Ok((p, face, _)) = planar(kernel, shape, face) else {
+    let Ok((p, names, _)) = planar(kernel, shape, face) else {
         return FaceOrigin::World;
     };
     let base = Plane::from_point_normal(p.point, p.normal);
-    let spots = face_spots(kernel, shape, &face);
+    let spots = face_spots(kernel, shape, &names[0]);
     corner_spot(&spots, &base, Corner::LowerLeft).map_or(FaceOrigin::World, |s| s.origin.clone())
 }
 
@@ -222,13 +250,25 @@ pub fn face_plane(
     face: &str,
     origin: &FaceOrigin,
 ) -> Result<(Plane, Option<String>), String> {
-    let (p, face, note) = planar(kernel, shape, face)?;
+    let (p, names, note) = planar(kernel, shape, face)?;
     let base = Plane::from_point_normal(p.point, p.normal);
     if origin.is_world() {
         return Ok((base, note));
     }
-    let spots = face_spots(kernel, shape, &face);
-    if let Some(s) = spots.iter().find(|s| s.origin == *origin) {
+    let spots: Vec<FaceSpot> = names
+        .iter()
+        .flat_map(|n| face_spots(kernel, shape, n))
+        .collect();
+    let split = kmb_core::rejoined_face(&names[0], [face]).is_some();
+    let face = &names[0];
+    let found = if split {
+        // 切れ端のどれか 1 つだけにある角なら、分かれる前と同じ角
+        let mut hit = spots.iter().filter(|s| came_from(&s.origin, origin));
+        hit.next().filter(|_| hit.next().is_none())
+    } else {
+        spots.iter().find(|s| s.origin == *origin)
+    };
+    if let Some(s) = found {
         return Ok((moved_to(base, s.at), note));
     }
     // 角のある面でも、円の中心を原点にした物(歯車の軸の穴)はその円から決める
@@ -245,7 +285,7 @@ pub fn face_plane(
     // 分かれた面の切れ端は位置の順の番号で名前が付くので、前の変更で切れ端の数が変わると、同じ番号が
     // 別の切れ端を指す。原点の角(まわりの面の名前で指す)が見つからない切れ端は、同じ切れ端だと
     // 確かめられないので、別の切れ端の角へ黙って移さずに止める
-    if is_piece(&face) {
+    if is_piece(face) {
         return Err(format!(
             "面 {face} は分かれた面の切れ端で、スケッチの原点({what})が見つかりません。前の変更で切れ端の数が変わり、別の切れ端を指しているかもしれないので止めました。スケッチを置く面を選び直してください"
         ));
