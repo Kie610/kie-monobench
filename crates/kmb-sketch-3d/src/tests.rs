@@ -600,6 +600,7 @@ fn included_points_do_not_move_and_lines_can_hang_on_them() {
             faces: ["a".into(), "b".into()],
         },
         shape: body::BodyShape::Line([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]),
+        ends: Default::default(),
     };
     let e = body::include_item(&mut s, &item, &frame);
     assert_eq!(
@@ -621,6 +622,7 @@ fn included_points_do_not_move_and_lines_can_hang_on_them() {
     // 元の辺が動けば、計算の時に付いて動く
     let moved = body::BodyItem {
         shape: body::BodyShape::Line([0.0, 0.0, 8.0], [10.0, 0.0, 8.0]),
+        ends: Default::default(),
         ..item
     };
     assert!(body::refresh_includes(&mut s, &[moved], &frame).is_empty());
@@ -725,6 +727,7 @@ fn an_included_line_without_its_source_stays_when_its_neighbor_moves() {
             faces: ["top".into(), face.into()],
         },
         shape: body::BodyShape::Line(a, b),
+        ends: Default::default(),
     };
     let mut s = Sketch3d::default();
     let low = item("s0", [0.0, 0.0, 5.0], [30.0, 0.0, 5.0]);

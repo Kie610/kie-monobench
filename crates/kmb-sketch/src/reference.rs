@@ -757,11 +757,15 @@ fn end_order(
             .flat_map(|r| corner(&r.source))
             .collect())
     };
-    let [ea, eb] = ends.map(old);
-    let [np, nq] = at.map(new);
+    ends_keep_order(&ends.map(old), &at.map(new))
+}
+
+/// 辺の前の端 `old` を、取り直した端 `new` へ順のまま当てるか(`Some(false)` なら入れ替える)。どちらも、
+/// 端の角で交わる面の名前(辺自身の 2 つの面は除く)。名前で決まらなければ無し。
+pub fn ends_keep_order(old: &[BTreeSet<String>; 2], new: &[BTreeSet<String>; 2]) -> Option<bool> {
     let shared = |x: &BTreeSet<String>, y: &BTreeSet<String>| x.intersection(y).count();
-    let keep = shared(&ea, &np) + shared(&eb, &nq);
-    let swap = shared(&ea, &nq) + shared(&eb, &np);
+    let keep = shared(&old[0], &new[0]) + shared(&old[1], &new[1]);
+    let swap = shared(&old[0], &new[1]) + shared(&old[1], &new[0]);
     (keep != swap).then_some(keep > swap)
 }
 
