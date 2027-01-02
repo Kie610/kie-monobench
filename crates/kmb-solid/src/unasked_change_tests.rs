@@ -31,22 +31,22 @@ const PLATE: f64 = 12_000.0;
 
 /// できた形。
 #[derive(Debug)]
-struct Made {
-    volume: f64,
+pub(super) struct Made {
+    pub(super) volume: f64,
     /// 離れた塊の数(閉じた空洞の殻も 1 つに数える)
-    lumps: usize,
+    pub(super) lumps: usize,
     warned: bool,
 }
 
 /// 機能を 1 つずつ足していく文書。`last` は最後の機能。
-struct Model {
-    k: TestKernel,
+pub(super) struct Model {
+    pub(super) k: TestKernel,
     doc: Document,
-    last: FeatureId,
+    pub(super) last: FeatureId,
 }
 
 impl Model {
-    fn new(build: impl FnOnce(&mut DocBuilder) -> FeatureId) -> Self {
+    pub(super) fn new(build: impl FnOnce(&mut DocBuilder) -> FeatureId) -> Self {
         let mut b = DocBuilder::new();
         let last = build(&mut b);
         Model {
@@ -56,7 +56,7 @@ impl Model {
         }
     }
 
-    fn outputs(&mut self) -> Result<kmb_core::Outputs, String> {
+    pub(super) fn outputs(&mut self) -> Result<kmb_core::Outputs, String> {
         let report = self.doc.recompute(&registry(), &*self.k);
         match report.feature(self.last).unwrap() {
             FeatureStatus::Ok { outputs, .. } => Ok(outputs.clone()),
@@ -65,7 +65,7 @@ impl Model {
         }
     }
 
-    fn made(&mut self) -> Result<Made, String> {
+    pub(super) fn made(&mut self) -> Result<Made, String> {
         let out = self.outputs()?;
         let kmb_core::Value::Shape(h) = out["body"] else {
             panic!("形が無い")
@@ -77,35 +77,35 @@ impl Model {
         })
     }
 
-    fn faces(&mut self) -> Vec<kmb_core::FaceInfo> {
+    pub(super) fn faces(&mut self) -> Vec<kmb_core::FaceInfo> {
         let kmb_core::Value::Shape(h) = self.outputs().unwrap()["body"] else {
             panic!("形が無い")
         };
         self.k.faces(h).unwrap()
     }
 
-    fn face(&mut self, p: Plane) -> Json {
+    pub(super) fn face(&mut self, p: Plane) -> Json {
         let face = plane_face(&self.faces(), p.0, p.1);
         json!({"kind": "face", "feature": self.last.0, "face": face})
     }
 
-    fn edge(&mut self, a: Plane, b: Plane) -> Vec<Json> {
+    pub(super) fn edge(&mut self, a: Plane, b: Plane) -> Vec<Json> {
         edges_of(&self.faces(), self.last, [a, b])
     }
 
-    fn add(&mut self, type_id: &str, data: Json) -> &mut Self {
+    pub(super) fn add(&mut self, type_id: &str, data: Json) -> &mut Self {
         self.last = insert(&mut self.doc, type_id, data);
         self
     }
 
-    fn offset(&mut self, faces: &[Json], d: f64) -> &mut Self {
+    pub(super) fn offset(&mut self, faces: &[Json], d: f64) -> &mut Self {
         self.add(
             OFFSET_FACES,
             json!({"faces": faces, "distance": format!("{d} mm")}),
         )
     }
 
-    fn draft(&mut self, faces: &[Json], slope: f64) -> &mut Self {
+    pub(super) fn draft(&mut self, faces: &[Json], slope: f64) -> &mut Self {
         let angle = format!("{} deg", slope.atan().to_degrees());
         self.add(DRAFT, json!({"faces": faces, "angle": angle}))
     }

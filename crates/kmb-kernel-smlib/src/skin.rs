@@ -483,12 +483,16 @@ pub(crate) fn basis(knots: &[f64], degree: usize, span: usize, u: f64) -> Vec<f6
     n
 }
 
-/// 値 `params` で点を通る、次数 `degree` の補間のノットと、点の組から制御点を解く関数。
+/// 値 `params` で点を通る、次数 `degree` の補間のノットと、点の組から制御点を解く行列。
+///
+/// 行列の行 `i` は、列 `i - degree` から `i + degree` までしか 0 でない値を持たない(平均したノットでは、
+/// 基底 `i` が `params[i]` で 0 にならない)。帯だけを持つので、長くねじるスイープのように断面が何千枚
+/// あっても、断面の数に比例した手間で解ける。行列は全正値なので、行を入れ替えずに解いても安定する。
 struct Interp {
     knots: Vec<f64>,
-    /// 解いた行列(LU)
+    degree: usize,
+    /// LU に分解した行列の帯。行 `i` の列 `c` は `lu[i][c + degree - i]`
     lu: Vec<Vec<f64>>,
-    piv: Vec<usize>,
 }
 
 impl Interp {
@@ -499,58 +503,56 @@ impl Interp {
             knots.push(params[j..j + degree].iter().sum::<f64>() / degree as f64);
         }
         knots.extend(vec![1.0; degree + 1]);
-        let mut a = vec![vec![0.0; n]; n];
+        let mut a = vec![vec![0.0; 2 * degree + 1]; n];
         for (i, &u) in params.iter().enumerate() {
             let span = find_span(&knots, degree, n, u);
             for (k, b) in basis(&knots, degree, span, u).into_iter().enumerate() {
-                a[i][span - degree + k] = b;
-            }
-        }
-        // 部分ピボットつきの LU 分解
-        let mut piv: Vec<usize> = (0..n).collect();
-        for c in 0..n {
-            let p = (c..n)
-                .max_by(|&x, &y| a[x][c].abs().total_cmp(&a[y][c].abs()))
-                .unwrap_or(c);
-            a.swap(c, p);
-            piv.swap(c, p);
-            for r in c + 1..n {
-                let f = if a[c][c].abs() < 1e-300 {
-                    0.0
-                } else {
-                    a[r][c] / a[c][c]
-                };
-                a[r][c] = f;
-                let (top, low) = a.split_at_mut(r);
-                for (x, v) in low[0].iter_mut().enumerate().skip(c + 1) {
-                    *v -= f * top[c][x];
+                // 帯の外は、値が 0 の基底だけ
+                if let Some(v) = (span + k).checked_sub(i).and_then(|at| a[i].get_mut(at)) {
+                    *v = b;
                 }
             }
         }
-        Interp { knots, lu: a, piv }
+        for c in 0..n {
+            let (top, low) = a.split_at_mut(c + 1);
+            let pivot = &top[c];
+            for (down, row) in low.iter_mut().take(degree).enumerate() {
+                // 行 `c + 1 + down` の列 `c`
+                let at = degree - 1 - down;
+                let f = row[at] / pivot[degree];
+                row[at] = f;
+                for x in 1..=degree {
+                    row[at + x] -= f * pivot[degree + x];
+                }
+            }
+        }
+        Interp {
+            knots,
+            degree,
+            lu: a,
+        }
     }
 
     fn solve(&self, rhs: &[H]) -> Vec<H> {
-        let n = rhs.len();
-        let mut y: Vec<H> = self.piv.iter().map(|&p| rhs[p]).collect();
+        let (n, d) = (rhs.len(), self.degree);
+        let mut y = rhs.to_vec();
+        let take = |y: &mut [H], r: usize, c: usize| {
+            let (f, yc) = (self.lu[r][c + d - r], y[c]);
+            for (v, w) in y[r].iter_mut().zip(yc) {
+                *v -= f * w;
+            }
+        };
         for r in 0..n {
-            for c in 0..r {
-                let (f, yc) = (self.lu[r][c], y[c]);
-                for (v, w) in y[r].iter_mut().zip(yc) {
-                    *v -= f * w;
-                }
+            for c in r.saturating_sub(d)..r {
+                take(&mut y, r, c);
             }
         }
         for r in (0..n).rev() {
-            for c in r + 1..n {
-                let (f, yc) = (self.lu[r][c], y[c]);
-                for (v, w) in y[r].iter_mut().zip(yc) {
-                    *v -= f * w;
-                }
+            for c in r + 1..(r + d + 1).min(n) {
+                take(&mut y, r, c);
             }
-            let d = self.lu[r][r];
             for v in &mut y[r] {
-                *v /= d;
+                *v /= self.lu[r][d];
             }
         }
         y
@@ -2172,5 +2174,40 @@ mod tests {
             let error = helical_sweep(&p, &helix(), "h").err().expect("断る輪郭");
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    /// 長くねじるスイープは断面が何千にもなる。断面を 8 倍にした時に時間が 8 倍ほどで済み(3 乗なら
+    /// 512 倍)、できる曲線がどの断面も通ること。
+    #[test]
+    fn interpolation_passes_every_point_in_time_proportional_to_their_number() {
+        let run = |n: usize| {
+            // 間の狭い所と広い所が混ざった値
+            let params: Vec<f64> = (0..n)
+                .map(|i| i as f64 / (n - 1) as f64)
+                .map(|t| t + 0.1 * (t * TAU).sin())
+                .collect();
+            let points: Vec<H> = params
+                .iter()
+                .map(|t| [(t * 300.0).cos(), (t * 300.0).sin(), *t, 1.0])
+                .collect();
+            let start = std::time::Instant::now();
+            let solver = Interp::new(&params, 3);
+            let poles = solver.solve(&points);
+            let took = start.elapsed();
+            let rows: Vec<Vec<H>> = poles.iter().map(|p| vec![*p]).collect();
+            for (u, p) in params.iter().zip(&points).step_by(n / 50) {
+                let at = iso(3, &solver.knots, &rows, *u)[0];
+                assert!((0..4).all(|i| (at[i] - p[i]).abs() < 1e-9), "{at:?} {p:?}");
+            }
+            took
+        };
+        let mut best = [std::time::Duration::MAX; 2];
+        for _ in 0..5 {
+            for (b, n) in best.iter_mut().zip([400, 3200]) {
+                *b = (*b).min(run(n));
+            }
+        }
+        let ratio = best[1].as_secs_f64() / best[0].as_secs_f64();
+        assert!(ratio < 64.0, "8 倍の点で {ratio} 倍の時間");
     }
 }

@@ -1763,6 +1763,84 @@ int jc_shell(const JcBrep* brep, const size_t* open, size_t open_count, double o
     return jc_shell_with(brep, open, open_count, offset, 3, out);
 }
 
+// 点 b が、点 a と c を結ぶ線分の上(離れ tol 以内)にあるか
+static bool lies_between(const SmPoint3d& a, const SmPoint3d& b, const SmPoint3d& c, double tol)
+{
+    return a.DistanceBetween(b) + b.DistanceBetween(c) - a.DistanceBetween(c) < tol;
+}
+
+// シェルが面を元の端より先へ延ばした時に、縁の曲線だけが延び、端の点が元の場所に残ることがある。端の点を
+// 曲線の端へ移し、その点で終わるほかの縁(円柱の継ぎ目など)も同じ点まで延ばす。残したまま使うと、
+// 後のブーリアンが古い点で縁を切り、体積は合っても網が崩れる。曲線の端が 1 点に集まらない所や、
+// まっすぐ延ばしても届かない縁のある所は触らない
+static void settle_ends(SmBrep* brep)
+{
+    const double off = 1e-4, same = 1e-5; // mm
+    SmTArray<SmVertex*> vertices;
+    brep->GetVertices(vertices);
+    for (ULONG i = 0; i < vertices.GetSize(); ++i)
+    {
+        SmVertex* v = vertices[i];
+        SmTArray<SmEdge*> around;
+        v->GetEdges(around);
+        std::vector<std::pair<SmEdge*, bool>> still; // 点に届いている縁と、始まりの側か
+        bool found = false, agree = true;
+        SmPoint3d target;
+        for (ULONG j = 0; j < around.GetSize(); ++j)
+        {
+            SmEdge* e = around[j];
+            SmVertex *v0 = nullptr, *v1 = nullptr;
+            e->GetVertices(v0, v1);
+            const SmExtent1d on = e->GetInterval();
+            for (const bool start : {true, false})
+            {
+                if ((start ? v0 : v1) != v)
+                    continue;
+                SmPoint3d p;
+                if (e->GetCurve()->EvaluatePoint(start ? on.GetMin() : on.GetMax(), p) != SM_SUCCESS)
+                    agree = false;
+                else if (p.DistanceBetween(v->GetPoint()) <= off)
+                    still.push_back({e, start});
+                else if (!found)
+                    target = p, found = true;
+                else
+                    agree = agree && p.DistanceBetween(target) < same;
+            }
+        }
+        if (!found || !agree)
+            continue;
+        std::vector<std::pair<SmEdge*, SmBSplineCurve*>> longer;
+        for (const auto& [e, start] : still)
+        {
+            const SmExtent1d on = e->GetInterval();
+            SmPoint3d p, q, mid;
+            SmBSplineCurve* line = nullptr;
+            if (e->GetCurve()->EvaluatePoint(on.GetMin(), p) != SM_SUCCESS ||
+                e->GetCurve()->EvaluatePoint(on.GetMax(), q) != SM_SUCCESS ||
+                e->GetCurve()->EvaluatePoint(on.Evaluate(0.5), mid) != SM_SUCCESS || !lies_between(p, mid, q, same) ||
+                !(start ? lies_between(target, p, q, same) : lies_between(p, q, target, same)) ||
+                SmBSplineCurve::CreateLineSegment(*brep->GetContext(), 3, start ? target : p, start ? q : target,
+                                                  line) != SM_SUCCESS)
+            {
+                agree = false;
+                break;
+            }
+            longer.push_back({e, line});
+        }
+        if (!agree)
+        {
+            for (const auto& [e, line] : longer)
+                delete line;
+            continue;
+        }
+        v->SetPoint(target);
+        // 元の場所と曲線の端の両方を含むように広がった許容差も戻す
+        v->SetTolerance(brep->GetTolerance(), FALSE);
+        for (const auto& [e, line] : longer)
+            check(SmApiStatus(e->Replace3DCurve(line)), "延ばした縁の線");
+    }
+}
+
 int jc_shell_with(const JcBrep* brep, const size_t* open, size_t open_count, double offset, int32_t flags,
                   JcBrep** out)
 {
@@ -1828,6 +1906,7 @@ int jc_shell_with(const JcBrep* brep, const size_t* open, size_t open_count, dou
             throw Failure{solid ? "厚みを付けた結果がありません" : "シェルの結果がありません"};
         if (solid && !result->IsManifoldSolid())
             throw Failure{"厚みを付けた形が閉じていません。厚みを小さくするか、縁を閉じ直してください"};
+        settle_ends(result.get());
         *out = J(result.release());
     });
 }
