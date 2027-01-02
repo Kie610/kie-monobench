@@ -496,6 +496,14 @@ pub(crate) struct Torn {
 
 /// [`refresh_projections`] の中身。元の形が見つからなかった要素と、元の形の位置に置けなかった要素を返す。
 fn place_projections(sketch: &mut Sketch, refs: &[RefItem]) -> (Vec<crate::EntityId>, Torn) {
+    let whole = split_sources(sketch, refs);
+    let all: Vec<RefItem>;
+    let refs = if whole.is_empty() {
+        refs
+    } else {
+        all = refs.iter().cloned().chain(whole).collect();
+        &all
+    };
     let mut lost = Vec::new();
     // 写した要素ごとの、点を置くべき位置(元の形が無ければ写した時の位置)
     let mut wanted: Vec<(crate::EntityId, crate::EntityId, P2)> = Vec::new();
@@ -638,6 +646,79 @@ fn entity_anchor(sketch: &Sketch, id: crate::EntityId) -> Option<P2> {
         }
         _ => return None,
     })
+}
+
+/// 元の辺か角が見つからない写しのうち、まわりの面が溝などで切れ端に分かれただけの物の、分かれる前の形。
+/// 分かれた辺は、切れ端がどれも同じ直線に並ぶ時だけ、端から端までの 1 本と見なす。角は、合う物が
+/// 1 つだけの時に使う。
+fn split_sources(sketch: &Sketch, refs: &[RefItem]) -> Vec<RefItem> {
+    use ProjectionSource::{Edge, Vertex};
+    let mut out: Vec<RefItem> = Vec::new();
+    for pr in &sketch.projections {
+        if refs.iter().chain(&out).any(|r| r.source.same(&pr.source)) {
+            continue;
+        }
+        let pieces = || {
+            refs.iter().filter(|r| match (&r.source, &pr.source) {
+                (
+                    Edge { feature, faces },
+                    Edge {
+                        feature: f,
+                        faces: was,
+                    },
+                ) => feature == f && crate::origin::split_from(faces, was),
+                (
+                    Vertex { feature, faces },
+                    Vertex {
+                        feature: f,
+                        faces: was,
+                    },
+                ) => feature == f && crate::origin::split_from(faces, was),
+                _ => false,
+            })
+        };
+        let shape = match &pr.source {
+            Vertex { .. } => {
+                let mut hit = pieces();
+                hit.next().filter(|_| hit.next().is_none()).map(|r| r.shape)
+            }
+            _ => one_line(pieces().map(|r| &r.shape)),
+        };
+        out.extend(shape.map(|shape| RefItem {
+            source: pr.source.clone(),
+            shape,
+        }));
+    }
+    out
+}
+
+/// 同じ直線に並ぶ線分の、端から端まで。線分でない物や直線から外れる物があれば `None`。
+pub(crate) fn one_line<'a>(shapes: impl Iterator<Item = &'a RefShape>) -> Option<RefShape> {
+    let mut points = Vec::new();
+    for s in shapes {
+        let RefShape::Line(a, b) = s else {
+            return None;
+        };
+        points.extend([*a, *b]);
+    }
+    let (&a, &b) = (points.first()?, points.get(1)?);
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let dir = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    let (mut lo, mut hi) = ((0.0, a), (len, b));
+    for p in points {
+        let v = [p[0] - a[0], p[1] - a[1]];
+        if (v[0] * dir[1] - v[1] * dir[0]).abs() > SAME_PLACE {
+            return None;
+        }
+        let t = v[0] * dir[0] + v[1] * dir[1];
+        if t < lo.0 {
+            lo = (t, p);
+        }
+        if t > hi.0 {
+            hi = (t, p);
+        }
+    }
+    Some(RefShape::Line(lo.1, hi.1))
 }
 
 /// 写した要素ごとに、当てる元の形を決める。元の名前の形が 1 つ(同じ位置に重なる物、円弧の切れ端の

@@ -2396,6 +2396,7 @@ dependencies = [
  "kmb-io-view",
  "kmb-kernel-smlib",
  "kmb-kernel-truck",
+ "kmb-look",
  "kmb-plugin-host",
  "kmb-post",
  "kmb-post-carvera-air",

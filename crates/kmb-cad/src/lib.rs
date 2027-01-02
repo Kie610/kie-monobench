@@ -6,6 +6,7 @@
 pub mod axis;
 mod chain;
 pub mod cylinder;
+mod earlier;
 mod face_profile;
 mod flush;
 mod inspect;
@@ -26,6 +27,7 @@ mod timeline;
 mod visibility;
 pub use axis::AxisRef;
 pub use chain::{TANGENT_DEG, smooth_faces, tangent_chain, tangent_chains};
+pub use earlier::same_body_before;
 pub use face_profile::{
     FaceProfile, PlaneFaces, face_profile, face_profile_with_tolerance, face_profiles,
     face_profiles_with_tolerance,

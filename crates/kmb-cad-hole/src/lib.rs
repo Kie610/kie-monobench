@@ -1469,15 +1469,7 @@ fn hole_to_face(cx: &Context<'_>) -> Result<Outcome, kmb_core::Problem> {
     let (id, mut h) = selected_hole(cx).ok_or("穴を選んでいません")?;
     let (pick, given) =
         stop_at::stop_pick(cx).ok_or("穴を止める平らな面か頂点をクリックしてください")?;
-    let at = |f: FeatureId| cx.data.index_of(f).unwrap_or(usize::MAX);
-    let has = |f: FeatureId| {
-        matches!(cx.output(f, "body"), Some(kmb_core::Value::Shape(b))
-            if stop_at::has(cx.kernel.as_ref(), *b, &pick))
-    };
-    let feature = [given, Some(h.target)]
-        .into_iter()
-        .flatten()
-        .find(|f| at(*f) < at(id) && has(*f))
+    let feature = stop_at::before(cx, id, &pick, given, Some(h.target))
         .ok_or("この穴より後で出来た面や、曲がった面は選べません。穴より前からある平らな面か頂点を選んでください")?;
     let (face, vertex) = pick.parts();
     h.extent = HoleExtent::ToFace;

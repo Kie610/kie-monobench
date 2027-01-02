@@ -63,6 +63,21 @@ pub fn has(kernel: &dyn kmb_core::Kernel, body: ShapeHandle, pick: &StopPick) ->
     }
 }
 
+/// 選んだ相手 `pick` を持つ、機能 `owner` より前の機能。`given` は選んだ物の機能([`stop_pick`])で、
+/// あればそのボディだけを探す([`crate::same_body_before`])。無ければ対象のボディ `target` の物にする。
+pub fn before(
+    cx: &Context<'_>,
+    owner: FeatureId,
+    pick: &StopPick,
+    given: Option<FeatureId>,
+    target: Option<FeatureId>,
+) -> Option<FeatureId> {
+    crate::same_body_before(cx, given.or(target)?, owner, |f| {
+        matches!(cx.output(f, "body"), Some(kmb_core::Value::Shape(b))
+            if has(cx.kernel.as_ref(), *b, pick))
+    })
+}
+
 /// ボディ `body` の頂点 `name` の位置。
 pub fn vertex_at(
     kernel: &dyn kmb_core::Kernel,

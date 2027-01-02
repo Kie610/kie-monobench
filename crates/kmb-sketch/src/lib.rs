@@ -784,6 +784,8 @@ mod semicircle_radius_tests;
 #[cfg(test)]
 mod small_drift_tests;
 #[cfg(test)]
+mod split_source_tests;
+#[cfg(test)]
 mod unsolved_tests;
 #[cfg(test)]
 mod zero_dimension_tests;

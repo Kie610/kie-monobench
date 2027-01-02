@@ -79,15 +79,18 @@ fn source_inputs(
     }
 }
 
-/// 抑制した時に後ろへ渡すボディ。
+/// 抑制した時に後ろへ渡すボディ。写しを別のボディにする時は無し(写しが無くなるだけで、写しに続けた
+/// 機能を元のボディに掛けない。元のボディは元の機能のまま見えている)。
 fn source_pass(
     kind: PatternKind,
+    separate: bool,
     features: &[FeatureId],
     bodies: &[FeatureId],
     body: Option<FeatureId>,
 ) -> Vec<(String, InputRef)> {
     match kind {
         PatternKind::Features => pass_base(features, body),
+        PatternKind::Bodies if separate => Vec::new(),
         PatternKind::Bodies => bodies
             .first()
             .map(|b| vec![("body".into(), output(*b, "body"))])
@@ -818,7 +821,13 @@ impl Feature for LinearPattern {
     }
 
     fn pass_through(&self) -> Vec<(String, InputRef)> {
-        source_pass(self.kind, &self.feature, &self.bodies, self.body)
+        source_pass(
+            self.kind,
+            self.separate,
+            &self.feature,
+            &self.bodies,
+            self.body,
+        )
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
@@ -978,7 +987,13 @@ impl Feature for CircularPattern {
     }
 
     fn pass_through(&self) -> Vec<(String, InputRef)> {
-        source_pass(self.kind, &self.feature, &self.bodies, self.body)
+        source_pass(
+            self.kind,
+            self.separate,
+            &self.feature,
+            &self.bodies,
+            self.body,
+        )
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
@@ -1132,7 +1147,13 @@ impl Feature for Mirror {
     }
 
     fn pass_through(&self) -> Vec<(String, InputRef)> {
-        source_pass(self.kind, &self.feature, &self.bodies, self.body)
+        source_pass(
+            self.kind,
+            self.separate,
+            &self.feature,
+            &self.bodies,
+            self.body,
+        )
     }
 
     fn evaluate(&self, ctx: &mut EvalCtx<'_>) -> Result<Outputs, EvalError> {
