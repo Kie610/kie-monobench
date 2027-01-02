@@ -76,7 +76,8 @@ fn a_thin_closed_void_in_a_small_block_far_from_the_origin_is_exact_or_refused()
 
 /// 2 つの 10×10 の塊を幅 `w` のくびれ(長さ 10)でつないだ板(高さ 10)。上の面を開けて厚さ 2 の
 /// シェルにする。くびれが壁 2 枚(4)より細い時(3・1)、くびれの中に空所は無く、塊の空所 2 つは
-/// 離れる。広い時(6)は塊とくびれの空所が 1 つにつながる。どちらも体積は計算どおりか、理由つきで止まる。
+/// 離れる。広い時(6)は塊とくびれの空所が 1 つにつながる。入り隅の内側は、角か、厚さ 2 の丸め(細い時は、
+/// くびれの側へわずかにふくらむ)。どちらも体積は計算どおりか、理由つきで止まる。
 #[test]
 fn shell_of_a_part_with_a_neck_thinner_than_two_walls_is_exact_or_refused() {
     let k = TestKernel::new();
@@ -124,8 +125,15 @@ fn shell_of_a_part_with_a_neck_thinner_than_two_walls_is_exact_or_refused() {
         // つなぐ。入り隅の内側は壁の面を延ばした角
         let neck = (w - 2.0 * t).max(0.0) * 14.0;
         let want = full - (2.0 * 36.0 + neck) * 8.0;
+        // 入り隅 4 つの丸みの分。くびれの真ん中より先は、向かいの入り隅の丸みになる
+        let h = t.min(w / 2.0);
+        let bulge = t * h - (h * (t * t - h * h).sqrt() + t * t * (h / t).asin()) / 2.0;
+        let round = want - 4.0 * bulge * 8.0;
         match outcome(&mut doc, sh, &k) {
-            Ok(v) => assert!(close(v, want, 1e-4), "w={w}: 体積 {v} vs {want}"),
+            Ok(v) => assert!(
+                close(v, want, 1e-4) || close(v, round, 1e-6),
+                "w={w}: 体積 {v} vs {want} か {round}"
+            ),
             Err(m) => assert!(m.contains("シェルを作れません"), "w={w}: {m}"),
         }
     }
