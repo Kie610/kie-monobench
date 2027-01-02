@@ -26,6 +26,8 @@ pub enum BodyShape {
 pub struct BodyItem {
     pub source: ProjectionSource,
     pub shape: BodyShape,
+    /// まっすぐな辺の両端の角で交わる面の名前(辺自身の 2 つの面は除く)。ほかの形では空
+    pub ends: [BTreeSet<String>; 2],
 }
 
 fn key(p: P3) -> (i64, i64, i64) {
@@ -49,14 +51,21 @@ pub fn body_items(kernel: &dyn Kernel, feature: FeatureId, shape: ShapeHandle) -
             c.1.extend(e.faces.iter().cloned());
         }
     }
+    let end_of = |e: &EdgeInfo, p: P3| -> BTreeSet<String> {
+        corners.get(&key(p)).map_or_else(BTreeSet::new, |(_, f)| {
+            f.iter().filter(|n| !e.faces.contains(n)).cloned().collect()
+        })
+    };
     let mut out: Vec<BodyItem> = corners
-        .into_values()
+        .values()
+        .cloned()
         .map(|(p, faces)| BodyItem {
             source: ProjectionSource::Vertex {
                 feature,
                 faces: faces.into_iter().collect(),
             },
             shape: BodyShape::Point(p),
+            ends: Default::default(),
         })
         .collect();
     for e in &edges {
@@ -67,6 +76,7 @@ pub fn body_items(kernel: &dyn Kernel, feature: FeatureId, shape: ShapeHandle) -
                     faces: e.faces.clone(),
                 },
                 shape: BodyShape::Line(e.a, e.b),
+                ends: [end_of(e, e.a), end_of(e, e.b)],
             }),
             Some(a) if full(e) => {
                 out.push(BodyItem {
@@ -79,6 +89,7 @@ pub fn body_items(kernel: &dyn Kernel, feature: FeatureId, shape: ShapeHandle) -
                         radius: a.radius,
                         axis: a.axis,
                     },
+                    ends: Default::default(),
                 });
                 out.push(BodyItem {
                     source: ProjectionSource::Center {
@@ -86,6 +97,7 @@ pub fn body_items(kernel: &dyn Kernel, feature: FeatureId, shape: ShapeHandle) -
                         faces: e.faces.clone(),
                     },
                     shape: BodyShape::Point(a.center),
+                    ends: Default::default(),
                 });
             }
             Some(_) => {}
@@ -107,14 +119,13 @@ pub fn refresh_includes(sk: &mut Sketch3d, items: &[BodyItem], frame: &Plane) ->
         match (sk.entity(inc.entity).cloned(), item.shape) {
             (Some(Entity3d::Point { id, .. }), BodyShape::Point(p)) => set_point(sk, id, local(p)),
             (Some(Entity3d::Line { a, b, .. }), BodyShape::Line(p, q)) => {
-                // 端の向きは近い方に合わせる(面の名前は向きを持たない)
+                // 端の向きは、端の角の面の名前で合わせる(線の向きに長さより大きく動くと、近さでは反対の端に
+                // 当たる)。名前で決まらなければ近い方
                 let (pa, pb) = (local(p), local(q));
-                let now = sk.point(a).unwrap_or(pa);
-                let (pa, pb) = if len(sub(now, pa)) <= len(sub(now, pb)) {
-                    (pa, pb)
-                } else {
-                    (pb, pa)
-                };
+                let far = |id, to: P3| sk.point(id).map_or(0.0, |now| len(sub(now, to)));
+                let keep = kmb_sketch::ends_keep_order(&inc.ends, &item.ends)
+                    .unwrap_or_else(|| far(a, pa) + far(b, pb) <= far(a, pb) + far(b, pa));
+                let (pa, pb) = if keep { (pa, pb) } else { (pb, pa) };
                 set_point(sk, a, pa);
                 set_point(sk, b, pb);
             }
@@ -171,6 +182,7 @@ pub fn include_item(sk: &mut Sketch3d, item: &BodyItem, frame: &Plane) -> Entity
     sk.includes.push(crate::model::Include3d {
         entity: id,
         source: item.source.clone(),
+        ends: item.ends.clone(),
     });
     id
 }

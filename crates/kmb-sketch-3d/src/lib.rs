@@ -382,4 +382,6 @@ impl Feature for Sketch3d {
 }
 
 #[cfg(test)]
+mod included_follow_tests;
+#[cfg(test)]
 mod tests;

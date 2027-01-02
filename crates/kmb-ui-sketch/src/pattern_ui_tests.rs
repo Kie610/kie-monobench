@@ -122,6 +122,47 @@ fn releasing_keeps_the_copies_and_deleting_removes_them() {
     assert!(current_sketch(h.state()).patterns.is_empty());
 }
 
+/// 数を 1 にして写しが無くなったパターンも、元の円を選べば欄が出て消せる。拘束の印からも消せる。
+/// どちらも元の円は残る。
+#[test]
+fn a_pattern_with_a_count_of_one_can_still_be_chosen_and_deleted() {
+    for by in ["欄", "印"] {
+        let mut h = four_circles_in_a_row();
+        click_at(&mut h, [8.52, 11.15]);
+        h.run();
+        retype(&mut h, "数", 0, "1");
+        h.run();
+        press_key(&mut h, egui::Key::Escape);
+        press_key(&mut h, egui::Key::Escape);
+        let s = current_sketch(h.state());
+        assert_eq!((circles(&h), s.patterns.len()), (1, 1), "{by}");
+        if by == "欄" {
+            click_at(&mut h, [2.27, 11.15]);
+            h.run();
+            assert!(h.query_by_label("矩形状パターン(P1)").is_some());
+            h.get_by_label("パターンを消す").scroll_to_me();
+            h.run();
+            h.get_by_label("パターンを消す").click();
+            h.run();
+            h.run();
+        } else {
+            let id = s.pattern_constraint(s.patterns[0].id).unwrap();
+            let marks = editor(h.state_mut()).view.marks.clone();
+            let mark = marks.iter().find(|m| m.id == id).expect("パターンの印");
+            click_px(&mut h, mark.rect.center());
+            press_key(&mut h, egui::Key::Delete);
+        }
+        let s = current_sketch(h.state());
+        assert_eq!((circles(&h), s.patterns.len()), (1, 0), "{by}");
+        assert!(
+            !s.constraints
+                .iter()
+                .any(|c| matches!(c.kind, kmb_sketch::ConstraintKind::Pattern { .. })),
+            "{by}"
+        );
+    }
+}
+
 #[test]
 fn circular_pattern_count_and_angle_can_be_changed_later() {
     let mut h = empty_sketch();

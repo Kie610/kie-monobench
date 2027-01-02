@@ -108,7 +108,7 @@ pub use profile::{
 };
 pub use reference::{
     ITEMS_TYPE, ItemShape, RefItem, RefShape, Refreshed, SketchItem, SketchItems, body_edge_refs,
-    body_refs, datum_axis_ref, flat_circle_refs, origin_ref, refresh_projections,
+    body_refs, datum_axis_ref, ends_keep_order, flat_circle_refs, origin_ref, refresh_projections,
     refresh_projections_with_values, sketch_items, sketch_refs,
 };
 pub use section::{SECTION_TOL, section, section_pieces, section_refs, section_segments};
@@ -769,6 +769,8 @@ mod fold_tests;
 mod follow_change_tests;
 #[cfg(test)]
 mod kept_when_edited_tests;
+#[cfg(test)]
+mod near_miss_tests;
 #[cfg(test)]
 mod offset_source_cut_tests;
 #[cfg(test)]
