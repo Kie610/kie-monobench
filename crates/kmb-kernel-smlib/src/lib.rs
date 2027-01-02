@@ -556,6 +556,7 @@ impl SmlibKernel {
         open: &[String],
         thickness: f64,
         tag: &str,
+        corner: InnerCorner,
     ) -> Result<ShapeHandle, KernelError> {
         let _g = ffi::lock()?;
         let mut s = self.lock();
@@ -569,19 +570,23 @@ impl SmlibKernel {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-            let why = |m| KernelError::Failed(format!("シェルを作れませんでした。{m}"));
-            let mut r = src.brep.shell(&idx, -thickness).map_err(why)?;
-            check_shell(&src.brep, &r, thickness, idx.is_empty())?;
-            if torn_face(&r, thickness)?.is_some() {
-                // 自己交差を扱わない作り方では、同じ形でも正しく切れることがある
-                r = src.brep.shell_with(&idx, -thickness, 1).map_err(why)?;
+            let made = |flags: i32| -> Result<(Brep, Option<P3>), KernelError> {
+                let r = (src.brep.shell_with(&idx, -thickness, flags))
+                    .map_err(|m| KernelError::Failed(format!("シェルを作れませんでした。{m}")))?;
                 check_shell(&src.brep, &r, thickness, idx.is_empty())?;
-                if let Some(at) = torn_face(&r, thickness)? {
-                    return Err(KernelError::Failed(format!(
-                        "({:.1}, {:.1}, {:.1}) mm を通る内側の面を、隣の内側の面との境で正しく切れません。太さの近い丸い所どうしが交わっていれば、片方の太さを変えると作れることがあります",
-                        at[0], at[1], at[2]
-                    )));
-                }
+                let torn = torn_face(&r, thickness)?;
+                Ok((r, torn))
+            };
+            let (mut r, mut torn) = made(corner.flags())?;
+            if torn.is_some() && corner == InnerCorner::Sharp {
+                // 自己交差を扱わない作り方では、同じ形でも正しく切れることがある
+                (r, torn) = made(1)?;
+            }
+            if let Some(at) = torn {
+                return Err(KernelError::Failed(format!(
+                    "({:.1}, {:.1}, {:.1}) mm を通る内側の面を、隣の内側の面との境で正しく切れません。太さの近い丸い所どうしが交わっていれば、片方の太さを変えると作れることがあります",
+                    at[0], at[1], at[2]
+                )));
             }
             // 動かした面は元の面のタグを受け継ぐ。元の面の上にある物は、分かれた外側の面
             let mut moved = Vec::new();
@@ -602,6 +607,9 @@ impl SmlibKernel {
                 }
             }
             check_wall(src, open, &moved, thickness)?;
+            if corner == InnerCorner::Round {
+                check_rooms(src, &r, open, thickness)?;
+            }
             let f = src.brep.faces(0).map_err(failed("面の列挙"))?;
             (r, f, src.names.clone())
         };
@@ -612,6 +620,26 @@ impl SmlibKernel {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// 元の形のへこんだ辺(穴や切り欠きの縁、台の根元)のまわりで、動かした面どうしをつなぐ形。
+#[derive(Clone, Copy, PartialEq)]
+enum InnerCorner {
+    /// 面を延ばして角で交わらせる
+    Sharp,
+    /// 辺から壁の厚さだけ離れた丸みでつなぐ。面を延ばさないので、延ばした面の交わりを求められない
+    /// 形(平面で割った球や、球の根元に掛かる穴)でも作れることがある
+    Round,
+}
+
+impl InnerCorner {
+    /// [`Brep::shell_with`] の指定
+    fn flags(self) -> i32 {
+        match self {
+            InnerCorner::Sharp => 3,
+            InnerCorner::Round => 2,
+        }
     }
 }
 
@@ -717,6 +745,70 @@ fn check_wall(
         return Err(KernelError::Failed(
             "厚みで内側の面同士が重なる所があります".into(),
         ));
+    }
+    Ok(())
+}
+
+/// 空所が 1 つも欠けていないこと。
+///
+/// 面を延ばさない作り方では、細いくびれで空所が 2 つに分かれる形の、片方の空所だけを作ることがある。
+/// 立体の検査と壁の厚さでは見分けられない。開けない面の上の点を壁の厚さより少し深く内へ動かし、どの
+/// 開けない面からも壁の厚さより離れた立体の中の点に着けば、そこは空所の中の縁のすぐそばなので、結果の
+/// 面が近くにあるはず。少し深くするのは、向かい合う壁がちょうど触れる所(厚さ 0 の空所)を数えないため。
+fn check_rooms(src: &Shape, r: &Brep, open: &[String], thickness: f64) -> Result<(), KernelError> {
+    /// 1 つの面で調べる三角形の数の上限(大きい順)
+    const TRIANGLES: usize = 12;
+    /// 空所の縁から中へ入る深さ(壁の厚さに対する割合)
+    const DEEP: f64 = 0.02;
+    let fail = failed("空所の縁の確かめ");
+    let m = (src.brep.mesh(thickness / 10.0, 15.0)).map_err(&fail)?;
+    let at = |v: u32| -> P3 { std::array::from_fn(|i| f64::from(m.positions[v as usize * 3 + i])) };
+    let mut pieces: Vec<Vec<(f64, [P3; 3])>> = vec![Vec::new(); src.names.len()];
+    for (t, &f) in m.triangles.as_chunks().0.iter().zip(&m.tri_face) {
+        let [a, b, c] = t.map(at);
+        let n = k::cross(k::sub(b, a), k::sub(c, a));
+        pieces[f as usize].push((k::dot(n, n), [a, b, c]));
+    }
+    let kept: Vec<usize> = (0..src.names.len())
+        .filter(|&i| !open.contains(&src.names[i]))
+        .collect();
+    let mut points = Vec::new();
+    for &f in &kept {
+        pieces[f].sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, corners) in pieces[f].iter().take(TRIANGLES) {
+            // 三角形の中ほどと、角に寄せた 3 点
+            for w in [
+                [1.0, 1.0, 1.0],
+                [8.0, 1.0, 1.0],
+                [1.0, 8.0, 1.0],
+                [1.0, 1.0, 8.0],
+            ] {
+                let sum: f64 = w.iter().sum();
+                let p = std::array::from_fn(|i| {
+                    (0..3).map(|j| corners[j][i] * w[j]).sum::<f64>() / sum
+                });
+                let (p, _) = src.brep.face_closest(f, p).map_err(&fail)?;
+                let n = src.brep.face_normal(f, p).map_err(&fail)?;
+                points.push(k::sub(
+                    p,
+                    k::scale(k::normalize(n), (1.0 + DEEP) * thickness),
+                ));
+            }
+        }
+    }
+    let reach = 2.0 * thickness;
+    let gaps = (src.brep.face_gaps(&kept, &points, reach)).map_err(&fail)?;
+    let rims: Vec<P3> = (points.into_iter().zip(gaps))
+        .filter(|(_, gap)| *gap >= thickness * (1.0 + DEEP / 2.0))
+        .map(|(p, _)| p)
+        .collect();
+    let faces: Vec<usize> = (0..r.faces(0).map_err(&fail)?.len()).collect();
+    let off = (r.face_gaps(&faces, &rims, reach)).map_err(&fail)?;
+    for (p, off) in rims.into_iter().zip(off) {
+        if off > thickness * 0.1 && query::side_of(src, p, 1e-6)? == k::PointSide::Inside {
+            log::debug!("シェルの空所の中のはずの {p:?} が、結果の面から {off} mm 離れている");
+            return Err(KernelError::Failed("作れない空所があります".into()));
+        }
     }
     Ok(())
 }
@@ -2059,18 +2151,24 @@ impl Kernel for SmlibKernel {
                 "網のボディはシェルに使えません(三角形の網で、面と辺の形を持たないため)".into(),
             ));
         }
-        match self.offset_shell(shape, open, thickness, tag) {
-            // 内側でつぶれる丸めや細い台があるだけなら、そこを除いて中の空所を作れる
-            Err(KernelError::Failed(m)) if thickness > 0.0 => self
-                .shell_past_small_parts(shape, open, thickness, tag)
-                .map_err(|e| match e {
-                    // 錠が空かずに止まった時は、呼び出し側がやり直せるようにそのまま返す
-                    KernelError::Busy => e,
-                    _ => {
-                        log::debug!("つぶれる所を除いたシェルも作れませんでした: {e}");
-                        KernelError::Failed(m)
-                    }
-                }),
+        let first = match self.offset_shell(shape, open, thickness, tag, InnerCorner::Sharp) {
+            // 外へ厚みを付ける時は、丸くつなぐと外から見える角が丸くなるので、ほかの作り方をしない
+            Err(KernelError::Failed(m)) if thickness > 0.0 => m,
+            r => return r,
+        };
+        // 内側でつぶれる丸めや細い台があるだけなら、そこを除いて中の空所を作れる。それでも作れなければ、
+        // へこんだ辺のまわりを丸くつなぐ。錠が空かずに止まった時は、呼び出し側がやり直せるようにそのまま返す
+        match self.shell_past_small_parts(shape, open, thickness, tag) {
+            Err(KernelError::Failed(m)) => {
+                log::debug!("つぶれる所を除いたシェルも作れませんでした: {m}");
+            }
+            r => return r,
+        }
+        match self.offset_shell(shape, open, thickness, tag, InnerCorner::Round) {
+            Err(KernelError::Failed(m)) => {
+                log::debug!("へこんだ辺を丸くつなぐシェルも作れませんでした: {m}");
+                Err(KernelError::Failed(first))
+            }
             r => r,
         }
     }

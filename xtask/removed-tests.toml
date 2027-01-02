@@ -62,3 +62,6 @@
 # 2026-12-27 壁以下の半径の丸めと、壁の 2 倍以下の細い台もシェルにできるようになり、止まってもよい形が無くなったので名前を変えた
 "kmb-solid shell_of_a_box_with_a_block_boss_is_exact_or_refused" = "2026-12-27 shell_of_a_box_with_a_block_boss_keeps_the_wall へ名前を変えた(細い台も必ず計算どおりになることを確かめる)"
 "kmb-solid shell_of_a_rounded_box_is_exact_or_refused" = "2026-12-27 shell_of_a_rounded_box_keeps_the_wall へ名前を変えた(壁以下の丸めも必ず計算どおりになることを確かめる)"
+
+# 2027-01-02 片方の縁を丸めた円板の、丸めより厚いシェルが作れるようになったので、名前を変えた
+"kmb-kernel-smlib shell_a_disc_with_one_rounded_rim_still_occurs" = "2027-01-02 shell_a_disc_with_one_rounded_rim へ名前を変えた(まだ起きることでなく、計算どおりの体積になることを確かめる)"

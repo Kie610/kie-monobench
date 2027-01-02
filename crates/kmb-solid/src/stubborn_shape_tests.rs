@@ -32,12 +32,12 @@ const LEFT: Plane = ([-1.0, 0.0, 0.0], [0.0; 3]);
 const TAP: f64 = 3.4;
 const CORNERS: [[f64; 2]; 4] = [[8.0, 8.0], [52.0, 8.0], [52.0, 32.0], [8.0, 32.0]];
 
-fn is_truck() -> bool {
+pub(super) fn is_truck() -> bool {
     super::tests::TestKernel::new().is_truck()
 }
 
 /// 作れて、離れた塊が `lumps` 個、体積が相対 `rel` で合うこと。
-fn exact(name: &str, got: Result<Made, String>, want: f64, lumps: usize, rel: f64) {
+pub(super) fn exact(name: &str, got: Result<Made, String>, want: f64, lumps: usize, rel: f64) {
     let m = got.unwrap_or_else(|e| panic!("{name}: {e}"));
     assert!(
         close(m.volume, want, rel) && m.lumps == lumps,
@@ -46,7 +46,13 @@ fn exact(name: &str, got: Result<Made, String>, want: f64, lumps: usize, rel: f6
 }
 
 /// 作れるなら [`exact`] のとおりで、作れないなら止まり、理由に `why` のどれかを含むこと。
-fn exact_or_refused(name: &str, got: Result<Made, String>, want: f64, lumps: usize, why: &[&str]) {
+pub(super) fn exact_or_refused(
+    name: &str,
+    got: Result<Made, String>,
+    want: f64,
+    lumps: usize,
+    why: &[&str],
+) {
     match got {
         Err(e) => assert!(why.iter().any(|w| e.contains(w)), "{name}: {e}"),
         got => exact(name, got, want, lumps, 1e-5),
@@ -212,44 +218,46 @@ fn rods_model(rods: [Rod; 2]) -> Model {
     })
 }
 
+/// 2 つの凸の四角形(点は反時計まわり)が重なる所の面積。
+pub(super) fn overlap(quads: [[[f64; 2]; 4]; 2]) -> f64 {
+    let mut both = quads[0].to_vec();
+    for i in 0..4 {
+        let (p, q) = (quads[1][i], quads[1][(i + 1) % 4]);
+        let side = |x: [f64; 2]| (q[0] - p[0]) * (x[1] - p[1]) - (q[1] - p[1]) * (x[0] - p[0]);
+        let mut inside = vec![];
+        for j in 0..both.len() {
+            let (x, y) = (both[j], both[(j + 1) % both.len()]);
+            let (sx, sy) = (side(x), side(y));
+            if sx >= 0.0 {
+                inside.push(x);
+            }
+            if (sx >= 0.0) != (sy >= 0.0) {
+                let f = sx / (sx - sy);
+                inside.push([x[0] + f * (y[0] - x[0]), x[1] + f * (y[1] - x[1])]);
+            }
+        }
+        both = inside;
+    }
+    let twice = |i: usize| {
+        let (a, b) = (both[i], both[(i + 1) % both.len()]);
+        a[0] * b[1] - a[1] * b[0]
+    };
+    (0..both.len()).map(twice).sum::<f64>() / 2.0
+}
+
 /// 2 本の丸棒の和の体積。
 fn rods_volume(rods: [Rod; 2]) -> f64 {
-    let area = |p: &[[f64; 2]]| {
-        (0..p.len())
-            .map(|i| {
-                let (a, b) = (p[i], p[(i + 1) % p.len()]);
-                a[0] * b[1] - a[1] * b[0]
-            })
-            .sum::<f64>()
-            / 2.0
-    };
     // 軸の平面から高さ h で切った断面は、2 つの長方形の和
     let slice = |h: f64| {
-        let quads = rods.map(|(p, deg, l, r)| {
-            let w = (r * r - h * h).max(0.0).sqrt();
+        let widths = rods.map(|(_, _, _, r)| (r * r - h * h).max(0.0).sqrt());
+        let quads = [0, 1].map(|i| {
+            let ((p, deg, l, _), w) = (rods[i], widths[i]);
             let (s, c) = deg.to_radians().sin_cos();
             [[0.0, -w], [l, -w], [l, w], [0.0, w]]
                 .map(|[u, v]| [p[0] + u * c - v * s, p[1] + u * s + v * c])
         });
-        let mut both = quads[0].to_vec();
-        for i in 0..4 {
-            let (p, q) = (quads[1][i], quads[1][(i + 1) % 4]);
-            let side = |x: [f64; 2]| (q[0] - p[0]) * (x[1] - p[1]) - (q[1] - p[1]) * (x[0] - p[0]);
-            let mut inside = vec![];
-            for j in 0..both.len() {
-                let (x, y) = (both[j], both[(j + 1) % both.len()]);
-                let (sx, sy) = (side(x), side(y));
-                if sx >= 0.0 {
-                    inside.push(x);
-                }
-                if (sx >= 0.0) != (sy >= 0.0) {
-                    let f = sx / (sx - sy);
-                    inside.push([x[0] + f * (y[0] - x[0]), x[1] + f * (y[1] - x[1])]);
-                }
-            }
-            both = inside;
-        }
-        area(&quads[0]) + area(&quads[1]) - area(&both)
+        let area = |i: usize| 2.0 * widths[i] * rods[i].2;
+        area(0) + area(1) - overlap(quads)
     };
     let r = rods[0].3.max(rods[1].3);
     2.0 * integral(PI / 2.0, |a| slice(r * a.sin()) * r * a.cos())

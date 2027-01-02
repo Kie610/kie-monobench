@@ -221,7 +221,7 @@ fn shell_opening_a_face_that_meets_a_smooth_fillet_stops_or_opens_the_fillet_too
 /// 厚さ 2 のシェルにする。リブの幅が厚みのちょうど 2 倍(4)の時、リブの内側の壁どうしが重なり
 /// 幅 0 の隙間になる。隙間の無い詰まったリブとして作るか、理由つきで止まる(幅 0 の面や重なった
 /// 壁を残した形を返さない)。少し広い(4.4)時は 0.4 の隙間が開く。少し狭い(3.6)時は詰まったリブに
-/// なるか、止まる(今のカーネルは 4 と 3.6 で止まる)。
+/// なるか、止まる。台とリブの入り隅の内側は、角か、厚さ 2 の丸め(4 の時は、左右の丸めが 1 点で触れる)。
 #[test]
 fn shell_of_a_rib_exactly_twice_the_wall_thick_does_not_leave_a_zero_gap() {
     let k = TestKernel::new();
@@ -266,7 +266,11 @@ fn shell_of_a_rib_exactly_twice_the_wall_thick_does_not_leave_a_zero_gap() {
         let slot = (w - 2.0 * t).max(0.0) * 10.0 * 18.0;
         let want = full - base_void - slot;
         match outcome(&mut doc, sh, &k) {
-            Ok(v) => assert!(close(v, want, 1e-4), "w={w}: 体積 {v} vs {want}"),
+            Ok(v) => {
+                let round = (w >= 2.0 * t).then(|| want - 2.0 * (1.0 - PI / 4.0) * t * t * 18.0);
+                let ok = close(v, want, 1e-4) || round.is_some_and(|r| close(v, r, 1e-4));
+                assert!(ok, "w={w}: 体積 {v} vs {want} か {round:?}");
+            }
             Err(m) => assert!(
                 w <= 2.0 * t && m.contains("シェルを作れません"),
                 "w={w}: {m}"

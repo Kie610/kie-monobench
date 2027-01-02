@@ -161,7 +161,7 @@ impl SmlibKernel {
         if base == shape {
             return Err(give_up("内側でつぶれる丸めと台がありません"));
         }
-        let hollow = self.offset_shell(base, open, t, tag)?;
+        let hollow = self.offset_shell(base, open, t, tag, InnerCorner::Sharp)?;
         made.push(hollow);
         let void = self.boolean(BooleanOp::Subtract, base, hollow)?;
         made.push(void);
