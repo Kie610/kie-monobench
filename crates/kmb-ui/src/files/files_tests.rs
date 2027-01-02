@@ -651,6 +651,8 @@ fn a_dxf_is_opened_from_the_start_screen_as_an_unsaved_design() {
         .show_start();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1000., 700.))
+        // 最近のファイルを調べ終えた裏のスレッドが、開く途中にも 1 度だけ描き直しを頼む
+        .with_max_steps(40)
         .build_ui_state(|ui, ws: &mut Workspace| ws.ui(ui), ws);
     h.run();
     h.get_by_label("開く…").click();
