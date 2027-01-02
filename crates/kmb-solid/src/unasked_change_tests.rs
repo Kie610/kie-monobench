@@ -256,7 +256,7 @@ fn finishing_the_rim_of_a_shelf_keeps_the_boss_on_it() {
     });
     let edges = m.edge(LEFT, TOP);
     let e = m.finish_edges(How::Round, &[(edges, 3.0)]).made();
-    assert!(e.unwrap_err().contains("足元"), "丸いボス");
+    assert!(e.unwrap_err().contains("消えます"), "丸いボス");
 }
 
 /// 棚の左の側面を、ボスの足元より奥まで動かす。ボスは消えず、離れた塊になる時は注意が出る。
