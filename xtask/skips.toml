@@ -7,6 +7,13 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+cutting_a_pin_almost_the_size_of_its_hole_leaves_the_exact_volume = "truck の回(太さの近い円柱のブーリアンが安定しない)"
+a_tapped_box_takes_a_thick_shell = "truck の回(シェルを作れない)"
+a_shell_of_rods_meeting_at_a_narrow_angle_is_exact_or_refused = "truck の回(シェルを作れない)"
+moving_a_cone_past_the_floor_of_its_hole_cuts_no_groove = "truck の回(面のオフセットを作れない)"
+deleting_a_chamfer_around_a_plate_brings_the_edges_back = "truck の回(面の削除を作れない)"
+a_sweep_twisted_fifty_times_keeps_its_volume = "truck の回(スイープを作れない)"
+a_draft_and_a_rib_go_onto_these_shapes = "truck の回(シェルを作れない)"
 a_rib_pushed_to_a_face_has_the_asked_volume = "truck の回(薄い壁を板まで足せない)"
 a_pin_or_hole_inside_the_width_of_a_foot_or_rim_stays = "truck の回(辺の丸めを柱で削る形で作るので、幅の中のピンと穴を確かめられない)"
 a_hole_through_a_rib_stays_open_between_two_finished_feet = "truck の回(リブを抜ける穴を開けられない)"

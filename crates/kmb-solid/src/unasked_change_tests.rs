@@ -77,7 +77,7 @@ impl Model {
         })
     }
 
-    fn faces(&mut self) -> Vec<kmb_core::FaceInfo> {
+    pub(super) fn faces(&mut self) -> Vec<kmb_core::FaceInfo> {
         let kmb_core::Value::Shape(h) = self.outputs().unwrap()["body"] else {
             panic!("形が無い")
         };
@@ -89,7 +89,7 @@ impl Model {
         json!({"kind": "face", "feature": self.last.0, "face": face})
     }
 
-    fn edge(&mut self, a: Plane, b: Plane) -> Vec<Json> {
+    pub(super) fn edge(&mut self, a: Plane, b: Plane) -> Vec<Json> {
         edges_of(&self.faces(), self.last, [a, b])
     }
 
@@ -98,14 +98,14 @@ impl Model {
         self
     }
 
-    fn offset(&mut self, faces: &[Json], d: f64) -> &mut Self {
+    pub(super) fn offset(&mut self, faces: &[Json], d: f64) -> &mut Self {
         self.add(
             OFFSET_FACES,
             json!({"faces": faces, "distance": format!("{d} mm")}),
         )
     }
 
-    fn draft(&mut self, faces: &[Json], slope: f64) -> &mut Self {
+    pub(super) fn draft(&mut self, faces: &[Json], slope: f64) -> &mut Self {
         let angle = format!("{} deg", slope.atan().to_degrees());
         self.add(DRAFT, json!({"faces": faces, "angle": angle}))
     }

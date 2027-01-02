@@ -132,6 +132,7 @@ mod shell_boss_tests;
 mod shell_narrow_tests;
 mod shell_tests;
 mod shell_wall_tests;
+mod stubborn_shape_tests;
 mod surface_tests;
 mod sweep_loft_tests;
 mod swept_hard_tests;
