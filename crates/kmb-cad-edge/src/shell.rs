@@ -156,6 +156,15 @@ impl Feature for Shell {
             );
         }
         kmb_core::add_warnings(&mut out, notes);
+        // 開ける面につながっていた穴の壁などが、殻から離れて残る。閉じた空洞(面を開けない)は数えない
+        if !open.is_empty() && in_more_pieces(ctx.kernel(), body, h) {
+            let apart = kmb_core::WarningMessage {
+                id: "feature-shell-came-apart-warning".into(),
+                args: Default::default(),
+                fallback: "面を開けると、形が離れた塊に分かれます(止まり穴のまわりの壁などが浮いていないか確かめてください)".into(),
+            };
+            kmb_core::add_warning_messages(&mut out, vec![apart]);
+        }
         Ok(out)
     }
 

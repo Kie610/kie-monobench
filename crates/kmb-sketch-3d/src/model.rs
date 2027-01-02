@@ -5,6 +5,7 @@
 use kmb_core::FeatureId;
 use kmb_sketch::{ConstraintId, EntityId, ProjectionSource, SketchPlane};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub type P3 = [f64; 3];
 
@@ -39,6 +40,14 @@ pub struct Include3d {
     pub entity: EntityId,
     #[serde(flatten)]
     pub source: ProjectionSource,
+    /// まっすぐな辺の両端(線分の a・b の順)の角で交わる面の名前(辺自身の 2 つの面は除く)。形が変わった
+    /// 後も、つないだ線が同じ角に付いて行くのに使う。空の文書では、近い方の端へ当てる
+    #[serde(default, skip_serializing_if = "no_names")]
+    pub ends: [BTreeSet<String>; 2],
+}
+
+fn no_names(ends: &[BTreeSet<String>; 2]) -> bool {
+    ends.iter().all(BTreeSet::is_empty)
 }
 
 /// ボディから求める線。計算の時に、元のボディと線から求め直す(スケッチの要素ではなく、
