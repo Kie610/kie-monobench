@@ -3,6 +3,7 @@
 // "kie-monobench patch" の印を付けた:
 //   丸めの接する線と隣の縁の交点が見つからない時、丸めの面を延ばす倍率を見つかるまで 2 倍にする。
 //   元は 1 度だけ 2 倍にするので、両端が斜めに開く短い辺を、辺の長さの割に大きく丸められない。
+//   丸めの面を作る時(MakeFaceBrep)、縁の曲線が無ければ失敗を返す。元は無い曲線を読んで落ちる。
 // 元の表記はこの下に変えずに続く。
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -9520,6 +9521,9 @@ iDebugLevel = DebugLevel();
   for ( long m=s3DCurves1.GetSize()-1; m>=0; m-- )
     {
       SmCurve * pCurve = s3DCurves1[m];
+      // kie-monobench patch: 曲線を作れなかった縁が混ざることがある(大きさの割に角が込み入った形)。
+      // 中身を読まずに失敗を返すと、呼んだ側が小さい大きさを試す
+      NER(pCurve);
       if ( pCurve->IsDegenerate() )
         {
           s3DCurves1.RemoveAt(m);

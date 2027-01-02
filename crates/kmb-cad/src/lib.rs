@@ -1208,11 +1208,20 @@ pub fn came_apart(
     before: ShapeHandle,
     after: ShapeHandle,
 ) -> Option<kmb_core::WarningMessage> {
-    (pieces(kernel, after)? > pieces(kernel, before)?).then(|| kmb_core::WarningMessage {
+    in_more_pieces(kernel, before, after).then(|| kmb_core::WarningMessage {
         id: "feature-face-came-apart-warning".into(),
         args: Default::default(),
         fallback: "面を動かすと、形が離れた塊に分かれます(面の上に載った形の足元が無くなっていないか確かめてください)".into(),
     })
+}
+
+/// 形 `after` が、前 `before` より多くの塊に分かれているか(閉じた空洞の殻も 1 つに数える)。
+pub fn in_more_pieces(
+    kernel: &dyn kmb_core::Kernel,
+    before: ShapeHandle,
+    after: ShapeHandle,
+) -> bool {
+    pieces(kernel, after) > pieces(kernel, before).or(Some(usize::MAX))
 }
 
 /// 形の網の、頂点でつながる三角形の組の数(離れた塊ごとに 1 つ。空洞の殻も 1 つに数える)。

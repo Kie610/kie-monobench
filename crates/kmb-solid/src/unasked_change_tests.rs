@@ -21,32 +21,32 @@ use kmb_sketch::SketchPlane;
 use serde_json::{Value as Json, json};
 use std::f64::consts::PI;
 
-const LEFT: Plane = ([-1.0, 0.0, 0.0], [0.0; 3]);
-const RIGHT: Plane = ([1.0, 0.0, 0.0], [40.0, 0.0, 0.0]);
-const FRONT: Plane = ([0.0, -1.0, 0.0], [0.0; 3]);
-const BOTTOM: Plane = ([0.0, 0.0, -1.0], [0.0; 3]);
-const TOP: Plane = ([0.0, 0.0, 1.0], [0.0, 0.0, 10.0]);
+pub(super) const LEFT: Plane = ([-1.0, 0.0, 0.0], [0.0; 3]);
+pub(super) const RIGHT: Plane = ([1.0, 0.0, 0.0], [40.0, 0.0, 0.0]);
+pub(super) const FRONT: Plane = ([0.0, -1.0, 0.0], [0.0; 3]);
+pub(super) const BOTTOM: Plane = ([0.0, 0.0, -1.0], [0.0; 3]);
+pub(super) const TOP: Plane = ([0.0, 0.0, 1.0], [0.0, 0.0, 10.0]);
 /// 40×30×10 の板([`plate`])の体積
 const PLATE: f64 = 12_000.0;
 
 /// できた形。
 #[derive(Debug)]
-struct Made {
-    volume: f64,
+pub(super) struct Made {
+    pub(super) volume: f64,
     /// 離れた塊の数(閉じた空洞の殻も 1 つに数える)
-    lumps: usize,
-    warned: bool,
+    pub(super) lumps: usize,
+    pub(super) warned: bool,
 }
 
 /// 機能を 1 つずつ足していく文書。`last` は最後の機能。
-struct Model {
-    k: TestKernel,
+pub(super) struct Model {
+    pub(super) k: TestKernel,
     doc: Document,
-    last: FeatureId,
+    pub(super) last: FeatureId,
 }
 
 impl Model {
-    fn new(build: impl FnOnce(&mut DocBuilder) -> FeatureId) -> Self {
+    pub(super) fn new(build: impl FnOnce(&mut DocBuilder) -> FeatureId) -> Self {
         let mut b = DocBuilder::new();
         let last = build(&mut b);
         Model {
@@ -56,7 +56,7 @@ impl Model {
         }
     }
 
-    fn outputs(&mut self) -> Result<kmb_core::Outputs, String> {
+    pub(super) fn outputs(&mut self) -> Result<kmb_core::Outputs, String> {
         let report = self.doc.recompute(&registry(), &*self.k);
         match report.feature(self.last).unwrap() {
             FeatureStatus::Ok { outputs, .. } => Ok(outputs.clone()),
@@ -65,7 +65,7 @@ impl Model {
         }
     }
 
-    fn made(&mut self) -> Result<Made, String> {
+    pub(super) fn made(&mut self) -> Result<Made, String> {
         let out = self.outputs()?;
         let kmb_core::Value::Shape(h) = out["body"] else {
             panic!("形が無い")
@@ -84,7 +84,7 @@ impl Model {
         self.k.faces(h).unwrap()
     }
 
-    fn face(&mut self, p: Plane) -> Json {
+    pub(super) fn face(&mut self, p: Plane) -> Json {
         let face = plane_face(&self.faces(), p.0, p.1);
         json!({"kind": "face", "feature": self.last.0, "face": face})
     }
@@ -93,7 +93,7 @@ impl Model {
         edges_of(&self.faces(), self.last, [a, b])
     }
 
-    fn add(&mut self, type_id: &str, data: Json) -> &mut Self {
+    pub(super) fn add(&mut self, type_id: &str, data: Json) -> &mut Self {
         self.last = insert(&mut self.doc, type_id, data);
         self
     }
@@ -111,7 +111,7 @@ impl Model {
     }
 
     /// 行ごとの辺と大きさで丸める(面取りする)。
-    fn finish_edges(&mut self, how: How, rows: &[(Vec<Json>, f64)]) -> &mut Self {
+    pub(super) fn finish_edges(&mut self, how: How, rows: &[(Vec<Json>, f64)]) -> &mut Self {
         let size = |r: f64| format!("{r} mm");
         let rows: Vec<Json> = rows
             .iter()
@@ -134,7 +134,7 @@ impl Model {
 
 /// 辺の仕上げ方。
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum How {
+pub(super) enum How {
     Round,
     Flat,
     /// 2 つの距離(距離 1 は上か手前の面、距離 2 はこの値)
@@ -143,7 +143,7 @@ enum How {
 
 impl How {
     /// 大きさ `r` で、距離 1 の面の縁から `u` 入った所の、削る深さ。
-    fn depth(self, r: f64, u: f64) -> f64 {
+    pub(super) fn depth(self, r: f64, u: f64) -> f64 {
         match self {
             _ if u >= r => 0.0,
             How::Round => r - (r * r - (r - u).powi(2)).sqrt(),
@@ -153,7 +153,7 @@ impl How {
     }
 
     /// 辺 1 mm あたりに削る断面積。
-    fn section(self, r: f64) -> f64 {
+    pub(super) fn section(self, r: f64) -> f64 {
         match self {
             How::Round => (1.0 - PI / 4.0) * r * r,
             How::Flat => r * r / 2.0,
@@ -163,12 +163,12 @@ impl How {
 }
 
 /// 体積が合うか。カーネルの体積は環境で相対 2e-7 ほど変わるので、その 5 倍まで許す。
-fn near(a: f64, b: f64) -> bool {
+pub(super) fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6 * b.abs().max(1e3)
 }
 
 /// 止まった時の文が案内する、作れる大きさ。
-fn hint(message: &str) -> Option<f64> {
+pub(super) fn hint(message: &str) -> Option<f64> {
     let before = |end: &str| message.split(end).next().filter(|h| *h != message);
     before(" mm なら作れます")
         .and_then(|h| h.rsplit(' ').next())
@@ -257,7 +257,7 @@ fn finishing_the_rim_of_a_shelf_keeps_the_boss_on_it() {
     });
     let edges = m.edge(LEFT, TOP);
     let e = m.finish_edges(How::Round, &[(edges, 3.0)]).made();
-    assert!(e.unwrap_err().contains("足元"), "丸いボス");
+    assert!(e.unwrap_err().contains("消えます"), "丸いボス");
 }
 
 /// 棚の左の側面を、ボスの足元より奥まで動かす。ボスは消えず、離れた塊になる時は注意が出る。

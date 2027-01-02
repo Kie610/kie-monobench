@@ -103,6 +103,7 @@ mod gear_tests;
 mod hole_tests;
 mod iges_tests;
 mod joint_kept_tests;
+mod kept_shape_tests;
 #[cfg(test)]
 mod lantern_face_gear_tests;
 #[cfg(test)]
