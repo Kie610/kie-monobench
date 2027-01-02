@@ -128,12 +128,14 @@ fn shape_points(s: &Shape, a: f64, b: f64) -> Vec<P2> {
 }
 
 impl Sketch {
-    /// 曲線 `target` とほかの曲線の交点と、それを作った曲線(楕円自身の軸の補助線は除く)。
+    /// 曲線 `target` とほかの曲線の交点と、それを作った曲線(楕円自身の軸の補助線と、`target` が乗って
+    /// いる写した線は除く)。
     fn crossings(&self, target: EntityId, curve: &Curve) -> Vec<(P2, EntityId)> {
         let mut cuts = vec![];
+        let guide = self.guide_of(target);
         for e in &self.entities {
             let id = e.id();
-            if id == target || self.own_axis(target, id) {
+            if id == target || guide == Some(id) || self.own_axis(target, id) {
                 continue;
             }
             if let Some(c) = self.curve(id) {
@@ -301,19 +303,23 @@ impl Sketch {
     /// 前の端の点は、ほかに使われていなければ消す(その点への拘束も落ちる)。ただし固定した点は
     /// 消さずに残す(固定した位置を延長で失わない)。延ばした線分の長さで決まる拘束(長さの寸法・
     /// 長さの等しい拘束・中点の拘束)は、長さが変わるので外す(残すと延ばさない側の端や、
-    /// 共有した相手・固定した点が動く)。当たる物がない(円・スプライン・円錐曲線も)
+    /// 共有した相手・固定した点が動く)。写した線は、写しの役目を補助線へ移してから延ばし、延ばした
+    /// 端をその補助線に乗せる(元の形に付いて行く)。当たる物がない(円・スプライン・円錐曲線も)
     /// なら何もせず偽を返す。
     pub fn extend(&mut self, target: EntityId, at: [f64; 2]) -> bool {
         let Some(r) = self.reach(target, at) else {
             return false;
         };
+        self.hand_over_projection(target);
+        let guide = self.guide_of(target);
         // 行き先が当たった曲線の端の点そのもの: その点を使う(線の途中なら新しい点を線上に)
         let corner = self
             .entity(r.by)
             .and_then(Entity::ends)
             .into_iter()
             .flat_map(|(a, b)| [a, b])
-            .find(|p| *p != r.end && self.pos(*p).is_some_and(|q| len(sub(q, r.to)) < 1e-6));
+            .find(|p| *p != r.end && self.pos(*p).is_some_and(|q| len(sub(q, r.to)) < 1e-6))
+            .filter(|p| guide.is_none_or(|g| self.can_share_end(*p, g)));
         let m = match corner {
             Some(p) => p,
             None => {
@@ -383,6 +389,9 @@ impl Sketch {
             .any(|c| matches!(c.kind, K::Fix { point } if point == r.end));
         if !used && !fixed {
             self.remove_entities(&[r.end]);
+        }
+        if let Some(tie) = guide.and_then(|g| self.tie_needed(m, g)) {
+            self.add_constraint(tie);
         }
         true
     }
