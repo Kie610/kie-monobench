@@ -135,6 +135,7 @@ pub(super) fn check(
         return Ok(());
     }
     let out = kernel.mesh(after, OUTLINE_TOL)?;
+    let all = by_face(&out);
     let left: HashSet<&str> = out.face_names.iter().map(|n| whole(n)).collect();
     for (name, ts) in near.iter().filter(|(n, _)| !left.contains(whole(n))) {
         let points = || ts.iter().flatten().copied();
@@ -142,9 +143,20 @@ pub(super) fn check(
         if points().any(|p| lines.iter().any(|l| distance(l, p) < TOUCH)) {
             continue;
         }
-        if points().any(|p| !within(kernel, body, faces, edges, &lines, p)) {
+        // 丸めの範囲の中で削り取られた(埋もれた)物だけが消えてよい。三角形の真ん中も見るのは、縁の
+        // 点がどれも面の上にあって、間だけが範囲を外れる形(壁を抜ける穴)があるため
+        let middles = ts
+            .iter()
+            .map(|t| k::scale(k::add(k::add(t[0], t[1]), t[2]), 1.0 / 3.0));
+        let lost = points().chain(middles).any(|p| {
+            let Some(e) = nearest(edges, &lines, p) else {
+                return false;
+            };
+            !within(kernel, body, faces, e, p) || stays(&all, e.convex, p)
+        });
+        if lost {
             return Err(kmb_core::KernelError::Failed(format!(
-                "辺の近くにある別の形(面 {name})が、足元を削られて消えます"
+                "辺の近くにある別の形(面 {name})が、仕上げの幅に飲み込まれて消えます"
             )));
         }
     }
@@ -154,7 +166,6 @@ pub(super) fn check(
     let mut joined = kernel.edges(after)?;
     joined.extend(kernel.arc_edges(after)?);
     joined.extend(kernel.curve_edges(after)?);
-    let all = by_face(&out);
     let named = || out.face_names.iter().zip(&all);
     for (new, ts) in named().filter(|(n, _)| !old.contains(whole(n))) {
         let span = bounds(&ts.iter().flatten().copied().collect::<Vec<_>>(), 0.0);
@@ -184,23 +195,66 @@ pub(super) fn check(
     Ok(())
 }
 
-/// 点 `p` が、いちばん近い選んだ辺の丸めで無くなってよい所にあるか。出っ張った辺では両側の面より中、
+/// 点 `p` にいちばん近い選んだ辺。
+fn nearest<'a>(edges: &'a [EdgeInfo], lines: &[Vec<P3>], p: P3) -> Option<&'a EdgeInfo> {
+    edges
+        .iter()
+        .zip(lines)
+        .min_by(|a, b| distance(a.1, p).total_cmp(&distance(b.1, p)))
+        .map(|(e, _)| e)
+}
+
+/// 消えた面の点 `p` が、丸めた後の形 `after` の消えてはいけない側に、[`THROUGH`] より深く入っているか。
+/// 出っ張った辺では、点のまわりが削られずに中身のまま(くぼみが埋まった)。へこんだ辺では、点が
+/// 足した分に埋もれずに外へ出たまま(出っ張りが無くなった)。
+fn stays(after: &[Vec<Triangle>], convex: bool, p: P3) -> bool {
+    let all = || after.iter().flatten();
+    // 網の辺や頂点に当たりにくい、斜めの向き
+    let ray = [0.381_966, 0.272_019, 0.883_204];
+    let hits = all().filter(|t| ahead(t, p, ray)).count();
+    (hits % 2 == 1) == convex && all().all(|t| off(t, p) > THROUGH)
+}
+
+/// 点 `p` から `ray` の向きへ進むと三角形 `t` に当たるか。
+fn ahead(t: &Triangle, p: P3, ray: P3) -> bool {
+    let (e, f) = (k::sub(t[1], t[0]), k::sub(t[2], t[0]));
+    let h = k::cross(ray, f);
+    let det = k::dot(e, h);
+    if det.abs() < 1e-300 {
+        return false;
+    }
+    let s = k::sub(p, t[0]);
+    let u = k::dot(s, h) / det;
+    let q = k::cross(s, e);
+    let v = k::dot(ray, q) / det;
+    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && k::dot(f, q) / det > 0.0
+}
+
+/// 点 `p` から三角形 `t` までの距離。
+fn off(t: &Triangle, p: P3) -> f64 {
+    let n = k::cross(k::sub(t[1], t[0]), k::sub(t[2], t[0]));
+    let len = k::dot(n, n).sqrt();
+    let above = len > 1e-12
+        && (0..3).all(|i| {
+            let side = k::cross(k::sub(t[(i + 1) % 3], t[i]), k::sub(p, t[i]));
+            k::dot(side, n) >= 0.0
+        });
+    if above {
+        (k::dot(k::sub(p, t[0]), n) / len).abs()
+    } else {
+        distance(&[t[0], t[1], t[2], t[0]], p)
+    }
+}
+
+/// 点 `p` が、いちばん近い選んだ辺 `e` の丸めで無くなってよい所にあるか。出っ張った辺では両側の面より中、
 /// へこんだ辺では両側の面より外。外れていれば、削る(足す)範囲に入らない形の点。
 fn within(
     kernel: &dyn kmb_core::Kernel,
     body: kmb_core::ShapeHandle,
     faces: &[FaceInfo],
-    edges: &[EdgeInfo],
-    lines: &[Vec<P3>],
+    e: &EdgeInfo,
     p: P3,
 ) -> bool {
-    let Some((e, _)) = edges
-        .iter()
-        .zip(lines)
-        .min_by(|a, b| distance(a.1, p).total_cmp(&distance(b.1, p)))
-    else {
-        return true;
-    };
     e.faces.iter().all(|name| {
         // 面からの高さ(外向きが正)。測れない面は数えない
         let plane = faces

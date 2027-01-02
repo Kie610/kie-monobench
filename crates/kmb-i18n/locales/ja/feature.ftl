@@ -91,6 +91,7 @@ feature-extrude-some-unreached-warning = 押し出した { $total } 個の形の
 # $total: 回した形の数、$missed: そのうち届いていない数
 feature-revolve-some-unreached-warning = 回した { $total } 個の形のうち { $missed } 個が、対象のボディに届いていません。位置か大きさを見直してください
 feature-face-came-apart-warning = 面を動かすと、形が離れた塊に分かれます(面の上に載った形の足元が無くなっていないか確かめてください)
+feature-shell-came-apart-warning = 面を開けると、形が離れた塊に分かれます(止まり穴のまわりの壁などが浮いていないか確かめてください)
 
 feature-mech-cam = カム
 feature-mech-cam-tip = 変位の線図からカムと従節の輪郭を作り、別のボディへ押し出す

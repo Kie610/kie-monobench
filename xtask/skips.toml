@@ -7,6 +7,17 @@
 
 # 実行中に飛ばしてよいテスト(テストの関数の名前 = いつ飛ばすか)。ここに無い飛ばしが出たら落とす。
 [runtime]
+a_rib_pushed_to_a_face_has_the_asked_volume = "truck の回(薄い壁を板まで足せない)"
+a_pin_or_hole_inside_the_width_of_a_foot_or_rim_stays = "truck の回(辺の丸めを柱で削る形で作るので、幅の中のピンと穴を確かめられない)"
+a_hole_through_a_rib_stays_open_between_two_finished_feet = "truck の回(リブを抜ける穴を開けられない)"
+every_picked_edge_of_a_corner_is_finished = "truck の回(大きさの違う辺が集まる角を作れない)"
+edges_cut_in_two_or_facing_each_other_keep_their_own_sizes = "truck の回(切り欠きで分かれた縁の体積が合わない)"
+a_large_chamfer_does_not_cut_a_shaft_in_two = "truck の回(円の縁の辺を返さない)"
+a_finished_edge_above_a_rib_stops_on_the_rib = "truck の回(リブの上の縁を仕上げられない)"
+a_flat_on_a_cone_keeps_the_side_that_was_asked = "truck の回(円錐を平面で切れない)"
+booleans_of_round_shapes_keep_the_asked_side = "truck の回(トーラスを平面で切れない)"
+a_shell_keeps_the_asked_wall_round_a_hole = "truck の回(シェルを作れない)"
+lofts_have_the_volume_of_their_sections = "truck の回(ロフトを作れない)"
 cutting_into_a_hollow_box_counts_the_cavity_once = "truck の回(シェルを作れない)"
 equal_cylinders_crossing_at_their_centres_share_the_exact_volume = "truck の回(太さの同じ円柱の交わりを計算できない)"
 finishing_an_outer_edge_of_a_hollow_box_does_not_break_into_the_cavity = "truck の回(シェルを作れない)"
